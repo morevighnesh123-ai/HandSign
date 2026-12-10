@@ -24,6 +24,8 @@ DEFAULT_OUTPUT = Path("model/trained/word_signs_online_v4")
 
 
 def _positions(sequence, faces):
+    if not sequence.width or not sequence.height:
+        return [(f.timestamp_ms, None) for f in sequence.frames]
     aspect = sequence.height / sequence.width
     return [(f.timestamp_ms, hand_face_position(f.hands, faces[f.timestamp_ms], aspect) if f.valid else None)
             for f in sequence.frames]

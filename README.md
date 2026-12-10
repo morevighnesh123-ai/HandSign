@@ -97,6 +97,29 @@ On a fresh checkout with the data prepared and v1 fitted, build the two subseque
 & $handSignPython -B -m recognition train-words --dataset .\dataset\processed\words_online_v1 --publisher-baseline --profile phases --compare-model .\model\trained\word_signs_online_v2 --output .\model\trained\word_signs_online_v3
 ~~~
 
+### Expanded public-video evaluation (v5)
+
+Use the prepared v1 inventory and fitted v4 model as inputs. The importer adds the original Emergency ISL HELP and CALL recordings plus the original PES HELLO and THANK YOU takes. CALL is an unknown-sign control. The two PES words form one source holdout because the release lacks clip-level signer IDs. The import also links earlier hand caches and screens for possible related recordings across the inherited splits. [Sources, split audit and results](reports/word_dataset_findings.md#expanded-public-word-dataset-and-v5)
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m dataset import-words --extend .\dataset\processed\words_online_v1 --dataset .\dataset\processed\words_online_expanded_v1 --publisher emergency_isl pes_greetings --holdout-source pes_greetings --download
+.\.venv\Scripts\python.exe -B -m dataset.word_faces --dataset .\dataset\processed\words_online_expanded_v1 --output .\dataset\processed\words_online_faces_expanded_v1 --reuse .\dataset\processed\words_online_faces_center_v1
+~~~
+
+Review the original video, cached landmark replay and proposed start/end together. **Space** plays and pauses. **I/O** adjusts the boundaries. **A** accepts, **X** rejects for poor quality, **K** rejects an incomplete sign, **L** flags an incorrect label and **V** holds a questionable variant. Decisions are stored separately from the publisher label. Add `--revisit` to reopen saved decisions.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m dataset review-online-words --dataset .\dataset\processed\words_online_expanded_v1 --split testing --source pes_greetings
+.\.venv\Scripts\python.exe -B -m dataset review-online-words --dataset .\dataset\processed\words_online_expanded_v1 --label HELP --source emergency_isl
+~~~
+
+Fitting requires accepted reviews by default. The reported v5 experiment explicitly allows pending publisher-labelled clips with `--publisher-baseline`. Each run writes to a new model directory and leaves the local per-clip comparison in its `evaluation.json`.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m recognition.word_expanded_training --publisher-baseline
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v5 --live-diagnostics
+~~~
+
 For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP-or-folder>` for the INCLUDE greeting archives or their extracted directory. Supply `--include-index <folder>` to use local copies of `label_map_include.json`, `include_train.txt`, `include_val.txt`, and `include_test.txt`. To add another licensed source, use `--media` with `--annotations`, `--source`, `--release`, `--license`, and `--source-url`. The annotation CSV requires `video_id,label`. It also accepts `split,signer_id,recording_group,publisher_label`. Train a reviewed version after reviewing those clips. Use a new `--dataset` directory when expanding an import and `--reuse <previous-dataset>` for matching landmarks.
 
 In **Word Mode**, wait for the camera to be ready, sign one word, then move both hands out of view. The camera uses that gap to release the gesture. Each accepted word appears once in the sequence and appends to **Text output**. Stop the camera before switching to **Alphabet Mode**. Public-clip scores describe offline performance. Test the same words and unrelated movements on the webcam to measure live performance.

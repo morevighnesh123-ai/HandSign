@@ -18,6 +18,9 @@ from recognition.word_recognition import TEMPORAL_WORD_PROFILE
 
 _TITLE = "HandSign - Review Online Word Signs"
 _SIZE = (530, 360)
+_DECISIONS = {ord("a"): ("accepted", None), ord("x"): ("rejected", "poor_quality"),
+              ord("k"): ("rejected", "incomplete_sign"), ord("l"): ("mislabelled", "incorrect_publisher_label"),
+              ord("v"): ("variant", "questionable_sign_variant")}
 _REASONS = {
     "usable": "encodable",
     "fragmented_tracks": "fragmented hand IDs",
@@ -99,17 +102,18 @@ def _show(entry, position, sequence, source_frame, window, message, playing):
     hands = frame.hands if frame and frame.timestamp_ms == source_frame.timestamp_ms else ()
     pixels = source_frame.bgr if source_frame else None
     timestamp = source_frame.timestamp_ms if source_frame else 0
-    image = np.full((520, 2 * _SIZE[0], 3), 28, dtype=np.uint8)
+    image = np.full((542, 2 * _SIZE[0], 3), 28, dtype=np.uint8)
     image[64:64 + _SIZE[1]] = _preview(pixels, sequence, hands)
     lines = (
-        (f"{entry.label}  |  {position}  |  {entry.video.source}  |  {entry.split}", 18, 28),
+        (f"{entry.video.annotation.publisher_label} -> {entry.label}  |  {position}  |  {entry.video.source}  |  {entry.split}", 18, 28),
         (entry.video.annotation.video_id[:115], 18, 52),
         ("Original video", 18, 446),
         ("Cached hand landmarks", _SIZE[0] + 18, 446),
         (f"{timestamp / 1000:.2f}s   |   In/Out {window[0] / 1000:.2f}s - {window[1] / 1000:.2f}s"
          f"   |   {len(hands)} hands   |   {'Playing' if playing else 'Paused'}", 18, 468),
         (message[:124], 18, 490),
-        ("Space play/pause   Left/Right step   I/O mark bounds   A accept   X reject   N/P browse   Esc exit", 18, 512),
+        ("Space play/pause   Left/Right step   I/O mark bounds   N/P browse   Esc exit", 18, 512),
+        ("A accept   X poor quality   K incomplete   L incorrect label   V questionable variant", 18, 534),
     )
     for line, x, y in lines:
         cv2.putText(image, line, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (223, 237, 244), 1, cv2.LINE_AA)
@@ -128,7 +132,7 @@ def _review_entry(root: Path, entry: Entry, position: str) -> int:
     stats = sequence.quality()
     tracked = stats["one_hand_frames"] + stats["two_hand_frames"]
     quality = f"Hands {tracked}/{stats['frames']}  |  {_technical_status(sequence, tuple(window))}"
-    message = f"{review['decision'].title()}. {quality}" if review else quality
+    message = f"{review.get('reason', review['decision']).replace('_', ' ').title()}. {quality}" if review else quality
     cursor = None
     start = None
     try:
@@ -155,9 +159,10 @@ def _review_entry(root: Path, entry: Entry, position: str) -> int:
                 return 0
             if key in (ord("n"), ord("p")):
                 return 1 if key == ord("n") else -1
-            if key in (ord("a"), ord("x")):
+            if key in _DECISIONS:
                 try:
-                    save_review(root, entry, "accepted" if key == ord("a") else "rejected", window=tuple(window))
+                    decision, reason = _DECISIONS[key]
+                    save_review(root, entry, decision, window=tuple(window), reason=reason)
                 except ValueError as error:
                     message = str(error)
                 else:
@@ -191,9 +196,10 @@ def _review_entry(root: Path, entry: Entry, position: str) -> int:
 
 
 def review_words(root: Path, *, label: str | None = None, sample: str | None = None, revisit: bool = False,
-                 withheld: bool = False) -> None:
+                 withheld: bool = False, split: str | None = None, source: str | None = None) -> None:
     entries = [entry for entry in load_entries(root) if not entry.excluded
-               and (label is None or entry.label == label) and (sample is None or entry.id == sample)]
+               and (label is None or entry.label == label) and (sample is None or entry.id == sample)
+               and (split is None or entry.split == split) and (source is None or entry.video.source == source)]
     if withheld:
         ids = {row["sample_id"] for row in audit_withheld_words(root)["samples"]}
         entries = sorted((entry for entry in entries if entry.id in ids), key=_priority)

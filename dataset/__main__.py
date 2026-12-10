@@ -82,10 +82,13 @@ def main() -> int:
     online.add_argument("--model", type=Path, default=HAND_MODEL_PATH, help="MediaPipe hand landmarker asset.")
     online.add_argument("--reuse", type=Path, action="append", default=[],
                         help="Reuse matching landmarks from an earlier imported dataset. Repeat if needed.")
+    online.add_argument("--extend", type=Path, help="Preserve the earlier inventory's split pins, reviews and caches.")
+    online.add_argument("--holdout-source", action="append", default=[],
+                        help="Reserve new videos without publisher splits from this source entirely for testing.")
     online.add_argument("--labels", nargs="+", type=str.upper, choices=WORDS, default=STARTER_WORDS)
-    online.add_argument("--download", action="store_true", help="Fetch only matching public INCLUDE and Amrita archive members.")
-    online.add_argument("--publisher", nargs="+", choices=("include", "amrita"), default=("include", "amrita"),
-                        help="Publishers to fetch when using --download.")
+    online.add_argument("--download", action="store_true", help="Fetch selected publisher files from their public release.")
+    online.add_argument("--publisher", nargs="+", choices=("include", "amrita", "emergency_isl", "pes_greetings"),
+                        default=("include", "amrita"), help="Select public word datasets.")
     online.add_argument("--include", action="append", type=Path, help="Local INCLUDE ZIP or extracted folder. Repeat if needed.")
     online.add_argument("--include-index", type=Path, help="Local folder with the INCLUDE label map and three split indexes.")
     online.add_argument("--amrita", action="append", type=Path, help="Local Amrita v1 ZIP or extracted folder.")
@@ -99,6 +102,8 @@ def main() -> int:
     online_review.add_argument("--dataset", type=Path, default=DEFAULT_WORD_DATASET)
     online_review.add_argument("--label", choices=WORD_PROMPTS)
     online_review.add_argument("--sample")
+    online_review.add_argument("--split", choices=PARTITIONS)
+    online_review.add_argument("--source", help="Limit the queue to a publisher dataset ID.")
     online_review.add_argument("--revisit", action="store_true", help="Include prior accept/reject decisions.")
     online_review.add_argument("--withheld", action="store_true", help="Prioritize clips withheld by the original encoder.")
     word_audit = commands.add_parser("audit-online-words", help="Report technical reasons and review priority for withheld word clips.")
@@ -178,7 +183,11 @@ def main() -> int:
                     for take_id, take in session_takes(session)
                 ]}, indent=2))
         elif args.command == "import-words":
+            from itertools import chain
+
+            from dataset.word_emergency import emergency_videos
             from dataset.word_import import import_words
+            from dataset.word_pes import pes_videos
             from dataset.word_sources import public_videos, read_annotations, source_videos
 
             if args.media or args.annotations or args.source:
@@ -191,22 +200,29 @@ def main() -> int:
                     selected=(*args.labels, *WORD_CONTROLS),
                 )
             else:
-                if not (args.download or args.include or args.amrita):
-                    raise ValueError("Choose --download, --include, --amrita or a CSV-annotated source.")
+                named_publishers = {"emergency_isl": emergency_videos, "pes_greetings": pes_videos}
+                if not (args.download or args.include or args.amrita or set(args.publisher) & named_publishers.keys()):
+                    raise ValueError("Choose a public publisher, local media or a CSV-annotated source.")
                 videos = public_videos(
                     args.media_cache, include=args.include, amrita=args.amrita, indexes=args.include_index,
                     download=args.download, labels=tuple(args.labels), publishers=tuple(args.publisher),
                 )
+                for name, provider in named_publishers.items():
+                    if name in args.publisher:
+                        additions = provider(args.media_cache, download=args.download)
+                        videos = chain(videos, (v for v in additions if v.annotation.label in (*args.labels, "OTHER")))
             def progress(stage: str, count: int, total: int | None) -> None:
                 if count == 1 or count % 10 == 0 or count == total:
                     print(f"{stage}: {count}" + (f"/{total}" if total is not None else ""), file=stderr, flush=True)
 
-            print(json.dumps(import_words(videos, args.dataset, hand_model=args.model, progress=progress, reuse=args.reuse),
+            print(json.dumps(import_words(videos, args.dataset, hand_model=args.model, progress=progress, reuse=args.reuse,
+                                          extend=args.extend, holdout_sources=args.holdout_source),
                              indent=2))
         elif args.command == "review-online-words":
             from dataset.word_review import review_words
 
-            review_words(args.dataset, label=args.label, sample=args.sample, revisit=args.revisit, withheld=args.withheld)
+            review_words(args.dataset, label=args.label, sample=args.sample, revisit=args.revisit, withheld=args.withheld,
+                         split=args.split, source=args.source)
         elif args.command == "audit-online-words":
             from dataset.word_review import audit_withheld_words
 

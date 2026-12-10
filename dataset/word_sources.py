@@ -67,6 +67,8 @@ class WordVideo:
     path: Path
     sha256: str
     archive_member: str | None = None
+    download_url: str | None = None
+    publisher_checksum: str | None = None
 
     @property
     def sample_id(self) -> str:
@@ -195,6 +197,11 @@ def _pilot_media(path: Path | None) -> dict[tuple[str, str], tuple[Path, str]]:
             for row in read_manifest(path) if row.dataset in {"include", "amrita"} and row.kind == "dynamic"}
 
 
+def archive_video_path(cache: Path, source: str, release: str, video_id: str, member: str) -> Path:
+    identity = hashlib.sha256(f"{source}/{release}/{video_id}".encode()).hexdigest()[:24]
+    return cache / source / "videos" / f"{identity}{PurePosixPath(member).suffix.lower()}"
+
+
 def _materialize(cache: Path, annotation: Annotation, source: str, release: str, license: str, source_url: str,
                  original: str, local: Path | None, archive: ZipFile | None, info, reuse: tuple[Path, str] | None) -> WordVideo:
     # Store a selected ZIP member once. A directory input keeps its existing path.
@@ -202,8 +209,7 @@ def _materialize(cache: Path, annotation: Annotation, source: str, release: str,
     if archive is not None:
         if not 0 < info.file_size <= _MAX_MEMBER or info.compress_size > _MAX_MEMBER:
             raise ValueError(f"Unexpected selected video size in the archive: {original}.")
-        identity = hashlib.sha256(f"{source}/{release}/{annotation.video_id}".encode()).hexdigest()[:24]
-        path = cache / source / "videos" / f"{identity}{PurePosixPath(original).suffix.lower()}"
+        path = archive_video_path(cache, source, release, annotation.video_id, original)
         if reuse and reuse[0].is_file() and reuse[0].stat().st_size == info.file_size:
             payload = reuse[0].read_bytes()
             if zlib.crc32(payload) == info.CRC and hashlib.sha256(payload).hexdigest() == reuse[1]:

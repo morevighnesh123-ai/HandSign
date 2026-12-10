@@ -237,3 +237,90 @@ Natural validation target accuracy improved from **18/21 to 19/21** in isolated 
 On the equivalent five validation THANK YOU probes, v4 returned four correct and one withheld, compared with one HELLO and four withheld under v3. On natural clips, zero held-out THANK YOU → HELLO errors occurred with either model. Removing all face observations reproduced every v3 decision on 32 validation and 29 test videos in both protocols. The independent Amrita test group includes six controls which both models withheld. INCLUDE preserves publisher splits but lacks verified recording-group IDs. Signer-independent performance remains unknown.
 
 Local CPU measurements in the extraction pass were **10.13 ms median and 11.63 ms p95 per sampled face call**, or **3.40 ms amortized per decoded video frame**. These times cover cropping, conversion and face inference. Live webcam FPS and the rate of naturally occurring hand loss have not been measured. Two fits reproduced the same model SHA-256, `b4987dad8c1d4997902f8293adbcc2f913aff370afc0feae5b9ae2872ca04df9`. The saved candidate and full paired trials are in `model/trained/word_signs_online_v4/`. The practical next check is a short live rehearsal with diagnostics enabled, comparing the retained hand count, face coverage and hand-only vote on any repeat error. [Launch and reproduction commands](../README.md#train-word-mode-from-public-isl-videos)
+
+## Expanded public word dataset and v5
+
+### Publisher and license audit
+
+| Release | Verified coverage and disposition |
+| --- | --- |
+| INCLUDE, Zenodo 4010759 | The full pinned label map has exact HELLO and THANK YOU, 21 clips each, and has no exact HELP or SORRY. The existing import already used the available target clips and GOOD MORNING controls. Original publisher partitions and license provenance are retained. CC BY 4.0. [Release](https://zenodo.org/records/4010759) · [Publisher label map](https://github.com/AI4Bharat/INCLUDE/blob/df348f4a640060d4d39f02556d9f96851e8c46c7/label_maps/label_map_include.json) |
+| Amrita SLR v1 | The existing import already includes all four selected classes and two control labels from the published archive. The authors describe seven signers and variation in cameras, environments, framing and posture. The available filenames cannot establish a clip-to-signer mapping. CC BY 4.0. [Release](https://data.mendeley.com/datasets/dtg9s785v8/1) |
+| Emergency ISL v1 | Downloaded the authors' two original archives, HELP and CALL, totaling 645,738,342 bytes. Both matched the publisher's SHA-256. Each contains two raw takes for each of 26 participant codes. CALL is an unknown control; the publisher label remains `call`. The lab setup used a fixed camera and black board. The publisher also provides cropped copies of the same material. CC BY 4.0 with attribution, a license link and disclosure of changes. [Adithya and Rajesh, 2020](https://doi.org/10.17632/2vfdm42337.1) · [License](https://creativecommons.org/licenses/by/4.0/) |
+| PES Indian Sign Language Video Dataset v1 | Acquired 20 original HELLO and 20 original THANK YOU recordings via the public ZIP. Each selected member passed its ZIP CRC and has a saved SHA-256. Left/right tilt variants and the separate sample-reference directory were excluded. The author listing reports four contributors for the release, with no verified clip-to-signer mapping for these classes. Both classes were held out together as one publisher block. The uploader lists MIT for the release. Only author-recorded members were selected. [Publisher release](https://www.kaggle.com/datasets/prasadshet/indian-sign-language-video-dataset) · [Authors' paper](https://doi.org/10.1007/978-981-97-6992-6_19) · [MIT terms](https://opensource.org/license/mit) |
+| ISLAN | The publisher's inventory is English alphanumeric signs. It provided no target word videos. [Release](https://data.mendeley.com/datasets/rc349j45m5/1) |
+| ISLRTC dictionary | The earlier investigation located entries for all four terms and two THANK YOU variants. The publisher-linked video downloads were quota-limited. No reference video entered the dataset. [ISLRTC dictionary](https://islrtc.nic.in/isl-dictionary/) |
+| FDMSE-ISL | A 20-signer isolated corpus with synchronized views and published signer-disjoint partitions. The publisher requires approved institutional access for academic and non-commercial research and prohibits redistribution. No protected files were accessed. [Dataset description](https://cs.rkmvu.ac.in/~isl/dataset.html) · [Access terms](https://cs.rkmvu.ac.in/~isl/isl-dataset/) |
+| CISLR and iSign | The CISLR authors' GitHub release describes CC BY-NC, and its Hugging Face media and annotation files are gated. The iSign publisher files were likewise unavailable without authentication. Neither was acquired. [CISLR publisher](https://github.com/Exploration-Lab/CISLR) · [CISLR access](https://huggingface.co/datasets/Exploration-Lab/CISLR) · [iSign](https://huggingface.co/datasets/Exploration-Lab/iSign) |
+| ISL-CSLTR | The CC BY 4.0 archive index lists 687 sentence-level video files and separate word-level stills. The relevant sentences include “can I help you,” “thank you so much,” and “I am so sorry to hear that.” The gloss CSV describes whole sentences, so these clips were left out of the isolated benchmark. [Publisher release](https://data.mendeley.com/datasets/kcmpdxky7p/1) |
+| Other open listings | The Kaggle Greetings release identifies itself as an INCLUDE subset. IDSLD lists HELLO with derivations from base clips and gives no specific reuse license in its description. Two Creative Commons everyday-phrase collections describe their media as static images. These listings supplied no additional independent word videos for this run. [INCLUDE subset](https://www.kaggle.com/datasets/manojkumarcs28/indian-sign-language-greetings-video-dataset) · [IDSLD](https://www.kaggle.com/datasets/pratikshadewarde/indian-dynamic-sign-language-dataset) · [Everyday phrases](https://data.mendeley.com/datasets/w7fgy7jvs8/3) · [Common phrases](https://data.mendeley.com/datasets/y8vg69brn2/1) |
+
+### Split and review protocol
+
+The import records source URLs, release, original class and filename, checksums, split basis and any verified participant codes. It retains the parent's inventory hash. SHA-256 duplicates are collapsed globally. Five evenly spaced frame hashes and duration screen for possible re-encodes or related recordings. These matches are conservative review flags and can include distinct clips from the same setup. Links through hashes, signer codes and recording groups are resolved before assigning splits. When a linked group crosses an existing split, the expanded inventory withholds the linked entries from earlier partitions and keeps its most protected pinned split. There is no promotion into training and the old inventory remains available as published.
+
+The Emergency recordings use source-scoped participant codes. All HELP and CALL takes for the same code go to one split. The entire PES greeting selection stays in testing. This provides a held-out source test, while distinct signer counts for PES remain unknown. Amrita's filename groups remain approximate, and the INCLUDE official partition has no verified signer mapping.
+
+Frame clocks, hand tracking and track reconnection use the existing decoder and Word Mode encoders. Reuse verifies the source digest, model and appropriate landmark clocks. Face anchors are sampled every 100 ms separately from the hands. A technical window may fail because of insufficient coverage, fragments, gaps, instability or duration. The expanded inventory records these reasons per clip. Public labels and pending reviews do not establish the form or completeness of a sign.
+
+The local reviewer plays the original video next to the cached hand tracks, lets the reviewer adjust bounds, and records acceptances, poor quality, incomplete signs, incorrect labels and questionable variants separately. Only accepted clips are eligible by default. The explicit publisher-baseline switch allows pending clips for a provisional experiment and still excludes manual rejects, label errors and variants. [Import, review and reproduction commands](../README.md#expanded-public-video-evaluation-v5)
+
+### Prepared inventory
+
+| Word or control | Usable training | Usable validation | Usable testing | Requested target |
+| --- | ---: | ---: | ---: | --- |
+| HELLO | 14 | 7 | 26 | 60 / 15 / 30 |
+| THANK YOU | 22 | 4 | 27 | 60 / 15 / 30 |
+| HELP | 40 | 14 | 13 | 60 / 15 / 30 |
+| SORRY | 11 | 3 | 3 | 60 / 15 / 30 |
+| Unknown controls | 66 | 20 | 20 | — |
+
+The 144 acquired originals added 50 usable Emergency HELP clips, 51 CALL controls, and all 40 PES greetings after three newly found exact duplicates were excluded. The expanded manifest contains **327 inventory rows, 295 active videos, and 290 technically usable windows**. Across old and new sources, it excludes ten exact duplicates and withholds 22 earlier INCLUDE clips because of possible relationships crossing the inherited splits. The fingerprint screen produced 53 possible pairs and seven conflicting components. For active videos, three windows failed because of unstable tracks, one because of low coverage, and one because of a tracking gap. All 295 active clips were pending human review and there were zero manual rejections. None of the four words met every requested split total.
+
+There are **26 source-scoped signer codes**, all from Emergency ISL, split 16/5/5. The 32 group keys comprise those 26 participant groups, five inferred Amrita groups, and the one conservative PES source block. Counts are 18 training, seven validation and seven test group keys. INCLUDE signer and recording-group IDs remain unknown. The final import reused 255 hand sequences and 255 face caches from previous processing. The provenance, hashes, original labels, withheld reasons and split links live in the expanded inventory.
+
+### Validation and model selection
+
+The phase candidate fitted 87 target templates and 66 unknown controls using training clips only. Training self-match accuracy was omitted since each clip is its own template. The same validation videos were used to compare the two phase models and a hand-only temporal trajectory matcher. Selection minimized unknown accepts first, then weighted live macro recall twice as heavily as isolated macro recall and penalized accepting a truncated prefix. The face-phase profile won on validation. The face features assist the two greetings and fall back to hand-only recognition when the face channel is missing.
+
+| Profile | Validation isolated | Validation live replay | Test isolated | Test live replay | Test first-60% prefixes withheld |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hand-only ordered phases | 22/29 | 12/29 | 15/69 | 8/69 | 67/69 |
+| Face-aware ordered phases (v5) | 23/29 | 14/29 | 25/69 | 8/69 | 67/69 |
+| Hand-only temporal trajectory | 19/29 | 6/29 | 16/69 | 2/69 | 56/69 |
+
+All three variants withheld all 20 validation and all 20 test unknown controls in both protocols. The v5 prefix probe accepted two HELP clips. V4 withheld all comparable prefixes. Prefixes use the first 60% of already recorded target windows, scored only for evaluation. The public test set contains no separately annotated incomplete takes.
+
+### Paired evaluation and generalization
+
+| Common target clips | V4 isolated | V5 isolated | V4 live replay | V5 live replay |
+| --- | ---: | ---: | ---: | ---: |
+| Historical v4 cohort, all original targets | 11/19 | 7/19 | 11/19 | 8/19 |
+| Original cohort after the stricter relationship screen | 6/13 | 6/13 | 5/13 | 5/13 |
+| Newly acquired held-out clips | 12/50 | 18/50 | 4/50 | 0/50 |
+| All comparable targets after screening | 18/63 | 24/63 | 9/63 | 5/63 |
+
+Nine original test rows, including six targets and three controls, had a possible relationship to development rows from the v4 inventory. The historical line shows the same original clips for both models. The stricter lines leave those nine rows out of the paired comparison. The full expanded v5 test still includes the historical rows because its fit withheld the related earlier-partition rows. On the 17 strictly comparable unknowns, v4 falsely accepted three and v5 zero in isolated scoring. Both withheld all 17 in live replay.
+
+V5 scored **25/69 (36.2%) isolated** and **8/69 (11.6%) live replay** across the full target test. Including the 20 unknown controls, the scores were **45/89 (50.6%)** and **28/89 (31.5%)**. All v5 target errors were withholdings. Each confusion cell below shows isolated / live-replay counts. Precision is defined as zero when the model emits no predictions of a class.
+
+| Publisher label | HELLO | THANK YOU | HELP | SORRY | Withheld | Isolated precision / recall / F1 | Live precision / recall / F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| HELLO | 11 / 3 | 0 / 0 | 0 / 0 | 0 / 0 | 15 / 23 | 100% / 42.3% / 59.5% | 100% / 11.5% / 20.7% |
+| THANK YOU | 0 / 0 | 5 / 4 | 0 / 0 | 0 / 0 | 22 / 23 | 100% / 18.5% / 31.3% | 100% / 14.8% / 25.8% |
+| HELP | 0 / 0 | 0 / 0 | 8 / 0 | 0 / 0 | 5 / 13 | 100% / 61.5% / 76.2% | 0% / 0% / 0% |
+| SORRY | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 1 | 2 / 2 | 100% / 33.3% / 50.0% | 100% / 33.3% / 50.0% |
+| Unknown | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 20 / 20 | — | — |
+
+| V5 test slice | Isolated correct | Live replay correct | Targets with a live segment |
+| --- | ---: | ---: | ---: |
+| All target clips | 25/69 | 8/69 | 54/69 |
+| One retained hand in the isolated window | 6/11 | 1/11 | 2/11 |
+| Two retained hands in the isolated window | 19/58 | 7/58 | 52/58 |
+| Seven held-out group keys with usable target clips | 22/61 | 4/61 | 46/61 |
+| Emergency, five held-out participant codes | 8/10 | 0/10 | 0/10 |
+| PES, whole-source holdout | 10/40 | 0/40 | 40/40 |
+
+Nine live-replayed unknowns reached the classifier and it withheld all nine. The HELP gain came from the hand channel on the new Emergency clips, where the live boundary detector found no completed segment. All 40 PES clips produced live segments. Twenty-two were withheld by the control comparison and 18 by the distance limit. The face channel added nine HELLO and one THANK YOU acceptances in isolated test scoring and changed no live test totals. The detector found one usable face on **5,460/8,037** calls overall, including **1,693/1,693** PES calls and **10/2,585** Emergency calls. Low Emergency face coverage therefore leaves HELP evaluation primarily hand-only.
+
+The Emergency result is signer-disjoint for that corpus based on its participant codes. The other group results cannot establish signer independence across the full corpus. These are provisional publisher-label video scores. Real webcam performance is still unmeasured. The isolated gains and improved unknown rejection do not carry over to the live target scores, so v5 remains a separate opt-in candidate. Detailed per-clip outcomes are stored in `model/trained/word_signs_online_v5/evaluation.json`. [Launch and reproduction commands](../README.md#expanded-public-video-evaluation-v5)

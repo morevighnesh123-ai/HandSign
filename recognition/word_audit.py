@@ -106,12 +106,15 @@ def compare_word_models(dataset: Path, paths: list[Path], *, face_cache: Path | 
         paired = saved.get("paired_baseline")
         if paired and {r["sample_id"]: r["sha256"] for r in paired["shared_testing_videos"]} != hashes:
             raise ValueError("Pinned comparison hashes differ from the inventory.")
+        pins = saved.get("testing_videos")
+        if pins is not None and {r["id"]: r["sha256"] for r in pins} != hashes:
+            raise ValueError("Pinned expanded-video hashes differ from the inventory.")
         report = {"model": str(path), "model_sha256": file_digest(path / "model.json")}
         if model.face_context is not None:
             from dataset.word_faces import DEFAULT_FACE_CACHE, check_cache
             from recognition.word_face_training import face_trials, probe_outcomes
 
-            if {r["id"]: r["sha256"] for r in saved["testing"]["videos"]} != hashes:
+            if pins is None and {r["id"]: r["sha256"] for r in saved["testing"]["videos"]} != hashes:
                 raise ValueError("Pinned face comparison hashes differ from the inventory.")
             cache = face_cache or DEFAULT_FACE_CACHE
             check_cache(dataset, cache)

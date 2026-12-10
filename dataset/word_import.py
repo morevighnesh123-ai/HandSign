@@ -19,11 +19,12 @@ from dataset.manifest import file_digest
 from dataset.media import MediaError, frame_stream
 from dataset.word_sources import Annotation, WordVideo
 from hand_tracking.detector import HandDetector, HandTrackingError
-from recognition.word_recognition import LEGACY_WORD_PROFILE, WordClip, WordEncoding, assess_word_window
+from recognition.word_recognition import LEGACY_WORD_PROFILE, PHASE_WORD_PROFILE, WordClip, WordEncoding, assess_word_window
 from utils.artifacts import staged_output
 
 
 DEFAULT_WORD_DATASET = Path("dataset/processed/words_online_v1")
+REVIEW_DECISIONS = ("accepted", "rejected", "mislabelled", "variant")
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +215,7 @@ def _write_json(path: Path, value: dict) -> None:
 def import_words(
     videos: Iterable[WordVideo], output: Path, *, hand_model: Path = HAND_MODEL_PATH, seed: int = 52,
     detector_factory=HandDetector, progress: Callable[[str, int, int | None], None] | None = None,
-    reuse: Iterable[Path] = (),
+    reuse: Iterable[Path] = (), extend: Path | None = None, holdout_sources: Iterable[str] = (),
 ) -> dict:
     """Cache one sequence per eligible original video in a new versioned output."""
     if output.exists() or output.is_symlink():
@@ -227,7 +228,31 @@ def import_words(
     videos = acquired
     if not videos or len({video.sample_id for video in videos}) != len(videos):
         raise ValueError("Provide a nonempty set of unique source video IDs.")
-    entries = partition_videos(videos, seed=seed)
+    expansion = {}
+    reuse = tuple(reuse)
+    holdout_sources = tuple(sorted(set(holdout_sources)))
+    if extend is None:
+        if holdout_sources:
+            raise ValueError("A new-source holdout requires an inventory to extend.")
+        entries = partition_videos(videos, seed=seed)
+    else:
+        from dataset.word_expansion import expanded_partition, fingerprints
+
+        parent = _inventory(extend)
+        prior = _entries(parent)
+        media = [*(entry.video for entry in prior), *videos]
+        for video in media:
+            if file_digest(video.path) != video.sha256:
+                raise ValueError(f"Source media no longer matches its SHA-256: {video.path}.")
+        known_fingerprints = dict(parent.get("video_fingerprints", {}))
+        for earlier in reuse:
+            known_fingerprints.update(_inventory(earlier).get("video_fingerprints", {}))
+        signatures, document = fingerprints(media, known_fingerprints, progress)
+        entries, evidence = expanded_partition(prior, videos, signatures, seed=seed, holdout_sources=holdout_sources)
+        expansion = evidence | {"parent_inventory_sha256": file_digest(extend / "inventory.json"),
+                                "video_fingerprints": document, "inherited_ids": [e.id for e in prior],
+                                "holdout_sources": holdout_sources}
+        reuse = (extend, *reuse)
     active = [entry for entry in entries if not entry.excluded]
     model_sha = file_digest(hand_model)
     cached = _cached_sequences(reuse, model_sha)
@@ -258,11 +283,56 @@ def import_words(
                 progress("Tracked clips", index, len(active))
         summary = _summary(entries, qualities)
         summary["reused_sequences"] = reused
+        if extend is not None:
+            reviews = {}
+            phase_quality = {}
+            inherited = set(expansion["inherited_ids"])
+            for entry in active:
+                if entry.id in inherited and (review := load_review(extend, entry)):
+                    path = stage / "review" / f"{entry.id}.json"
+                    path.parent.mkdir(exist_ok=True)
+                    _write_json(path, review)
+                    reviews[entry.id] = review
+                sequence = load_sequence(stage, entry)
+                review = reviews.get(entry.id)
+                window = tuple(review["window_ms"]) if review and review["decision"] == "accepted" else sequence.suggested_window()
+                result = sequence.assess(window, profile=PHASE_WORD_PROFILE)
+                phase_quality[entry.id] = {"status": result.reason, "review": review["decision"] if review else "pending",
+                                           "hands": result.clip.hands if result.clip else None, "window_ms": window}
+            summary.update(expansion_summary(entries, phase_quality))
+            expansion["phase_quality"] = phase_quality
         _write_json(stage / "inventory.json", {"version": 1, "seed": seed, "entries": [
             entry.document() | {"quality": qualities.get(entry.id)} for entry in entries
-        ], "hand_model_sha256": model_sha})
+        ], "hand_model_sha256": model_sha, **expansion})
         (stage / "preparation_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
+
+
+def expansion_summary(entries, phase_quality) -> dict:
+    outcomes = defaultdict(Counter)
+    groups, signers = defaultdict(set), defaultdict(set)
+    for entry in entries:
+        if entry.excluded:
+            continue
+        annotation = entry.video.annotation
+        if annotation.recording_group:
+            groups[entry.split].add((entry.video.source, annotation.recording_group))
+        if annotation.signer_id:
+            signers[entry.split].add((entry.video.source, annotation.signer_id))
+        quality = phase_quality[entry.id]
+        outcome = outcomes[entry.split, entry.video.source, entry.label]
+        outcome["total"] += 1
+        outcome[quality["review"]] += 1
+        usable_review = quality["review"] in ("pending", "accepted")
+        outcome["usable"] += usable_review and quality["status"] == "usable"
+        if quality["status"] != "usable":
+            outcome[f"technical_{quality['status']}"] += 1
+    return {
+        "phase_by_split_source_and_label": [dict(split=split, source=source, label=label, **counts)
+                                            for (split, source, label), counts in sorted(outcomes.items())],
+        "known_recording_groups": {split: len(groups[split]) for split in PARTITIONS},
+        "known_signers": {split: len(signers[split]) for split in PARTITIONS},
+    }
 
 
 def _cached_sequences(roots: Iterable[Path], hand_model_sha256: str) -> dict:
@@ -306,7 +376,7 @@ def _summary(entries: list[Entry], qualities: dict[str, dict]) -> dict:
                                      if counts["decoded_videos"] else None)}
             for (source, label), counts in sorted(rows.items())
         ],
-        "splits": {split: dict(sorted(Counter(entry.label for entry in entries if entry.split == split).items()))
+        "splits": {split: dict(sorted(Counter(entry.label for entry in entries if entry.split == split and not entry.excluded).items()))
                    for split in PARTITIONS},
         "excluded": dict(Counter(entry.excluded for entry in entries if entry.excluded)),
         "grouping": dict(Counter(entry.split_basis for entry in entries if entry.split_basis)),
@@ -352,14 +422,15 @@ def load_review(root: Path, entry: Entry) -> dict | None:
         return None
     row = json.loads(path.read_text(encoding="utf-8"))
     if (row["sample_id"] != entry.id or row["video_sha256"] != entry.video.sha256
-            or row["label"] != entry.label or row["decision"] not in ("accepted", "rejected")):
+            or row["label"] != entry.label or row["decision"] not in REVIEW_DECISIONS):
         raise ValueError(f"Review disagrees with video provenance: {entry.id}.")
     return row
 
 
-def save_review(root: Path, entry: Entry, decision: str, *, window: tuple[int, int] | None = None) -> None:
-    if decision not in ("accepted", "rejected") or entry.excluded:
-        raise ValueError("Choose accept or reject for an eligible source video.")
+def save_review(root: Path, entry: Entry, decision: str, *, window: tuple[int, int] | None = None,
+                reason: str | None = None) -> None:
+    if decision not in REVIEW_DECISIONS or entry.excluded:
+        raise ValueError("Choose a review decision for an eligible source video.")
     if decision == "accepted":
         sequence = load_sequence(root, entry)
         if sequence.error or not sequence.frames:
@@ -377,8 +448,11 @@ def save_review(root: Path, entry: Entry, decision: str, *, window: tuple[int, i
     with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as stream:
         temp = Path(stream.name)
     try:
-        _write_json(temp, {"sample_id": entry.id, "video_sha256": entry.video.sha256, "label": entry.label,
-                           "decision": decision, "window_ms": window})
+        document = {"sample_id": entry.id, "video_sha256": entry.video.sha256, "label": entry.label,
+                    "decision": decision, "window_ms": window}
+        if reason:
+            document["reason"] = reason
+        _write_json(temp, document)
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
