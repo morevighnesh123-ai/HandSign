@@ -44,9 +44,13 @@ def main(argv: list[str] | None = None) -> int:
                                   argument_default=argparse.SUPPRESS)
     dynamic.add_argument("--raw", dest="root", type=Path, help="Confirmed dynamic webcam sessions.")
     dynamic.add_argument("--output", type=Path, help="New motion model directory (default: dynamic_jz_v1).")
-    words = commands.add_parser("train-words", help="Fit and evaluate a separate word model from webcam sessions.",
+    words = commands.add_parser("train-words", help="Fit and evaluate Word Mode on reviewed public clips or webcam sessions.",
                                 argument_default=argparse.SUPPRESS)
-    words.add_argument("--raw", dest="root", type=Path, help="Confirmed word webcam sessions.")
+    word_source = words.add_mutually_exclusive_group()
+    word_source.add_argument("--raw", dest="root", type=Path, help="Confirmed word webcam sessions.")
+    word_source.add_argument("--dataset", type=Path, help="Prepared online word dataset directory.")
+    words.add_argument("--publisher-baseline", action="store_true",
+                       help="Use exact publisher labels for a provisional public-clip baseline before human review.")
     words.add_argument("--output", type=Path, help="New word model directory (default: word_signs_v1).")
     words.add_argument("--labels", nargs="+", type=str.upper, choices=WORDS, help="Words to fit (default: all ten).")
     predict = commands.add_parser("predict")
@@ -107,13 +111,18 @@ def main(argv: list[str] | None = None) -> int:
             del options["command"]
             result = train_dynamic(**options)
         elif args.command == "train-words":
-            from recognition.word_training import train_words
+            from recognition.word_training import train_online_words, train_words
 
             options = vars(args).copy()
             del options["command"]
             if "labels" in options:
                 options["labels"] = tuple(options["labels"])
-            result = train_words(**options)
+            if "dataset" in options:
+                result = train_online_words(**options)
+            else:
+                if options.pop("publisher_baseline", False):
+                    raise ValueError("--publisher-baseline requires an imported --dataset.")
+                result = train_words(**options)
         else:
             try:
                 from recognition.training import DEFAULT_MIN_SAMPLES, DEFAULT_SEED, evaluate, load_static_dataset, train

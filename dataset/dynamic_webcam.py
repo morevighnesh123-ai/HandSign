@@ -122,8 +122,13 @@ def load_take(session: Session, take_id: str) -> Take:
     row = json.loads(_take_path(session, take_id).read_text(encoding="utf-8"))
     if row["version"] != 1 or any(row[key] != value for key, value in session.metadata().items()):
         raise ValueError("Take metadata disagrees with its session or capture format.")
+    return Take(row["label"], row["recorded_at_utc"], row["width"], row["height"], frames_from_rows(row["frames"]))
+
+
+def frames_from_rows(rows: list[dict]) -> tuple[Frame, ...]:
+    """Load the timestamped landmark format shared by webcam and imported sequences."""
     frames = []
-    for frame in row["frames"]:
+    for frame in rows:
         hands = []
         for hand in frame["hands"]:
             obs = hand["observation"]
@@ -133,7 +138,7 @@ def load_take(session: Session, take_id: str) -> Take:
                                           obs["handedness"], obs["handedness_confidence"])
             hands.append(TrackedHand(hand["track_id"], observation))
         frames.append(Frame(frame["timestamp_ms"], tuple(hands), frame.get("valid", True)))
-    return Take(row["label"], row["recorded_at_utc"], row["width"], row["height"], tuple(frames))
+    return tuple(frames)
 
 
 def session_takes(session: Session):

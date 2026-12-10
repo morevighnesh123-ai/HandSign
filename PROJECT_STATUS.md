@@ -3,7 +3,8 @@
 ## Word recognition MVP
 
 - Added Word Mode alongside Alphabet Mode, a shared webcam collection workflow, and separate session-based word fitting and evaluation. Word Mode displays complete accepted words and adds them to the editable draft.
-- The ten-word vocabulary is available for capture and fitting. A real-data fit still needs reviewed webcam takes. The local sources supply eight HELLO clips, and the INCLUDE and Amrita indexes offer HELLO and THANK YOU plus Amrita HELP and SORRY. [Dataset evidence](reports/word_dataset_findings.md) · [Starter recording commands](README.md#record-and-recognize-isl-words)
+- Added selective public video import, timestamped landmark caches, and a side-by-side review window with trim and accept/reject controls. The local INCLUDE and Amrita import has 183 source entries, 176 distinct videos, and 107 encodable landmark sequences.
+- Fitted the local provisional public-video baseline for HELLO, THANK YOU, HELP, and SORRY. It recognized 7 of 19 held-out target clips and withheld all 10 out-of-vocabulary controls. HELLO had zero correct acceptances. Webcam performance and human verification of the public clips are pending. All 363 regression tests passed. [Dataset and evaluation evidence](reports/word_dataset_findings.md) · [Preparation and launch commands](README.md#train-word-mode-from-public-isl-videos)
 
 ## Editable text and offline speech
 

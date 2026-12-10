@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from sys import stderr
 from urllib.error import URLError
 from zipfile import BadZipFile
 
@@ -14,9 +15,11 @@ from dataset.acquisition import acquire, acquire_static, acquire_static_digits, 
 from dataset.dynamic_webcam import DEFAULT_RAW as DYNAMIC_RAW, DEFAULT_WORD_RAW, PARTITIONS
 from dataset.manifest import read_manifest
 from dataset.webcam_static import CAPTURE_HAND_COUNTS, DEFAULT_RAW, NEW_LETTERS
+from dataset.word_import import DEFAULT_WORD_DATASET
+from dataset.word_sources import PUBLIC_MEDIA, STARTER_WORDS
 from hand_tracking.detector import HandTrackingError
 from recognition.dynamic_jz import PROMPTS
-from recognition.word_recognition import WORD_PROMPTS
+from recognition.word_recognition import WORDS, WORD_CONTROLS, WORD_PROMPTS
 
 
 def main() -> int:
@@ -73,6 +76,30 @@ def main() -> int:
         take_action = review.add_mutually_exclusive_group()
         take_action.add_argument("--take", help="Replay this take ID as timestamped landmarks.")
         take_action.add_argument("--delete", help="Delete only this take ID from the session.")
+    online = commands.add_parser("import-words", help="Acquire publisher-labeled ISL clips and cache timestamped landmarks.")
+    online.add_argument("--dataset", type=Path, default=DEFAULT_WORD_DATASET)
+    online.add_argument("--media-cache", type=Path, default=PUBLIC_MEDIA)
+    online.add_argument("--model", type=Path, default=HAND_MODEL_PATH, help="MediaPipe hand landmarker asset.")
+    online.add_argument("--reuse", type=Path, action="append", default=[],
+                        help="Reuse matching landmarks from an earlier imported dataset. Repeat if needed.")
+    online.add_argument("--labels", nargs="+", type=str.upper, choices=WORDS, default=STARTER_WORDS)
+    online.add_argument("--download", action="store_true", help="Fetch only matching public INCLUDE and Amrita archive members.")
+    online.add_argument("--publisher", nargs="+", choices=("include", "amrita"), default=("include", "amrita"),
+                        help="Publishers to fetch when using --download.")
+    online.add_argument("--include", action="append", type=Path, help="Local INCLUDE ZIP or extracted folder. Repeat if needed.")
+    online.add_argument("--include-index", type=Path, help="Local folder with the INCLUDE label map and three split indexes.")
+    online.add_argument("--amrita", action="append", type=Path, help="Local Amrita v1 ZIP or extracted folder.")
+    online.add_argument("--media", action="append", type=Path, help="ZIP or directory for a CSV-annotated source.")
+    online.add_argument("--annotations", type=Path, help="CSV with video_id, label, and optional split, signer_id, recording_group.")
+    online.add_argument("--source", help="Dataset ID for a CSV-annotated source.")
+    online.add_argument("--release", help="Publisher release for a CSV-annotated source.")
+    online.add_argument("--license", help="Publisher license for a CSV-annotated source.")
+    online.add_argument("--source-url", help="Publisher provenance URL for a CSV-annotated source.")
+    online_review = commands.add_parser("review-online-words", help="Review and trim original videos and landmark replays.")
+    online_review.add_argument("--dataset", type=Path, default=DEFAULT_WORD_DATASET)
+    online_review.add_argument("--label", choices=WORD_PROMPTS)
+    online_review.add_argument("--sample")
+    online_review.add_argument("--revisit", action="store_true", help="Include prior accept/reject decisions.")
     import_webcam = commands.add_parser("prepare-webcam", help="Validate confirmed webcam takes and export features.")
     import_webcam.add_argument("--raw", type=Path, default=DEFAULT_RAW)
     import_webcam.add_argument("--model", type=Path, default=HAND_MODEL_PATH)
@@ -147,6 +174,36 @@ def main() -> int:
                      "completed_segments": completed_count(take, word_mode=args.command == "review-words")}
                     for take_id, take in session_takes(session)
                 ]}, indent=2))
+        elif args.command == "import-words":
+            from dataset.word_import import import_words
+            from dataset.word_sources import public_videos, read_annotations, source_videos
+
+            if args.media or args.annotations or args.source:
+                if (not all((args.media, args.annotations, args.source, args.release, args.license, args.source_url))
+                        or args.download or args.include or args.amrita):
+                    raise ValueError("Use --media, --annotations, --source, --release, --license and --source-url together.")
+                videos = source_videos(
+                    args.media_cache, args.media, source=args.source, release=args.release, license=args.license,
+                    source_url=args.source_url, annotations=read_annotations(args.annotations),
+                    selected=(*args.labels, *WORD_CONTROLS),
+                )
+            else:
+                if not (args.download or args.include or args.amrita):
+                    raise ValueError("Choose --download, --include, --amrita or a CSV-annotated source.")
+                videos = public_videos(
+                    args.media_cache, include=args.include, amrita=args.amrita, indexes=args.include_index,
+                    download=args.download, labels=tuple(args.labels), publishers=tuple(args.publisher),
+                )
+            def progress(stage: str, count: int, total: int | None) -> None:
+                if count == 1 or count % 10 == 0 or count == total:
+                    print(f"{stage}: {count}" + (f"/{total}" if total is not None else ""), file=stderr, flush=True)
+
+            print(json.dumps(import_words(videos, args.dataset, hand_model=args.model, progress=progress, reuse=args.reuse),
+                             indent=2))
+        elif args.command == "review-online-words":
+            from dataset.word_review import review_words
+
+            review_words(args.dataset, label=args.label, sample=args.sample, revisit=args.revisit)
         elif args.command == "prepare-webcam":
             from dataset.webcam_static import prepare_webcam
 
@@ -179,7 +236,9 @@ def main() -> int:
             )
             print(json.dumps(report, indent=2))
     except (OSError, URLError, BadZipFile, ValueError, KeyError, HandTrackingError, CameraError, cv2.error) as error:
-        parser.exit(1, f"{error}\nSee DATASET_PREPROCESSING.md for recovery and manual acquisition.\n")
+        guide = ("README.md under Train Word Mode from public ISL videos"
+                 if args.command in ("import-words", "review-online-words") else "DATASET_PREPROCESSING.md")
+        parser.exit(1, f"{error}\nSee {guide} for setup and recovery.\n")
     return 0
 
 

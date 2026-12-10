@@ -42,36 +42,27 @@ To enter a double letter, release the pose until the current gesture clears, the
 
 Click **Speak** to read the draft aloud with an installed Windows voice. Click **Stop Speech** to interrupt it. You can continue editing or signing while speech plays. To try speech with the camera off, type "Hello world", add a period, and click **Speak**.
 
-## Record and recognize ISL words
+## Train Word Mode from public ISL videos
 
-Select **Word Mode** in Live Recognition to use the fitted word vocabulary. Stop the camera before changing modes. **Alphabet Mode** gives access to the existing letter, digit and optional J/Z recognition. Both modes use the same editable draft and speech controls.
-
-The recorder offers HELLO, THANK YOU, PLEASE, SORRY, YES, NO, HELP, WATER, FOOD and GOODBYE. Choose a form you can verify for each prompt. Start with **HELLO** and **THANK YOU**. Use your own pseudonymous ID and private consent reference in place of `p01` and `self-p01`. Run each capture session in a separate sitting with Live Recognition's camera stopped.
+The starter vocabulary is **HELLO**, **THANK YOU**, **HELP**, and **SORRY**. The importer fetches only selected INCLUDE and Amrita SLR v1 ZIP members, reuses verified cached clips, and saves one timestamped landmark sequence per eligible video. The original media stays available for review. Both sources are CC BY 4.0. [Dataset findings and split limitations](reports/word_dataset_findings.md)
 
 ~~~powershell
 $handSignPython = '.\.venv\Scripts\python.exe'
-& $handSignPython -B -m dataset capture-words --signer p01 --session words-train01 --split training --consent-ref self-p01 --labels HELLO "THANK YOU"
-& $handSignPython -B -m dataset capture-words --signer p01 --session words-val01 --split validation --consent-ref self-p01 --labels HELLO "THANK YOU" OTHER INCOMPLETE
-& $handSignPython -B -m dataset capture-words --signer p01 --session words-test01 --split testing --consent-ref self-p01 --labels HELLO "THANK YOU" OTHER INCOMPLETE
+& $handSignPython -B -m dataset import-words --download
+& $handSignPython -B -m dataset review-online-words
+& $handSignPython -B -m recognition train-words --dataset .\dataset\processed\words_online_v1 --output .\model\trained\word_signs_reviewed_v1
+& $handSignPython -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_reviewed_v1 --live-diagnostics
 ~~~
 
-Record **five accepted takes per word** in training. In each validation and test session, record **two takes per word, three OTHER takes and three INCOMPLETE takes**. For OTHER, include a held alphabet sign, an unrelated hand movement and a neutral or empty frame. For INCOMPLETE, deliberately stop each known sign early and clear the frame. Vary where you stop.
+Review the publisher label, original clip, and tracked hands. **Space** plays and pauses. **Left/Right** steps one frame. **I/O** marks where the sign begins and ends. **A** accepts a complete, correctly labeled clip and **X** rejects it. **N** skips, **P** goes back, and **Esc** saves your place by leaving the remaining clips pending. Reopen past decisions with `--revisit` or focus the queue with `--label "THANK YOU"`. Decisions are saved separately under the prepared dataset.
 
-1. Press **N** to choose the label. With both hands out of view, press **Space** to start and wait about half a second.
-2. Perform one complete sign. Keep the signing hand or hands in frame. For a held sign, keep the full pose visible for about one second. When finished, move both hands out of view, wait at least half a second and press **Space** again.
-3. Review the landmark playback. Press **Enter** to accept, **R** to reject or **Esc** to finish. Aim for one completed segment in each positive training take. Keep correctly performed evaluation takes that receive zero segments so the evaluation counts those misses.
+For a provisional offline comparison before manual review, run the trainer with `--publisher-baseline --output .\model\trained\word_signs_online_v1`. Pending decisions stay pending and explicit rejections are excluded. Training uses only encodable clips as templates. The isolated-clip and live-boundary replay results are saved separately in `evaluation.json`. `preparation_summary.json` reports video counts, decoding and tracking failures, and usable windows by source and label.
 
-List saved takes with `review-words`. Add `--take TAKE_ID` to replay one or `--delete TAKE_ID` to discard the chosen take.
+Use `--live-word-model .\model\trained\word_signs_online_v1` in the live command to try the provisional model from this import. The held-out clips yielded correct predictions for THANK YOU, HELP, and SORRY. HELLO was withheld on every held-out attempt. [Evaluation and coverage](reports/word_dataset_findings.md#first-public-video-fit)
 
-~~~powershell
-& $handSignPython -B -m dataset review-words --signer p01 --session words-train01
-& $handSignPython -B -m recognition train-words --labels HELLO "THANK YOU"
-& $handSignPython -B .\main.py --live-recognition --live-mode word --live-diagnostics
-~~~
+For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP-or-folder>` for the INCLUDE greeting archives or their extracted directory. Supply `--include-index <folder>` to use local copies of `label_map_include.json`, `include_train.txt`, `include_val.txt`, and `include_test.txt`. To add another licensed source, use `--media` with `--annotations`, `--source`, `--release`, `--license`, and `--source-url`. The annotation CSV requires `video_id,label`. It also accepts `split,signer_id,recording_group,publisher_label`. Train a reviewed version after reviewing those clips. Use a new `--dataset` directory when expanding an import and `--reuse <previous-dataset>` for matching landmarks.
 
-The trainer saves `model/trained/word_signs_v1/evaluation.json` with validation and held-out test results, per-word precision and recall, a confusion matrix, and separate false-acceptance results for OTHER and INCOMPLETE. A new run can use `--output model/trained/word_signs_v2` and launch with `--live-word-model .\model\trained\word_signs_v2`.
-
-To demonstrate, start the camera in **Word Mode**, wait for the ready prompt, perform HELLO and lower both hands. Repeat for THANK YOU. Each accepted word appears once in the sequence and is appended with spacing in **Text output**. Try an incomplete sign and an unrelated movement before switching to **Alphabet Mode** to demonstrate the two separate paths. [Dataset findings](reports/word_dataset_findings.md)
+In **Word Mode**, wait for the camera to be ready, sign one word, then move both hands out of view. The camera uses that gap to release the gesture. Each accepted word appears once in the sequence and appends to **Text output**. Stop the camera before switching to **Alphabet Mode**. Public-clip scores describe offline performance. Test the same words and unrelated movements on the webcam to measure live performance.
 
 ## Record and recognize J and Z
 

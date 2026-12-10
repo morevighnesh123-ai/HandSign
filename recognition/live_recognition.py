@@ -207,7 +207,7 @@ class _LiveWords:
             self._until = time_ms + 900
             if self.diagnostics:
                 _LOG.info("live_word %s", json.dumps({"time_ms": time_ms, "start_ms": clip.start_ms,
-                    "end_ms": clip.end_ms, "distance_limit": self.model.distance_limit, **asdict(decision)},
+                    "end_ms": clip.end_ms, "distance_limit": self.model.limit_for(decision.candidate), **asdict(decision)},
                     separators=(",", ":")))
             if decision.label is not None:
                 duration = clip.end_ms - clip.start_ms
@@ -292,7 +292,7 @@ def run_live_camera(
             word_model = WordModel.load(settings.word_model)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             word_model = None
-            warning = f"Word model unavailable at {settings.word_model}. Run train-words after recording. {error}"
+            warning = f"Word model unavailable at {settings.word_model}. Run train-words using the public video steps in README.md. {error}"
         words = _LiveWords(word_model, settings.diagnostics)
         supported_labels = word_model.labels if word_model is not None else ()
     else:

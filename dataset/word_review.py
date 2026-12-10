@@ -1,0 +1,153 @@
+"""Review original word videos and their cached landmarks side by side."""
+
+from contextlib import suppress
+from pathlib import Path
+from time import monotonic
+
+import cv2
+import numpy as np
+
+from dataset.manifest import file_digest
+from dataset.media import MediaError
+from dataset.word_import import Entry, load_entries, load_review, load_sequence, save_review
+from hand_tracking.visualization import draw_hands
+from recognition.validation_preview import FrameCursor
+
+
+_TITLE = "HandSign - Review Online Word Signs"
+_SIZE = (530, 360)
+
+
+def _preview(pixels, sequence, hands):
+    panels = np.zeros((_SIZE[1], 2 * _SIZE[0], 3), dtype=np.uint8)
+    if pixels is not None or sequence.width > 0 and sequence.height > 0:
+        width, height = (pixels.shape[1], pixels.shape[0]) if pixels is not None else (sequence.width, sequence.height)
+        scale = min(_SIZE[0] / width, _SIZE[1] / height)
+        width, height = max(1, round(scale * width)), max(1, round(scale * height))
+        x, y = (_SIZE[0] - width) // 2, (_SIZE[1] - height) // 2
+        if pixels is not None:
+            panels[y:y + height, x:x + width] = cv2.resize(pixels, (width, height))
+        # Keep the skeleton in the source video's coordinate system.
+        landmark_panel = np.zeros((height, width, 3), dtype=np.uint8)
+        draw_hands(landmark_panel, hands)
+        x += _SIZE[0]
+        panels[y:y + height, x:x + width] = landmark_panel
+    return panels
+
+
+def _show(entry, position, sequence, source_frame, window, message, playing):
+    frame = sequence.frames[source_frame.index] if source_frame and source_frame.index < len(sequence.frames) else None
+    hands = frame.hands if frame and frame.timestamp_ms == source_frame.timestamp_ms else ()
+    pixels = source_frame.bgr if source_frame else None
+    timestamp = source_frame.timestamp_ms if source_frame else 0
+    image = np.full((520, 2 * _SIZE[0], 3), 28, dtype=np.uint8)
+    image[64:64 + _SIZE[1]] = _preview(pixels, sequence, hands)
+    lines = (
+        (f"{entry.label}  |  {position}  |  {entry.video.source}  |  {entry.split}", 18, 28),
+        (entry.video.annotation.video_id[:115], 18, 52),
+        ("Original video", 18, 446),
+        ("Cached hand landmarks", _SIZE[0] + 18, 446),
+        (f"{timestamp / 1000:.2f}s   |   In/Out {window[0] / 1000:.2f}s - {window[1] / 1000:.2f}s"
+         f"   |   {len(hands)} hands   |   {'Playing' if playing else 'Paused'}", 18, 468),
+        (message[:124], 18, 490),
+        ("Space play/pause   Left/Right step   I/O mark bounds   A accept   X reject   N/P browse   Esc exit", 18, 512),
+    )
+    for line, x, y in lines:
+        cv2.putText(image, line, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (223, 237, 244), 1, cv2.LINE_AA)
+    cv2.imshow(_TITLE, image)
+
+
+def _review_entry(root: Path, entry: Entry, position: str) -> int:
+    if file_digest(entry.video.path) != entry.video.sha256:
+        raise ValueError(f"Source video changed after import: {entry.video.path}.")
+    sequence = load_sequence(root, entry)
+    duration = sequence.frames[-1].timestamp_ms if sequence.frames else 0
+    review = load_review(root, entry)
+    suggested = sequence.suggested_window()
+    window = list((review or {}).get("window_ms") or
+                  (suggested if suggested and suggested[0] < suggested[1] else (0, duration)))
+    stats = sequence.quality()
+    tracked = stats["one_hand_frames"] + stats["two_hand_frames"]
+    quality = f"Hands in {tracked}/{stats['frames']} frames. Suggested window {'encodes' if stats['usable_window'] else 'needs review'}."
+    message = f"{review['decision'].title()}. {quality}" if review else quality
+    cursor = None
+    start = None
+    try:
+        try:
+            cursor = FrameCursor(entry.video.path)
+        except MediaError as error:
+            message = f"Preview unavailable ({error.reason}). X to reject or N to skip."
+        while True:
+            try:
+                if cursor and start is not None:
+                    now = (monotonic() - start) * 1000
+                    next_frame = cursor.following()
+                    while next_frame is not None and next_frame.timestamp_ms <= now:
+                        cursor.move(next_frame.index)
+                        next_frame = cursor.following()
+                    if next_frame is None:
+                        start = None
+            except MediaError as error:
+                start = None
+                message = f"Preview ended early ({error.reason}). X to reject or N to skip."
+            _show(entry, position, sequence, cursor.current if cursor else None, window, message, start is not None)
+            key = cv2.waitKeyEx(20)
+            if key == 27 or cv2.getWindowProperty(_TITLE, cv2.WND_PROP_VISIBLE) < 1:
+                return 0
+            if key in (ord("n"), ord("p")):
+                return 1 if key == ord("n") else -1
+            if key in (ord("a"), ord("x")):
+                try:
+                    save_review(root, entry, "accepted" if key == ord("a") else "rejected", window=tuple(window))
+                except ValueError as error:
+                    message = str(error)
+                else:
+                    return 1
+            if not cursor:
+                continue
+            if key == 32:
+                if start is None:
+                    try:
+                        if cursor.following() is None:
+                            cursor.move(0)
+                        start = monotonic() - cursor.current.timestamp_ms / 1000
+                    except MediaError as error:
+                        message = f"Cannot start playback ({error.reason})."
+                else:
+                    start = None
+            elif key in (2424832, 2555904, ord(","), ord(".")):
+                start = None
+                shift = -1 if key in (2424832, ord(",")) else 1
+                try:
+                    cursor.move(cursor.current.index + shift)
+                except MediaError as error:
+                    message = f"Cannot step farther ({error.reason})."
+            elif key in (ord("i"), ord("o")):
+                start = None
+                window[0 if key == ord("i") else 1] = cursor.current.timestamp_ms
+                message = "Boundary marked. Accept only after checking the complete sign and its label."
+    finally:
+        if cursor:
+            cursor.close()
+
+
+def review_words(root: Path, *, label: str | None = None, sample: str | None = None, revisit: bool = False) -> None:
+    entries = [entry for entry in load_entries(root) if not entry.excluded
+               and (label is None or entry.label == label) and (sample is None or entry.id == sample)]
+    if sample is not None and not entries:
+        raise ValueError(f"No reviewable video with this sample ID: {sample}.")
+    pending = [entry for entry in entries if sample or revisit or load_review(root, entry) is None]
+    if not pending:
+        print("No pending videos for the selected filter. Use --revisit to reopen decisions.")
+        return
+    cv2.namedWindow(_TITLE, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+    try:
+        i = 0
+        while i < len(pending):
+            step = _review_entry(root, pending[i], f"{i + 1}/{len(pending)}")
+            if step == 0:
+                break
+            i = max(0, i + step)
+    finally:
+        with suppress(cv2.error):
+            cv2.destroyWindow(_TITLE)

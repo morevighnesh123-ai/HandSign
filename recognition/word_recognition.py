@@ -149,6 +149,16 @@ def word_clips(frames: Iterable["Frame"], *, aspect: float) -> tuple[WordClip, .
                  if (clip := segmenter.update(frame.timestamp_ms, frame.hands, aspect=aspect, valid=frame.valid)) is not None)
 
 
+def encode_word_window(frames: Iterable["Frame"], *, aspect: float) -> WordClip | None:
+    """Encode an isolated publisher or reviewer window without a webcam release gesture."""
+    window = tuple(frames)
+    rows = [(frame.timestamp_ms, frame.hands) for frame in window if frame.valid and frame.hands]
+    if (not rows or len(rows) < 0.65 * len(window) or rows[-1][0] - rows[0][0] > _MAX_SIGN_MS
+            or any(right[0] - left[0] > _MAX_GAP_MS for left, right in zip(rows, rows[1:]))):
+        return None
+    return _encode(rows, aspect)
+
+
 @dataclass(frozen=True, slots=True)
 class WordTemplate:
     label: str
@@ -180,7 +190,8 @@ def _distance(left: NDArray[np.float64], right: NDArray[np.float64]) -> float:
 
 
 class WordModel:
-    def __init__(self, templates: tuple[WordTemplate, ...], distance_limit: float) -> None:
+    def __init__(self, templates: tuple[WordTemplate, ...], distance_limit: float, *,
+                 label_limits: dict[str, float] | None = None) -> None:
         labels = {template.label for template in templates}
         if len(labels) < 2 or not labels <= set(WORDS) or not 0 <= distance_limit <= MAX_WORD_DISTANCE:
             raise ValueError("A word model needs at least two word labels and a valid distance limit.")
@@ -193,6 +204,14 @@ class WordModel:
         self.templates = templates
         self.distance_limit = distance_limit
         self.labels = tuple(label for label in WORDS if label in labels)
+        self.label_limits = dict(label_limits or {})
+        if not self.label_limits.keys() <= labels or any(
+            not 0 <= limit <= distance_limit for limit in self.label_limits.values()
+        ):
+            raise ValueError("A word distance limit must refer to a fitted label and be within the global limit.")
+
+    def limit_for(self, label: str | None) -> float:
+        return self.label_limits.get(label, self.distance_limit) if label is not None else self.distance_limit
 
     def predict(self, clip: WordClip) -> WordDecision:
         distances: dict[str, float] = {}
@@ -210,7 +229,7 @@ class WordModel:
         best = ranked[0]
         runner = ranked[1] if len(ranked) > 1 else None
         score, other = distances[best], distances.get(runner)
-        if score > self.distance_limit:
+        if score > self.limit_for(best):
             reason = "word_unknown"
         elif other is not None and other - score <= _MARGIN * other:
             reason = "word_ambiguous"
@@ -219,10 +238,13 @@ class WordModel:
         return WordDecision(best if reason == "recognized" else None, best, score, runner, other, reason)
 
     def document(self) -> dict:
-        return {"version": 1, "task": "isl_words", "distance_limit": self.distance_limit, "templates": [
+        document = {"version": 1, "task": "isl_words", "distance_limit": self.distance_limit, "templates": [
             {"label": item.label, "hands": item.hands, "features": item.features.tolist()}
             for item in self.templates
         ]}
+        if self.label_limits:
+            document["label_limits"] = self.label_limits
+        return document
 
     @classmethod
     def load(cls, path: Path) -> "WordModel":
@@ -231,4 +253,4 @@ class WordModel:
             raise ValueError("Choose a fitted HandSign word model.")
         templates = tuple(WordTemplate(row["label"], row["hands"], np.asarray(row["features"], dtype=float))
                           for row in document["templates"])
-        return cls(templates, float(document["distance_limit"]))
+        return cls(templates, float(document["distance_limit"]), label_limits=document.get("label_limits"))
