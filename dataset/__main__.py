@@ -11,9 +11,11 @@ import cv2
 from camera.webcam import CameraError
 from config.settings import CAMERA_INDEX, FRAME_HEIGHT, FRAME_WIDTH, HAND_MODEL_PATH
 from dataset.acquisition import acquire, acquire_static, acquire_static_digits, load_catalog, official_releases, save_catalog
+from dataset.dynamic_webcam import DEFAULT_RAW as DYNAMIC_RAW, PARTITIONS
 from dataset.manifest import read_manifest
 from dataset.webcam_static import CAPTURE_HAND_COUNTS, DEFAULT_RAW, NEW_LETTERS
 from hand_tracking.detector import HandTrackingError
+from recognition.dynamic_jz import PROMPTS
 
 
 def main() -> int:
@@ -50,6 +52,22 @@ def main() -> int:
     capture.add_argument("--height", type=int, default=FRAME_HEIGHT)
     capture.add_argument("--labels", nargs="+", type=str.upper, choices=tuple(CAPTURE_HAND_COUNTS),
                          default=NEW_LETTERS, help="Static prompts to collect (default: C E F G).")
+    dynamic = commands.add_parser("capture-dynamic", help="Record timestamped J, Z and OTHER webcam takes.")
+    review = commands.add_parser("review-dynamic", help="List, replay or delete a confirmed dynamic take.")
+    for command in (dynamic, review):
+        command.add_argument("--raw", type=Path, default=DYNAMIC_RAW)
+        command.add_argument("--signer", required=True)
+        command.add_argument("--session", required=True)
+    dynamic.add_argument("--split", choices=PARTITIONS, required=True)
+    dynamic.add_argument("--consent-ref", required=True, help="Reference to the private consent record.")
+    dynamic.add_argument("--labels", nargs="+", type=str.upper, choices=PROMPTS, default=PROMPTS)
+    dynamic.add_argument("--camera-index", type=int, default=CAMERA_INDEX)
+    dynamic.add_argument("--width", type=int, default=FRAME_WIDTH)
+    dynamic.add_argument("--height", type=int, default=FRAME_HEIGHT)
+    dynamic.add_argument("--model", type=Path, default=HAND_MODEL_PATH, help="MediaPipe hand landmarker asset.")
+    take_action = review.add_mutually_exclusive_group()
+    take_action.add_argument("--take", help="Replay this take ID as timestamped landmarks.")
+    take_action.add_argument("--delete", help="Delete only this take ID from the session.")
     import_webcam = commands.add_parser("prepare-webcam", help="Validate confirmed webcam takes and export features.")
     import_webcam.add_argument("--raw", type=Path, default=DEFAULT_RAW)
     import_webcam.add_argument("--model", type=Path, default=HAND_MODEL_PATH)
@@ -100,6 +118,30 @@ def main() -> int:
             counts = capture_static(camera, args.raw, args.model, signer=args.signer, session=args.session,
                                     consent_ref=args.consent_ref, labels=tuple(args.labels))
             print(json.dumps({"raw": str(args.raw.resolve()), "saved": counts}, indent=2))
+        elif args.command == "capture-dynamic":
+            from camera.webcam import Webcam
+            from dataset.dynamic_webcam import capture_dynamic, open_session
+
+            camera = Webcam(args.camera_index, width=args.width, height=args.height)
+            session = open_session(args.raw, args.signer, args.session, split=args.split, consent_ref=args.consent_ref)
+            counts = capture_dynamic(camera, session, args.model, tuple(args.labels))
+            print(json.dumps({"session": str(session.path), "saved": counts}, indent=2))
+        elif args.command == "review-dynamic":
+            from dataset.dynamic_webcam import delete_take, load_take, open_session, replay_take, segments, session_takes
+
+            session = open_session(args.raw, args.signer, args.session)
+            if args.take:
+                replay_take(load_take(session, args.take))
+            elif args.delete:
+                delete_take(session, args.delete)
+                print(f"Deleted take {args.delete}.")
+            else:
+                print(json.dumps({"split": session.split, "takes": [
+                    {"take_id": take_id, "label": take.label, "duration_ms": take.frames[-1].timestamp_ms,
+                     "frames": len(take.frames), "frames_with_hands": sum(bool(frame.hands) for frame in take.frames),
+                     "completed_segments": len(segments(take))}
+                    for take_id, take in session_takes(session)
+                ]}, indent=2))
         elif args.command == "prepare-webcam":
             from dataset.webcam_static import prepare_webcam
 

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from recognition.live_models import LiveVocabulary, vocabulary_hand_counts
 from recognition.live_recognition import LiveCameraSettings, LiveUpdate, run_live_camera
 from recognition.live_validation import TrialCapture
+from recognition.sign_events import STATIC_EVIDENCE_HAND_COUNTS
 from video_processing.live_validation_panel import ValidationPanel
 from video_processing.recorded_preview import VideoSurface
 from video_processing.recorded_video_window import DESKTOP_STYLE, _label
@@ -56,7 +57,9 @@ class LiveWorker(QThread):
             image = QImage(frame.data, w, h, frame.strides[0], QImage.Format.Format_BGR888).copy()
         with self._lock:
             self._latest = image, replace(update, image=None, prediction=None)
-            if update.accepted is not None:
+            if update.sequence_additions is not None:
+                self._accepted.extend(update.sequence_additions)
+            elif update.accepted is not None:
                 self._accepted.append(update.accepted.label)
 
     def take_updates(self) -> tuple[tuple[QImage | None, LiveUpdate] | None, list[str]]:
@@ -121,8 +124,11 @@ class LiveRecognitionWindow(QWidget):
         self.vocabulary.setCurrentIndex(self.vocabulary.findData(settings.vocabulary.value))
         self.current = _label("—", "sequence")
         self.gesture_details = _label("Gesture type —  ·  Raw model score —", "detail")
-        self.gesture_details.setToolTip("Mean uncalibrated score of the frames supporting the current sign.")
+        self.gesture_details.setToolTip("Static scores are uncalibrated. Lower motion distance means a closer match.")
         self.recognition_status = _label("Start the camera to recognize a sign.", "detail")
+        self.motion_hint = ("J/Z motion is available in Letters only and All signs." if settings.dynamic_model else
+                            "J and Z require a trained motion model.")
+        self.motion_status = _label(self.motion_hint, "detail")
         self.sequence = QPlainTextEdit()
         self.sequence.setReadOnly(True)
         self.sequence.setAccessibleName("Recognized sequence")
@@ -143,7 +149,7 @@ class LiveRecognitionWindow(QWidget):
         right.addWidget(_label("Recognized sequence", "sectionTitle"))
         right.addWidget(self.sequence, 1)
         right.addWidget(self.clear, alignment=Qt.AlignmentFlag.AlignLeft)
-        right.addWidget(_label("J and Z require motion. This screen recognizes static signs.", "detail"))
+        right.addWidget(self.motion_status)
         right.addWidget(self.validation)
 
         self.panels = QSplitter(Qt.Orientation.Horizontal)
@@ -225,7 +231,8 @@ class LiveRecognitionWindow(QWidget):
         image, update = latest
         if update.supported_labels is not None:
             vocabulary = worker.settings.vocabulary.value
-            if update.model_warning:
+            if (worker.settings.vocabulary is not LiveVocabulary.NUMBERS
+                    and set(update.supported_labels) <= STATIC_EVIDENCE_HAND_COUNTS.keys()):
                 vocabulary += " (eight-class fallback)"
             self.validation.set_vocabulary(update.supported_labels, vocabulary)
         self.model_warning.setText(update.model_warning or "")
@@ -242,7 +249,10 @@ class LiveRecognitionWindow(QWidget):
         kind = "—" if label is None else "Number" if label.isdigit() else "Letter"
         score = update.current_model_score
         raw_score = "—" if score is None else f"{score:.3f}"
-        self.gesture_details.setText(f"Gesture type {kind}  ·  Raw model score {raw_score}")
+        score_text = (f"Motion distance {update.motion_distance:.3f}" if update.motion_distance is not None
+                      else f"Raw model score {raw_score}")
+        self.gesture_details.setText(f"Gesture type {kind}  ·  {score_text}")
+        self.motion_status.setText(update.motion_note or self.motion_hint)
         display_state = update.display_state
         if display_state == "stable":
             self.recognition_status.setText("Stable sign accepted")
@@ -275,6 +285,7 @@ class LiveRecognitionWindow(QWidget):
         self.preview.clear()
         self.current.setText("—")
         self.gesture_details.setText("Gesture type —  ·  Raw model score —")
+        self.motion_status.setText(self.motion_hint)
         self.metrics.setText("Detected hands: —    ·    Processing FPS: —")
         if not self._has_error:
             self.connection.setText("Camera off")

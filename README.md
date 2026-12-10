@@ -10,7 +10,7 @@ HandSign is an AI-powered real-time sign language recognition and translation sy
 
 In **Live Recognition**, choose a **Vocabulary** and click **Start Camera**. **All signs** runs both models for digits **1–5** and the supported static letters. When both a digit and a letter pass their checks, HandSign withholds the result. For similar poses such as **2** and **V**, click **Stop Camera**, select **Numbers only** or **Letters only**, and start again.
 
-Hold a pose steady until it appears in the recognized sequence. Release it before repeating it. The screen shows the accepted gesture, its type, its mean raw model score, and the detected hand count. ISL J and Z require motion recognition. Static votes for them are visible in diagnostics only.
+Hold a static pose steady until it appears in the recognized sequence. Release it before repeating it. The screen shows the accepted gesture, its type, its mean raw model score, and the detected hand count. J and Z require a fitted motion model. Raw J and Z votes from the still-image model remain available in diagnostics. [Collect and enable motion recognition](#record-and-recognize-j-and-z)
 
 The default live settings require 240 ms of supporting evidence and allow interruptions up to 150 ms. While a confirmed gesture is retained across an interruption, the status shows **Holding last stable sign**. A fresh, continuous hold can qualify after earlier sporadic votes. The eight-class score floor is 0.30. The alphabet model uses 0.65, with 0.55 for Y. **Letters only** uses 0.60 for M and 0.50 for S based on RealSign validation and test replays, with the same vote-margin check. Use `--live-min-support-ms`, `--live-max-gap-ms`, and `--live-min-model-score` to adjust the shared settings. A higher score floor also applies to alphabet votes. Scores are uncalibrated. An unfamiliar pose can still produce a supported label.
 
@@ -33,6 +33,51 @@ Within the same `live_session`, find `live_frame` records in the trial's time ra
 Start the camera, choose a prompt under **Live validation**, click **Start Trial**, perform the pose or scenario, and click **Stop Trial**. Prompts follow the active vocabulary and each export records that vocabulary. Include holds, no-hands trials, and neutral or out-of-vocabulary poses. **Results & Export** shows the trial log, per-gesture counts and confusion matrix. CSV saves one row per trial. JSON includes the report and accepted events. Export before closing HandSign to keep the session.
 
 The first stabilized event supplies the trial's displayed prediction, hand count and mean raw model score. A supported trial is correct when every accepted event matches the chosen gesture. Trials with multiple accepted labels count as incorrect, and completed static trials with no prediction stay in the accuracy denominator. Negative controls count acceptances of supported labels as false acceptances. Transitions and quick changes report the observed sequence. Interrupted or empty trials are excluded from accuracy. Frame counts report eligible votes, incorrect eligible votes and withheld frames before temporal stabilization.
+
+## Record and recognize J and Z
+
+Close HandSign's camera before recording. Use a pseudonymous signer ID and the reference to your private consent note. The examples use `p01` and `self-p01` as placeholders. Use a fresh session ID for each sitting.
+
+| Session | Split | J | Z | OTHER |
+| --- | --- | ---: | ---: | ---: |
+| train01 | Training | 6 | 6 | 0 |
+| train02 | Training | 6 | 6 | 0 |
+| val01 | Validation | 4 | 4 | 6 |
+| test01 | Testing | 4 | 4 | 6 |
+
+Run each line from the project folder when ready for that session.
+
+~~~powershell
+$handSignPython = '.\.venv\Scripts\python.exe'
+& $handSignPython -B -m dataset capture-dynamic --signer p01 --session train01 --split training --consent-ref self-p01 --labels J Z
+& $handSignPython -B -m dataset capture-dynamic --signer p01 --session train02 --split training --consent-ref self-p01 --labels J Z
+& $handSignPython -B -m dataset capture-dynamic --signer p01 --session val01 --split validation --consent-ref self-p01
+& $handSignPython -B -m dataset capture-dynamic --signer p01 --session test01 --split testing --consent-ref self-p01
+~~~
+
+1. Press **N** to select J, Z, or OTHER before recording. Use the ISL form you intend to demonstrate. Frame both hands when your form uses two.
+2. Get into the starting pose, press **Space**, and hold for about half a second. Perform one complete movement. Hold the end pose for about half a second and press **Space** again.
+3. The window loops the timestamped landmark replay. Press **Enter** to keep it or **R** to discard it. Aim for one completed segment on a J or Z take. If an otherwise correct holdout take shows zero segments, keep it to measure a missed gesture. Press **Esc** when finished.
+4. For OTHER, record two deliberately incomplete letter movements, two unrelated hand movements, one transition between static poses, and one no-hands take per evaluation session. Keep camera orientation consistent with the intended demo.
+
+The recorder saves landmarks and timestamps under `dataset/raw/webcam-dynamic/`. For a saved take, list the IDs, replay a chosen ID, or delete that one recording.
+
+~~~powershell
+& $handSignPython -B -m dataset review-dynamic --signer p01 --session train01
+& $handSignPython -B -m dataset review-dynamic --signer p01 --session train01 --take TAKE_ID
+& $handSignPython -B -m dataset review-dynamic --signer p01 --session train01 --delete TAKE_ID
+~~~
+
+Fit the trajectory templates and save the validation and held-out test results. If you already have a fitted version, use `--output model/trained/dynamic_jz_v2` for a new run.
+
+~~~powershell
+& $handSignPython -B -m recognition train-dynamic
+& $handSignPython -B .\main.py --live-recognition --live-dynamic-model .\model\trained\dynamic_jz_v1 --live-diagnostics
+~~~
+
+In Live Recognition, choose **Letters only**, start the camera and try **A → J → Z → B**. Release your hands between gestures. For J and Z, pause at the end until the letter appears once. Then try an incomplete gesture and an unrelated movement. The motion distance is lower for closer template matches. The `live_motion` log gives the closest letter, runner-up when available, distance limit and decision. Live Validation in the desktop continues to measure static signs. Use the saved `evaluation.json` for J/Z trial results.
+
+The trainer uses training sessions for templates and validation sessions to select the acceptance distance. It reports held-out session accuracy, per-letter precision and recall, J/Z confusion and false acceptances on OTHER clips. When all recordings come from one person, the test measures new sessions from that signer. [ISL dictionary](https://divyangjan.depwd.gov.in/islrtc/)
 
 ## Collect static webcam examples
 

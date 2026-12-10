@@ -1,0 +1,239 @@
+"""Segment webcam motion and match complete J/Z trajectories."""
+
+from collections import Counter, deque
+from dataclasses import dataclass
+import json
+from math import isfinite
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import NDArray
+
+from hand_tracking.landmarks import TrackedHand
+
+LETTERS = ("J", "Z")
+PROMPTS = (*LETTERS, "OTHER")
+DEFAULT_MODEL = Path("model/trained/dynamic_jz_v1")
+REST_MS = 300
+MAX_GAP_MS = 180
+MIN_MOTION_MS = 260
+MAX_MOTION_MS = 4_500
+MAX_TAKE_MS = 9_000
+_WINDOW_MS = 90
+_MIN_SPEED = 0.9
+_MIN_EXCURSION = 0.25
+_RELATIVE_MARGIN = 0.08
+MAX_TEMPLATE_DISTANCE = 0.75
+_STEPS = 24
+_POINT_COUNT = 6  # wrist and five fingertips
+_FEATURES = 2 * (_POINT_COUNT + _POINT_COUNT - 1)
+_POINTS = (0, 4, 8, 12, 16, 20)
+
+
+@dataclass(frozen=True, slots=True)
+class Motion:
+    start_ms: int
+    end_ms: int
+    frames: int
+    hand_count: int
+    trajectory: NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True)
+class _Observation:
+    timestamp_ms: int
+    points: NDArray[np.float64]
+    scale: float
+    hand_count: int
+
+
+def _observe(hand: TrackedHand, timestamp_ms: int, aspect: float, count: int) -> _Observation | None:
+    points = hand.observation.landmarks
+    palm = np.array([(points[i].x, points[i].y * aspect) for i in (0, 5, 9, 17)])
+    scale = float((np.linalg.norm(palm[2] - palm[0]) + np.linalg.norm(palm[3] - palm[1])) / 2)
+    if scale < 0.015:
+        return None
+    coordinates = np.array([(points[i].x, points[i].y * aspect) for i in _POINTS])
+    return _Observation(timestamp_ms, coordinates, scale, count)
+
+
+def _signature(rows: list[_Observation]) -> Motion | None:
+    start, end = rows[0].timestamp_ms, rows[-1].timestamp_ms
+    if len(rows) < 6 or end - start < MIN_MOTION_MS:
+        return None
+    count, support = Counter(row.hand_count for row in rows).most_common(1)[0]
+    if support / len(rows) < 0.70:
+        return None
+    points = np.stack([row.points for row in rows])
+    scale = float(np.median([row.scale for row in rows]))
+    displacement = (points - points[0]) / scale
+    if np.sqrt(np.mean(displacement ** 2, axis=(1, 2))).max() < _MIN_EXCURSION:
+        return None
+    # Keep the motion of each tip and a small amount of wrist-relative shape.
+    # This separates finger motion from translation of the whole hand.
+    shape = (points[:, 1:] - points[:, :1]) / scale
+    features = np.concatenate((displacement, 0.3 * shape), axis=1).reshape(len(rows), _FEATURES)
+    times = [row.timestamp_ms for row in rows]
+    steps = np.linspace(start, end, _STEPS)
+    trajectory = np.stack([np.interp(steps, times, column) for column in features.T], axis=1)
+    return Motion(start, end, len(rows), count, trajectory)
+
+
+class MotionSegmenter:
+    """Follow one moving track, ending a candidate only after a visible pause."""
+
+    def __init__(self) -> None:
+        self.status = "waiting_for_motion"
+        self._timestamp_ms = -1
+        self._aspect = None
+        self._history: dict[int, deque[_Observation]] = {}
+        self._track: int | None = None
+        self._rows: list[_Observation] = []
+        self._last_movement = -1
+        self._rest_until = -1
+
+    @property
+    def in_progress(self) -> bool:
+        return self._track is not None
+
+    def _clear(self, status: str) -> None:
+        self._track = None
+        self._rows.clear()
+        self._history.clear()
+        self.status = status
+
+    def update(
+        self, timestamp_ms: int, hands: tuple[TrackedHand, ...], *, aspect: float,
+    ) -> Motion | None:
+        if timestamp_ms <= self._timestamp_ms or not isfinite(aspect) or aspect <= 0:
+            raise ValueError("Motion requires increasing timestamps and a positive frame aspect.")
+        self._timestamp_ms = timestamp_ms
+        if self._aspect is not None and aspect != self._aspect:
+            self._clear("frame_size_changed")
+        self._aspect = aspect
+        positions = {
+            hand.track_id: sample for hand in hands
+            if (sample := _observe(hand, timestamp_ms, aspect, len(hands))) is not None
+        }
+        self._history = {key: frames for key, frames in self._history.items()
+                         if timestamp_ms - frames[-1].timestamp_ms <= MAX_GAP_MS}
+        speeds = {}
+        for key, sample in positions.items():
+            frames = self._history.setdefault(key, deque())
+            frames.append(sample)
+            while len(frames) > 1 and timestamp_ms - frames[1].timestamp_ms >= _WINDOW_MS:
+                frames.popleft()
+            earlier = frames[0]
+            elapsed = timestamp_ms - earlier.timestamp_ms
+            if elapsed >= _WINDOW_MS:
+                delta = float(np.sqrt(np.mean((sample.points - earlier.points) ** 2)))
+                speeds[key] = 1_000 * delta / (elapsed * ((sample.scale + earlier.scale) / 2))
+
+        if self._track is None:
+            fastest = max(speeds, key=speeds.__getitem__, default=None)
+            moving = fastest is not None and speeds[fastest] >= _MIN_SPEED
+            if self._rest_until >= timestamp_ms:
+                if moving:
+                    self._rest_until = timestamp_ms + REST_MS
+                self.status = "pause_before_next"
+            elif moving:
+                self._track = fastest
+                self._rows = list(self._history[fastest])
+                self._last_movement = timestamp_ms
+                self.status = "moving"
+            else:
+                self.status = "waiting_for_motion" if positions else "no_hands"
+            return None
+
+        sample = positions.get(self._track)
+        if timestamp_ms - self._rows[-1].timestamp_ms > MAX_GAP_MS:
+            self._clear("tracking_lost")
+            self._rest_until = timestamp_ms + REST_MS
+            return None
+        if sample is None:
+            self.status = "tracking_gap"
+            return None
+        self._rows.append(sample)
+        if timestamp_ms - self._rows[0].timestamp_ms > MAX_MOTION_MS:
+            self._clear("motion_too_long")
+            self._rest_until = timestamp_ms + REST_MS
+            return None
+
+        speed = speeds.get(self._track)
+        if speed is None or speed >= _MIN_SPEED:
+            self._last_movement = timestamp_ms
+            self.status = "moving"
+            return None
+        if timestamp_ms - self._last_movement < REST_MS:
+            self.status = "settling"
+            return None
+
+        motion = _signature([row for row in self._rows if row.timestamp_ms <= self._last_movement])
+        self._clear("completed" if motion is not None else "motion_too_small")
+        return motion
+
+
+@dataclass(frozen=True, slots=True)
+class Template:
+    label: str
+    hand_count: int
+    trajectory: NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True)
+class MotionDecision:
+    label: str | None
+    candidate: str | None
+    distance: float | None
+    runner_up: str | None
+    runner_up_distance: float | None
+    reason: str
+
+
+class DynamicModel:
+    def __init__(self, templates: tuple[Template, ...], max_distance: float) -> None:
+        if not 0 <= max_distance <= MAX_TEMPLATE_DISTANCE or {item.label for item in templates} != set(LETTERS):
+            raise ValueError("The dynamic model needs J and Z templates and a valid distance limit.")
+        for item in templates:
+            if (item.hand_count not in (1, 2) or item.trajectory.shape != (_STEPS, _FEATURES)
+                    or not np.isfinite(item.trajectory).all()):
+                raise ValueError("Invalid dynamic trajectory template.")
+        self.templates = templates
+        self.max_distance = max_distance
+
+    def predict(self, motion: Motion) -> MotionDecision:
+        distances: dict[str, float] = {}
+        for item in self.templates:
+            if item.hand_count != motion.hand_count:
+                continue
+            error = (item.trajectory - motion.trajectory) ** 2
+            distance = float(np.sqrt(error.mean()) + 0.30 * np.sqrt(error[-1].mean()))
+            distances[item.label] = min(distance, distances.get(item.label, distance))
+        ranked = sorted(distances, key=lambda label: (distances[label], label))
+        if not ranked:
+            return MotionDecision(None, None, None, None, None, "incompatible_hand_count")
+        best = ranked[0]
+        second = ranked[1] if len(ranked) > 1 else None
+        distance = distances[best]
+        runner = distances.get(second) if second is not None else None
+        if runner is not None and runner - distance <= _RELATIVE_MARGIN * runner:
+            reason = "ambiguous_trajectory"
+        elif distance > self.max_distance:
+            reason = "trajectory_too_far"
+        else:
+            reason = "recognized"
+        return MotionDecision(best if reason == "recognized" else None, best, distance, second, runner, reason)
+
+    def document(self) -> dict:
+        return {"version": 1, "max_distance": self.max_distance, "templates": [
+            {"label": item.label, "hand_count": item.hand_count, "trajectory": item.trajectory.tolist()}
+            for item in self.templates
+        ]}
+
+    @classmethod
+    def load(cls, directory: Path) -> "DynamicModel":
+        payload = json.loads((directory / "model.json").read_text(encoding="utf-8"))
+        if payload.get("version") != 1:
+            raise ValueError("Unsupported dynamic model version.")
+        return cls(tuple(Template(row["label"], row["hand_count"], np.array(row["trajectory"], dtype=float))
+                         for row in payload["templates"]), float(payload["max_distance"]))

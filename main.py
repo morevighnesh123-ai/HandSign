@@ -50,6 +50,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="Minimum raw, uncalibrated score for live recognition evidence.")
     parser.add_argument("--live-diagnostics", action="store_true",
                         help="Log live recognition, display, and validation to standard output.")
+    parser.add_argument("--live-dynamic-model", type=Path,
+                        help="Enable J/Z motion recognition with this trained model directory.")
     parser.add_argument(
         "--camera-index", type=int, default=CAMERA_INDEX,
         help="Camera index (default: %(default)s)",
@@ -82,6 +84,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Minimum MediaPipe tracking confidence (default: %(default)s)",
     )
     args = parser.parse_args(argv)
+    if args.live_dynamic_model is not None and not args.live_recognition:
+        parser.error("--live-dynamic-model requires --live-recognition.")
     if args.live_recognition:
         if args.camera_only or args.debug_features:
             parser.error("--live-recognition is a separate mode from --camera-only and --debug-features.")
@@ -106,7 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             index=args.camera_index, width=args.width, height=args.height, hand_model=args.hand_model,
             min_detection=args.min_detection_confidence, min_presence=args.min_presence_confidence,
             min_tracking=args.min_tracking_confidence, stabilization=stabilization,
-            diagnostics=args.live_diagnostics,
+            diagnostics=args.live_diagnostics, dynamic_model=args.live_dynamic_model,
         ))
     if args.recorded_video:
         if args.camera_only or args.debug_features:

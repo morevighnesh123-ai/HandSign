@@ -39,6 +39,10 @@ def main(argv: list[str] | None = None) -> int:
     alphabet.add_argument("--output", type=Path, help="New model directory (default: model/trained/static_alphabet_v1).")
     alphabet.add_argument("--workers", type=int, help="Extraction and forest workers (default: 6).")
     alphabet.add_argument("--seed", type=int, help="Forest random seed (default: 52).")
+    dynamic = commands.add_parser("train-dynamic", help="Fit and evaluate J/Z motion templates from webcam sessions.",
+                                  argument_default=argparse.SUPPRESS)
+    dynamic.add_argument("--raw", dest="root", type=Path, help="Confirmed dynamic webcam sessions.")
+    dynamic.add_argument("--output", type=Path, help="New motion model directory (default: dynamic_jz_v1).")
     predict = commands.add_parser("predict")
     predict.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     predict.add_argument("--features", type=Path, default=DEFAULT_DATASET / "static/features.csv")
@@ -90,6 +94,12 @@ def main(argv: list[str] | None = None) -> int:
             del options["command"]
             with redirect_stdout(sys.stderr):
                 result = train_alphabet(**options)
+        elif args.command == "train-dynamic":
+            from recognition.dynamic_training import train_dynamic
+
+            options = vars(args).copy()
+            del options["command"]
+            result = train_dynamic(**options)
         else:
             try:
                 from recognition.training import DEFAULT_MIN_SAMPLES, DEFAULT_SEED, evaluate, load_static_dataset, train

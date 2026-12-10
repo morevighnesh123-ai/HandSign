@@ -24,6 +24,9 @@ env/
 dataset/raw/
 dataset/processed/
 
+# Local motion templates contain participant-derived landmarks.
+model/trained/dynamic_jz*/
+
 # Generated caches
 .cache/
 .pytest_cache/

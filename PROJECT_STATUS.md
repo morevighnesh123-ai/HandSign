@@ -1,5 +1,12 @@
 # HandSign project status
 
+## Dynamic J and Z MVP
+
+- Live Recognition can load a separate J/Z template model alongside the existing static classifiers. One MediaPipe detector feeds both paths. The motion recognizer uses timestamped wrist and fingertip trajectories, waits for the visible end of a movement, and adds one accepted letter to the existing sequence.
+- The webcam recorder saves reviewed landmark takes by signer and session. Training fits templates from training sessions, chooses the distance limit on validation sessions and measures held-out test sessions separately.
+- ISLAN contains six publisher-labeled clips per letter. Eleven passed the earlier landmark audit, and playback of their saved landmarks yielded exactly one completed motion window in three J clips and four Z clips. All still need ISL form review. The first webcam model and real J/Z metrics need confirmed local recordings. [Collection and demo commands](README.md#record-and-recognize-j-and-z)
+- All 340 tests passed. Both saved static models matched their verified artifact hashes and reproduced their cached validation results.
+
 ## Live alphabet integration · 7 December 2026
 
 - Live Recognition loads the eight-class and RealSign A–Z forests independently and reuses one landmark detection and one 282-feature vector for both. A shape-checked eight-class vote takes priority for A, B, and D. An alphabet vote for a shared letter must pass the same shape and hand-count checks. [Live recognition instructions](README.md#live-recognition)

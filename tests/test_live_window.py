@@ -219,6 +219,24 @@ def test_live_diagnostics_logs_applied_display_updates(window, monkeypatch, capl
     assert logged[-1]["status"] == "no_hands" and logged[-1]["sequence_added"] == []
 
 
+def test_motion_result_uses_the_existing_sequence_and_displays_distance(window, monkeypatch, tmp_path):
+    def run(settings, stop, publish):
+        image = np.zeros((48, 64, 3), dtype=np.uint8)
+        event = SignEvent("Z", 100, 800, 700, 15, 700, None, 1)
+        publish(LiveUpdate(image, 1_100, 1, "Z", event, "stable", 25, 8, sequence_additions=("Z",),
+                           motion_note="J/Z accepted Z · distance 0.204", motion_distance=0.204))
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    page = window.live
+    page.settings = replace(page.settings, dynamic_model=tmp_path)
+    page.start.click()
+    wait_until(lambda: page.current.text() == "Z")
+    assert page.sequence.toPlainText() == "Z"
+    assert "Motion distance 0.204" in page.gesture_details.text()
+    assert "J/Z accepted Z" in page.motion_status.text()
+
+
 def test_model_fallback_warning_and_prompts_follow_available_labels(window, monkeypatch):
     def run(settings, stop, publish):
         image = np.zeros((48, 64, 3), dtype=np.uint8)

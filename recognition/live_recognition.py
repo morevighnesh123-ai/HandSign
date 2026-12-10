@@ -23,6 +23,7 @@ from hand_features import FeatureExtractor
 from hand_tracking.detector import HandDetector, HandTrackingError
 from hand_tracking.landmarks import TrackedHand
 from hand_tracking.visualization import draw_hands
+from recognition.dynamic_jz import LETTERS as MOTION_LETTERS, DynamicModel, MotionSegmenter
 from recognition.live_models import LiveVocabulary, classify_live_pose, load_alphabet_model, vocabulary_hand_counts
 from recognition.pose_rejection import MIN_VOTE_MARGIN
 from recognition.prediction import LiveFrameTrace, PoseDecision
@@ -37,6 +38,18 @@ from video_processing.processor import FrameRate
 
 ALPHABET_MODEL_PATH = MODEL_PATH.with_name("static_alphabet_v1")
 _LOG = logging.getLogger(__name__)
+_MOTION_NOTES = {
+    "waiting_for_motion": "J/Z ready · hold the start pose, move once, then pause",
+    "no_hands": "J/Z ready · show your hands",
+    "moving": "Following J/Z motion…",
+    "settling": "Hold the end pose still…",
+    "tracking_gap": "J/Z tracking interrupted · keep the moving hand visible",
+    "tracking_lost": "J/Z withheld · tracking lost",
+    "motion_too_small": "J/Z withheld · motion too short or small",
+    "motion_too_long": "J/Z withheld · pause before trying again",
+    "pause_before_next": "Pause before starting the next J/Z motion",
+    "frame_size_changed": "J/Z reset after a frame-size change",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +64,7 @@ class LiveCameraSettings:
     stabilization: StabilizationOptions = DEFAULT_STABILIZATION
     vocabulary: LiveVocabulary = LiveVocabulary.ALL
     diagnostics: bool = False
+    dynamic_model: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +82,9 @@ class LiveUpdate:
     current_model_score: float | None = None
     supported_labels: tuple[str, ...] | None = None
     model_warning: str | None = None
+    sequence_additions: tuple[str, ...] | None = None
+    motion_note: str | None = None
+    motion_distance: float | None = None
 
     @property
     def display_state(self) -> str:
@@ -82,6 +99,69 @@ def _preview_image(frame: NDArray[np.uint8]) -> NDArray[np.uint8]:
     if frame.shape[2] == 4:
         return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
     return frame
+
+
+class _LiveMotion:
+    """Resolve motion and overlapping static events on the same webcam clock."""
+
+    def __init__(self, model: DynamicModel, diagnostics: bool) -> None:
+        self.model = model
+        self.diagnostics = diagnostics
+        self.segmenter = MotionSegmenter()
+        self.note = _MOTION_NOTES["waiting_for_motion"]
+        self.distance: float | None = None
+        self._pending: list[SignEvent] = []
+        self._motion_event: SignEvent | None = None
+        self._feedback_until = -1
+        self._suppressed_start: int | None = None
+
+    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float,
+               current: SignEvent | None, accepted: SignEvent | None) -> tuple[SignEvent | None, tuple[SignEvent, ...]]:
+        motion = self.segmenter.update(time_ms, hands, aspect=aspect)
+        if accepted is not None:
+            self._pending.append(accepted)
+        event = None
+        if motion is not None:
+            decision = self.model.predict(motion)
+            outcome = f"J/Z accepted {decision.label}" if decision.label else f"J/Z withheld · {decision.reason.replace('_', ' ')}"
+            distance = f" · distance {decision.distance:.3f}" if decision.distance is not None else ""
+            self.note = outcome + distance
+            self._feedback_until = time_ms + 700
+            if self.diagnostics:
+                _LOG.info("live_motion %s", json.dumps({
+                    "time_ms": time_ms, "motion_start_ms": motion.start_ms, "motion_end_ms": motion.end_ms,
+                    "supporting_frames": motion.frames, "hand_count": motion.hand_count,
+                    "distance_limit": self.model.max_distance, **asdict(decision),
+                }, separators=(",", ":")))
+            if decision.label is not None:
+                duration = motion.end_ms - motion.start_ms
+                event = SignEvent(decision.label, motion.start_ms, motion.end_ms, duration,
+                                  motion.frames, duration, None, motion.hand_count)
+                self._motion_event, self.distance = event, decision.distance
+                if current is not None and any(item.start_ms == current.start_ms and item.end_ms > motion.start_ms
+                                               for item in self._pending):
+                    self._suppressed_start = current.start_ms
+                self._pending = [item for item in self._pending if item.end_ms <= motion.start_ms]
+                self._pending.append(event)
+            else:
+                self._motion_event, self.distance = None, None
+        elif self.segmenter.in_progress or time_ms > self._feedback_until:
+            self.note = _MOTION_NOTES[self.segmenter.status]
+
+        if self.segmenter.in_progress:
+            if current is not None and any(item.start_ms == current.start_ms for item in self._pending):
+                current = None
+            return current, ()
+
+        emitted = tuple(self._pending)
+        self._pending.clear()
+        if event is None and emitted:
+            self._motion_event = None
+        if self._motion_event is not None and time_ms <= self._feedback_until:
+            return self._motion_event, emitted
+        if current is not None and current.start_ms == self._suppressed_start:
+            current = None
+        return current, emitted
 
 
 def _vote_fields(decision: PoseDecision | None) -> dict | None:
@@ -135,6 +215,8 @@ def _log_frame(
         "display_candidate": display_candidate,
         "display_state": update.display_state if update is not None else None,
         "accepted_event": asdict(accepted) if accepted is not None else None,
+        "motion_note": update.motion_note if update is not None else None,
+        "sequence_additions": update.sequence_additions if update is not None else None,
     }, separators=(",", ":")))
 
 
@@ -154,12 +236,19 @@ def run_live_camera(
             alphabet = load_alphabet_model(ALPHABET_MODEL_PATH)
         except (OSError, ValueError) as error:
             warning = f"Alphabet model unavailable at {ALPHABET_MODEL_PATH}. Using the eight-class model. {error}"
+    dynamic = None
+    if settings.dynamic_model is not None and settings.vocabulary is not LiveVocabulary.NUMBERS:
+        try:
+            dynamic = _LiveMotion(DynamicModel.load(settings.dynamic_model), settings.diagnostics)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            warning = (f"J/Z motion model unavailable at {settings.dynamic_model}. "
+                       f"Run train-dynamic with confirmed webcam sessions. {error}") + (f" {warning}" if warning else "")
 
     if settings.diagnostics:
         _LOG.info("live_session %s", json.dumps({
             "camera_index": settings.index, "vocabulary": settings.vocabulary.value,
             "detector_mode": "VIDEO", "input_mirrored_by_app": False,
-            "alphabet_loaded": alphabet is not None, "model_warning": warning,
+            "alphabet_loaded": alphabet is not None, "dynamic_loaded": dynamic is not None, "model_warning": warning,
             "minimum_vote_margin": MIN_VOTE_MARGIN, "stabilization": asdict(settings.stabilization),
         }, separators=(",", ":")))
 
@@ -170,6 +259,7 @@ def run_live_camera(
     camera = Webcam(settings.index, width=settings.width, height=settings.height)
     stabilizer = LiveSignStabilizer(settings.stabilization, hand_counts=counts)
     fps = FrameRate()
+    aspect = settings.height / settings.width
     origin_ms = monotonic_ns() // 1_000_000
     timestamp_ms = -1
     frame_index = failures = 0
@@ -205,9 +295,18 @@ def run_live_camera(
                 raise HandTrackingError(error.message)
             accepted = stabilizer.update(prediction)
             current = accepted or stabilizer.current_event
+            sequence_additions = motion_distance = None
+            if dynamic is not None:
+                if valid:
+                    aspect = image.shape[0] / image.shape[1]
+                current, emitted = dynamic.update(timestamp_ms, hands, aspect, current, accepted)
+                accepted = emitted[-1] if emitted else None
+                sequence_additions = tuple(event.label for event in emitted)
+                if current is not None and current.label in MOTION_LETTERS:
+                    motion_distance = dynamic.distance
             label = current.label if current is not None else None
             status = prediction.status
-            if status == "predicted" and prediction.predicted_label == label:
+            if label in MOTION_LETTERS or (status == "predicted" and prediction.predicted_label == label):
                 status = "stable"
             rendered = _preview_image(image) if valid else None
             if rendered is not None:
@@ -217,7 +316,7 @@ def run_live_camera(
                 rendered, timestamp_ms, prediction.detected_hands, label, accepted,
                 status, fps.update(finished) if valid else 0.0, (finished - started) * 1000 if valid else None,
                 prediction, captured_at_ns, current.average_model_score if current is not None else None,
-                supported_labels, warning,
+                supported_labels, warning, sequence_additions, dynamic.note if dynamic is not None else None, motion_distance,
             )
             publish(update)
             if trace is not None:
