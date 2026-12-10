@@ -50,3 +50,5 @@ ALPHABET_DATASET_INVENTORY.csv
 # Temporary lock files
 *.lock
 
+
+data/alphabet_review_tmp/
