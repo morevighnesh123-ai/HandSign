@@ -100,6 +100,9 @@ def main() -> int:
     online_review.add_argument("--label", choices=WORD_PROMPTS)
     online_review.add_argument("--sample")
     online_review.add_argument("--revisit", action="store_true", help="Include prior accept/reject decisions.")
+    online_review.add_argument("--withheld", action="store_true", help="Prioritize clips withheld by the original encoder.")
+    word_audit = commands.add_parser("audit-online-words", help="Report technical reasons and review priority for withheld word clips.")
+    word_audit.add_argument("--dataset", type=Path, default=DEFAULT_WORD_DATASET)
     import_webcam = commands.add_parser("prepare-webcam", help="Validate confirmed webcam takes and export features.")
     import_webcam.add_argument("--raw", type=Path, default=DEFAULT_RAW)
     import_webcam.add_argument("--model", type=Path, default=HAND_MODEL_PATH)
@@ -203,7 +206,11 @@ def main() -> int:
         elif args.command == "review-online-words":
             from dataset.word_review import review_words
 
-            review_words(args.dataset, label=args.label, sample=args.sample, revisit=args.revisit)
+            review_words(args.dataset, label=args.label, sample=args.sample, revisit=args.revisit, withheld=args.withheld)
+        elif args.command == "audit-online-words":
+            from dataset.word_review import audit_withheld_words
+
+            print(json.dumps(audit_withheld_words(args.dataset), indent=2))
         elif args.command == "prepare-webcam":
             from dataset.webcam_static import prepare_webcam
 
@@ -237,7 +244,7 @@ def main() -> int:
             print(json.dumps(report, indent=2))
     except (OSError, URLError, BadZipFile, ValueError, KeyError, HandTrackingError, CameraError, cv2.error) as error:
         guide = ("README.md under Train Word Mode from public ISL videos"
-                 if args.command in ("import-words", "review-online-words") else "DATASET_PREPROCESSING.md")
+                 if args.command in ("import-words", "review-online-words", "audit-online-words") else "DATASET_PREPROCESSING.md")
         parser.exit(1, f"{error}\nSee {guide} for setup and recovery.\n")
     return 0
 

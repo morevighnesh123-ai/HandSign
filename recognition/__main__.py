@@ -11,7 +11,7 @@ from pathlib import Path
 from recognition.classifier import StaticClassifier
 from recognition.sign_events import DEFAULT_STABILIZATION, StabilizationOptions
 from recognition.static_features import read_feature_rows
-from recognition.word_recognition import WORDS
+from recognition.word_recognition import WORDS, WORD_PROFILES
 
 DEFAULT_DATASET = Path("dataset/processed/static_digits")
 DEFAULT_MODEL = Path("model/trained/static_digits")
@@ -51,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     word_source.add_argument("--dataset", type=Path, help="Prepared online word dataset directory.")
     words.add_argument("--publisher-baseline", action="store_true",
                        help="Use exact publisher labels for a provisional public-clip baseline before human review.")
+    words.add_argument("--profile", choices=WORD_PROFILES, help="Public-clip encoder, distance, and live boundary profile.")
+    words.add_argument("--compare-model", type=Path, help="Replay a saved word model on the identical held-out clips.")
     words.add_argument("--output", type=Path, help="New word model directory (default: word_signs_v1).")
     words.add_argument("--labels", nargs="+", type=str.upper, choices=WORDS, help="Words to fit (default: all ten).")
     predict = commands.add_parser("predict")
@@ -122,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 if options.pop("publisher_baseline", False):
                     raise ValueError("--publisher-baseline requires an imported --dataset.")
+                if "profile" in options or "compare_model" in options:
+                    raise ValueError("--profile and --compare-model require an imported --dataset.")
                 result = train_words(**options)
         else:
             try:

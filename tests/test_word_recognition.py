@@ -13,7 +13,9 @@ import main
 from dataset import dynamic_webcam as capture
 from recognition import live_recognition as live
 from recognition.__main__ import main as recognition_cli
-from recognition.word_recognition import WORDS, WordModel, WordSegmenter, WordTemplate, word_clips
+from recognition.word_recognition import (
+    TEMPORAL_WORD_PROFILE, WORDS, WordModel, WordSegmenter, WordTemplate, assess_word_window, word_clips,
+)
 from recognition.word_training import train_words
 from tests.test_hand_features import make_hand
 
@@ -94,6 +96,52 @@ def test_word_classifier_rejects_unrelated_incompatible_and_ambiguous_clips():
     ambiguous = WordModel((model.templates[0], replace(model.templates[0], label="THANK YOU")), 0.32)
     held, = clips(take("HELLO"))
     assert ambiguous.predict(held).reason == "word_ambiguous"
+
+
+def test_temporal_profile_relinks_one_hand_and_keeps_two_simultaneous_hands():
+    sample = take("HELLO", shape="move", hand_ms=1_200)
+    rows = [replace(frame, hands=(replace(frame.hands[0], track_id=index // 10 + 1),))
+            for index, frame in enumerate(frame for frame in sample.frames if frame.hands)]
+    assert assess_word_window(rows, aspect=0.75).reason == "fragmented_tracks"
+    repaired = assess_word_window(rows, aspect=0.75, profile=TEMPORAL_WORD_PROFILE).clip
+    assert repaired is not None and repaired.hands == 1
+    assert repaired.features[0, -1, 1] > repaired.features[0, 0, 1]
+    assert repaired.features[0, :, 0].all()
+
+    two = take("THANK YOU", shape="move", two=True)
+    result, = word_clips(two.frames, aspect=0.75, profile=TEMPORAL_WORD_PROFILE)
+    assert result.hands == 2 and result.features[1, :, 0].sum() >= 4
+
+
+def test_temporal_profile_masks_observed_gaps_but_does_not_bridge_camera_loss():
+    ticks = tuple(range(880, 1_120, 40))
+    sample = take("HELLO", shape="move", hand_ms=1_200, gap=ticks)
+    assert word_clips(sample.frames, aspect=0.75) == ()
+    clip, = word_clips(sample.frames, aspect=0.75, profile=TEMPORAL_WORD_PROFILE)
+    assert (clip.start_ms, clip.end_ms) == (520, 1_680)
+    assert np.any(clip.features[0, 4:-4, 0] == 0)
+    missing_frames = tuple(frame for frame in sample.frames if frame.timestamp_ms not in ticks)
+    assert word_clips(missing_frames, aspect=0.75, profile=TEMPORAL_WORD_PROFILE) == ()
+
+
+def test_temporal_return_requires_an_excursion_and_holds_result_until_release():
+    frames = tuple(capture.Frame(t, (make_hand(x=0.65 if 200 <= t < 640 else 0.35),)) for t in range(0, 1_400, 40))
+    assert word_clips(frames, aspect=0.75) == ()
+    clip, = word_clips(frames, aspect=0.75, profile=TEMPORAL_WORD_PROFILE)
+    assert clip.end_ms == 920
+    reference, = clips(take("THANK YOU", shape="other"))
+    model = WordModel((WordTemplate("HELLO", clip.hands, clip.features),
+                       WordTemplate("THANK YOU", reference.hands, reference.features)), 0.25,
+                      profile=TEMPORAL_WORD_PROFILE)
+    words = live._LiveWords(model, diagnostics=False)
+    updates = [words.update(frame.timestamp_ms, frame.hands, 0.75, valid=frame.valid) for frame in frames]
+    accepted = [event for _, event, _, _ in updates if event is not None]
+    assert [event.label for event in accepted] == ["HELLO"]
+    assert updates[-1][0].label == "HELLO"
+    still = tuple(replace(frame, hands=(make_hand(x=0.35),)) for frame in frames)
+    assert word_clips(still, aspect=0.75, profile=TEMPORAL_WORD_PROFILE) == ()
+    short = take("HELLO", hand_ms=200)
+    assert word_clips(short.frames, aspect=0.75, profile=TEMPORAL_WORD_PROFILE) == ()
 
 
 def test_word_collection_reuses_recorder_and_preserves_multiword_label(tmp_path, monkeypatch):

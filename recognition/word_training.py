@@ -9,7 +9,8 @@ from dataset.dynamic_webcam import DEFAULT_WORD_RAW, PARTITIONS, Session, Take, 
 from dataset.manifest import file_digest
 from recognition.dynamic_training import _choose_limit, _metrics, _predict_trial
 from recognition.word_recognition import (
-    DEFAULT_WORD_MODEL, MAX_WORD_DISTANCE, WORD_CONTROLS, WORDS, WordClip, WordModel, WordTemplate, word_clips,
+    DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, MAX_WORD_DISTANCE, TEMPORAL_WORD_PROFILE, WORD_CONTROLS,
+    WORD_PROFILES, WORDS, WordClip, WordModel, WordTemplate, word_clips,
 )
 from utils.artifacts import staged_output
 
@@ -48,7 +49,11 @@ def _evaluate(model: WordModel, records: list[Trial], *, stream: bool = False) -
     for row in report["trials"]:
         record = prompts[row["take_id"]]
         row["intended_prompt"] = record.label
-        row["word_candidates"] = row.pop("motion_candidates")
+        clips = record.live_clips if stream else record.clips
+        row["word_candidates"] = [
+            vote | {"start_ms": clip.start_ms, "end_ms": clip.end_ms, "hands": clip.hands}
+            for vote, clip in zip(row.pop("motion_candidates"), clips, strict=True)
+        ]
         if "source" in record.provenance:
             row["source"] = record.provenance["source"]
             row["original_video_id"] = record.provenance["original_video_id"]
@@ -62,6 +67,12 @@ def _evaluate(model: WordModel, records: list[Trial], *, stream: bool = False) -
     for label in WORD_CONTROLS:
         rows = [row for row in report["trials"] if row["intended_prompt"] == label]
         report["controls"][label] = {"recordings": len(rows), "false_accepts": sum(bool(row["accepted_events"]) for row in rows)}
+    positives = [row for row in report["trials"] if row["intended_prompt"] in model.labels]
+    unknown_count = sum(control["recordings"] for control in report["controls"].values())
+    withheld = sum(row["outcome"] == "OTHER" for row in positives)
+    report["false_rejections"] = withheld
+    report["false_rejection_rate"] = withheld / len(positives)
+    report["false_acceptance_rate"] = report["false_accepts_other"] / unknown_count if unknown_count else None
     return report
 
 
@@ -72,7 +83,8 @@ def _check_fit(output: Path, labels: tuple[str, ...]) -> None:
         raise ValueError("Choose at least two distinct words from the collection vocabulary.")
 
 
-def _templates(records: list[Trial], labels: tuple[str, ...]) -> tuple[WordModel, dict]:
+def _templates(records: list[Trial], labels: tuple[str, ...], *,
+               profile: str = LEGACY_WORD_PROFILE) -> tuple[WordModel, dict]:
     templates, sources, unusable = [], [], []
     for record in records:
         identity = {"take_id": record.sample_id, "label": record.label}
@@ -86,14 +98,14 @@ def _templates(records: list[Trial], labels: tuple[str, ...]) -> tuple[WordModel
     if any(counts[label] < 3 for label in labels):
         detail = ", ".join(f"{label} {counts[label]}" for label in labels)
         raise ValueError(f"Need at least three training clips per word with one usable segment each. Usable: {detail}.")
-    return WordModel(tuple(templates), MAX_WORD_DISTANCE), {
+    return WordModel(tuple(templates), MAX_WORD_DISTANCE, profile=profile), {
         "task": "isl_words", "method": "nearest whole-sign trajectory template", "training_templates": dict(counts),
         "discarded_training_takes": unusable, "template_sources": sources,
     }
 
 
 def _publish(model: WordModel, report: dict, output: Path) -> dict:
-    report |= {"labels": model.labels, "distance_limit": model.distance_limit}
+    report |= {"labels": model.labels, "distance_limit": model.distance_limit, "word_profile": model.profile}
     with staged_output(output) as stage:
         (stage / "model.json").write_text(json.dumps(model.document(), separators=(",", ":"), allow_nan=False) + "\n",
                                           encoding="utf-8")
@@ -174,13 +186,84 @@ def _calibrate_online(candidate: WordModel, validation: list[Trial]) -> tuple[Wo
     return WordModel(candidate.templates, limit), policy
 
 
+def _calibrate_temporal(candidate: WordModel, validation: list[Trial]) -> WordModel:
+    """Use complete validation words for calibration and guard both replay protocols."""
+    isolated = _trials(candidate, validation)
+    replay = _trials(candidate, validation, stream=True)
+    limits, disabled = {}, []
+    for label in candidate.labels:
+        ceiling = min((vote.distance for _, truth, decisions in (*isolated, *replay)
+                       if truth == "OTHER" for vote in decisions if vote.label == label), default=float("inf"))
+        best = max((vote.distance for _, truth, decisions in isolated if truth == label
+                    for vote in decisions if vote.label == label and vote.distance < ceiling), default=None)
+        limits[label] = 0.0 if best is None else best
+        if best is None:
+            disabled.append(label)
+    return WordModel(candidate.templates, MAX_WORD_DISTANCE, label_limits=limits, profile=candidate.profile,
+                     disabled_labels=disabled)
+
+
+def _online_trials(records, dataset: Path, profile: str, *, include_replay: bool = True) -> list[Trial]:
+    from dataset.word_import import load_sequence
+
+    trials = []
+    for entry, review in records:
+        sequence = load_sequence(dataset, entry)
+        window = tuple(review["window_ms"]) if review else sequence.suggested_window()
+        result = sequence.assess(window, profile=profile)
+        clip = result.clip
+        live = (word_clips(sequence.frames, aspect=sequence.height / sequence.width, profile=profile)
+                if include_replay and not sequence.error and sequence.width > 0 else ())
+        video = entry.video
+        annotation = video.annotation
+        trials.append(Trial(entry.id, entry.label, (clip,) if clip else (), {
+            "source": video.source, "release": video.release, "source_url": video.source_url, "license": video.license,
+            "original_video_id": annotation.video_id, "sha256": video.sha256, "publisher_label": annotation.publisher_label,
+            "publisher_split": annotation.official_split, "signer_id": annotation.signer_id,
+            "recording_group": annotation.recording_group, "split_basis": entry.split_basis,
+            "review_status": review["decision"] if review else "pending", "window_ms": window,
+            "sequence_status": result.reason,
+        }, live))
+    return trials
+
+
+def _prefix_diagnostic(model: WordModel, records, dataset: Path) -> dict:
+    """Probe the first 60% of existing video windows without adding training examples."""
+    from dataset.word_import import load_sequence
+
+    checked, encodable, accepted = Counter(), Counter(), Counter()
+    for entry, review in records:
+        if entry.label not in model.labels:
+            continue
+        checked[entry.label] += 1
+        sequence = load_sequence(dataset, entry)
+        window = tuple(review["window_ms"]) if review else sequence.suggested_window()
+        if window is None:
+            continue
+        start, end = window
+        clipped_end = start + (end - start) * 3 // 5
+        clip = sequence.clip((start, clipped_end), profile=model.profile)
+        if clip is not None:
+            encodable[entry.label] += 1
+            if model.predict(clip).label is not None:
+                accepted[entry.label] += 1
+    return {"fraction": 0.6, "by_word": {label: {"checked": checked[label], "encodable": encodable[label],
+                                                 "accepted_as_word": accepted[label]} for label in model.labels}}
+
+
 def train_online_words(dataset: Path, output: Path = DEFAULT_WORD_MODEL, labels: tuple[str, ...] | None = None,
-                       *, publisher_baseline: bool = False) -> dict:
-    from dataset.word_import import load_entries, load_review, load_sequence
+                       *, publisher_baseline: bool = False, profile: str = LEGACY_WORD_PROFILE,
+                       compare_model: Path | None = None) -> dict:
+    from dataset.word_import import load_entries, load_review
     from dataset.word_sources import STARTER_WORDS
 
     labels = STARTER_WORDS if labels is None else labels
     _check_fit(output, labels)
+    if profile not in WORD_PROFILES:
+        raise ValueError("Unknown word recognition profile.")
+    baseline = WordModel.load(compare_model) if compare_model is not None else None
+    if baseline is not None and set(baseline.labels) != set(labels):
+        raise ValueError("The comparison model must use the same word labels.")
     entries = [entry for entry in load_entries(dataset) if not entry.excluded and entry.split in PARTITIONS]
     if len({entry.video.sha256 for entry in entries}) != len(entries):
         raise ValueError("The imported inventory contains repeated video hashes. Prepare it again.")
@@ -203,30 +286,15 @@ def train_online_words(dataset: Path, output: Path = DEFAULT_WORD_MODEL, labels:
             hint = "Import more publisher clips." if publisher_baseline else "Review clips with review-online-words."
             raise ValueError(f"Missing {split} word trials: {', '.join(sorted(missing))}. {hint}")
 
-    def selected(split: str) -> list[Trial]:
-        trials = []
-        for entry, review in partitions[split]:
-            sequence = load_sequence(dataset, entry)
-            window = tuple(review["window_ms"]) if review else sequence.suggested_window()
-            clip = sequence.clip(window)
-            live = (word_clips(sequence.frames, aspect=sequence.height / sequence.width)
-                    if split != "training" and not sequence.error and sequence.width > 0 else ())
-            video = entry.video
-            annotation = video.annotation
-            trials.append(Trial(entry.id, entry.label, (clip,) if clip else (), {
-                "source": video.source, "release": video.release, "source_url": video.source_url, "license": video.license,
-                "original_video_id": annotation.video_id, "sha256": video.sha256, "publisher_label": annotation.publisher_label,
-                "publisher_split": annotation.official_split, "signer_id": annotation.signer_id,
-                "recording_group": annotation.recording_group, "split_basis": entry.split_basis,
-                "review_status": review["decision"] if review else "pending", "window_ms": window,
-            }, live))
-        return trials
-
-    training = selected("training")
-    candidate, report = _templates(training, labels)
-    validation = selected("validation")
-    model, policy = _calibrate_online(candidate, validation)
-    testing = selected("testing")
+    training = _online_trials(partitions["training"], dataset, profile, include_replay=False)
+    candidate, report = _templates(training, labels, profile=profile)
+    validation = _online_trials(partitions["validation"], dataset, profile)
+    if profile == TEMPORAL_WORD_PROFILE:
+        model = _calibrate_temporal(candidate, validation)
+        policy = "complete_validation_matches_below_unknown_scores_in_both_protocols"
+    else:
+        model, policy = _calibrate_online(candidate, validation)
+    testing = _online_trials(partitions["testing"], dataset, profile)
     trial_sets = {"training": training, "validation": validation, "testing": testing}
     signer_lists = [{(record.provenance["source"], record.provenance["signer_id"]) for record in records}
                     for records in trial_sets.values()]
@@ -247,4 +315,15 @@ def train_online_words(dataset: Path, output: Path = DEFAULT_WORD_MODEL, labels:
         "live_boundary_replay": {"validation": _evaluate(model, validation, stream=True),
                                  "testing": _evaluate(model, testing, stream=True)},
     }
+    if profile == TEMPORAL_WORD_PROFILE or baseline is not None:
+        report["prefix_diagnostic"] = _prefix_diagnostic(model, partitions["testing"], dataset)
+    if baseline is not None:
+        matched = _online_trials(partitions["testing"], dataset, baseline.profile)
+        report["paired_baseline"] = {
+            "model": str(compare_model), "model_sha256": file_digest(compare_model / "model.json"),
+            "word_profile": baseline.profile,
+            "shared_testing_videos": [{"sample_id": row.sample_id, "sha256": row.provenance["sha256"]} for row in testing],
+            "testing": _evaluate(baseline, matched), "live_boundary_replay": _evaluate(baseline, matched, stream=True),
+            "prefix_diagnostic": _prefix_diagnostic(baseline, partitions["testing"], dataset),
+        }
     return _publish(model, report, output)

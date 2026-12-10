@@ -4,7 +4,8 @@
 
 - Added Word Mode alongside Alphabet Mode, a shared webcam collection workflow, and separate session-based word fitting and evaluation. Word Mode displays complete accepted words and adds them to the editable draft.
 - Added selective public video import, timestamped landmark caches, and a side-by-side review window with trim and accept/reject controls. The local INCLUDE and Amrita import has 183 source entries, 176 distinct videos, and 107 encodable landmark sequences.
-- Fitted the local provisional public-video baseline for HELLO, THANK YOU, HELP, and SORRY. It recognized 7 of 19 held-out target clips and withheld all 10 out-of-vocabulary controls. HELLO had zero correct acceptances. Webcam performance and human verification of the public clips are pending. All 363 regression tests passed. [Dataset and evaluation evidence](reports/word_dataset_findings.md) · [Preparation and launch commands](README.md#train-word-mode-from-public-isl-videos)
+- Fitted a separate temporal model from the same four public word labels. It recovered 63 of the 69 previously withheld sequences. On the identical clips, isolated recognition rose from 7/19 to 11/19 and live boundary replay rose from 3/19 to 6/19. Both models withheld all 10 unknown controls in both protocols.
+- Added a prioritized queue for the 69 clips and exposed encoder reasons while marking review bounds. Human form and angle review and webcam performance remain pending. All 367 regression tests passed. [Paired evaluation](reports/word_dataset_findings.md#temporal-candidate) · [Review and launch commands](README.md#train-word-mode-from-public-isl-videos)
 
 ## Editable text and offline speech
 

@@ -17,7 +17,7 @@ from dataset.word_import import Sequence, import_words, load_entries, load_revie
 from dataset.word_sources import Annotation, WordVideo, include_annotations, public_videos, read_annotations, source_videos
 from recognition.__main__ import main as recognition_cli
 from recognition import word_training
-from recognition.word_recognition import MAX_WORD_DISTANCE, WordDecision, WordModel
+from recognition.word_recognition import MAX_WORD_DISTANCE, TEMPORAL_WORD_PROFILE, WordDecision, WordModel
 from recognition.word_training import train_online_words
 from tests.test_word_recognition import make_model, take
 
@@ -158,6 +158,10 @@ def test_import_reuses_video_detector_preserves_pts_and_saves_review(tmp_path, m
     save_review(output, failed, "rejected")
     assert load_review(output, failed)["decision"] == "rejected"
     assert load_review(output, entry)["decision"] == "accepted"
+    withheld = word_review.audit_withheld_words(output)
+    assert withheld["visual_assessment"] == "requires_human_review"
+    assert withheld["by_legacy_reason"] == {"unusable_video": 1}
+    assert withheld["samples"][0]["sample_id"] == failed.id
     with pytest.raises(ValueError, match="decode"):
         save_review(output, failed, "accepted")
 
@@ -169,6 +173,8 @@ def test_import_reuses_video_detector_preserves_pts_and_saves_review(tmp_path, m
     assert displayed == []
     word_review.review_words(output, label="HELLO", revisit=True)
     assert displayed == [entry.id]
+    word_review.review_words(output, withheld=True, revisit=True)
+    assert displayed[-1] == failed.id
     reused = tmp_path / "reused"
     summary = import_words([source, broken], reused, hand_model=model, detector_factory=Detector, reuse=[output])
     assert summary["reused_sequences"] == 1 and len(instances) == 3
@@ -208,6 +214,17 @@ def test_online_fit_requires_review_by_default_and_uses_real_split_rules(tmp_pat
     assert report["live_boundary_replay"]["testing"]["gesture_accuracy"] == 0
     assert set(WordModel.load(output).labels) == set(labels)
     assert not (prepared / "review").exists()
+    original_hash = file_digest(output / "model.json")
+    temporal_output = tmp_path / "temporal"
+    temporal = train_online_words(prepared, temporal_output, labels, publisher_baseline=True,
+                                  profile=TEMPORAL_WORD_PROFILE, compare_model=output)
+    paired = temporal["paired_baseline"]
+    assert paired["model_sha256"] == original_hash == file_digest(output / "model.json")
+    assert [row["sample_id"] for row in paired["shared_testing_videos"]] == [
+        row["take_id"] for row in paired["testing"]["trials"]
+    ] == [row["take_id"] for row in temporal["testing"]["trials"]]
+    assert temporal["testing"]["false_acceptance_rate"] == temporal["testing"]["false_rejection_rate"] == 0
+    assert WordModel.load(temporal_output).profile == TEMPORAL_WORD_PROFILE
     for entry in load_entries(prepared):
         save_review(prepared, entry, "accepted")
     curated = train_online_words(prepared, tmp_path / "curated", labels)
@@ -235,3 +252,23 @@ def test_online_calibration_keeps_distinct_supported_limits_when_validation_bene
     (tmp_path / "model.json").write_text(json.dumps(fitted.document()))
     loaded = WordModel.load(tmp_path)
     assert loaded.limit_for("HELLO") == 0.4 and loaded.limit_for("THANK YOU") == 0.9
+
+
+def test_temporal_validation_cutoffs_include_unknowns_from_live_replay(monkeypatch):
+    candidate = WordModel(make_model().templates, MAX_WORD_DISTANCE, profile=TEMPORAL_WORD_PROFILE)
+
+    def prediction(label, distance):
+        return (WordDecision(label, label, distance, None, None, "recognized"),)
+
+    isolated = [("h1", "HELLO", prediction("HELLO", 0.2)),
+                ("h2", "HELLO", prediction("HELLO", 0.5)),
+                ("t1", "THANK YOU", prediction("THANK YOU", 0.6))]
+    streaming = [("unknown", "OTHER", prediction("HELLO", 0.4))]
+    monkeypatch.setattr(word_training, "_trials", lambda *_, stream=False: streaming if stream else isolated)
+    fitted = word_training._calibrate_temporal(candidate, [])
+    assert fitted.limit_for("HELLO") == 0.2
+    assert fitted.limit_for("THANK YOU") == 0.6
+
+    streaming[:] = [("exact", "OTHER", prediction("HELLO", 0.0))]
+    fitted = word_training._calibrate_temporal(candidate, [])
+    assert fitted.disabled_labels == {"HELLO"}

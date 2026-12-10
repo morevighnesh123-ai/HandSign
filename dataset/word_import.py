@@ -19,7 +19,7 @@ from dataset.manifest import file_digest
 from dataset.media import MediaError, frame_stream
 from dataset.word_sources import Annotation, WordVideo
 from hand_tracking.detector import HandDetector, HandTrackingError
-from recognition.word_recognition import WordClip, encode_word_window
+from recognition.word_recognition import LEGACY_WORD_PROFILE, WordClip, WordEncoding, assess_word_window
 from utils.artifacts import staged_output
 
 
@@ -156,12 +156,17 @@ class Sequence:
         seen = [frame.timestamp_ms for frame in self.frames if frame.hands]
         return (seen[0], seen[-1]) if seen else None
 
-    def clip(self, window: tuple[int, int] | None) -> WordClip | None:
-        if window is None or self.error or self.width <= 0 or self.height <= 0:
-            return None
+    def assess(self, window: tuple[int, int] | None, *, profile: str = LEGACY_WORD_PROFILE) -> WordEncoding:
+        if self.error or self.width <= 0 or self.height <= 0:
+            return WordEncoding(None, "unusable_video")
+        if window is None:
+            return WordEncoding(None, "no_hand_tracks")
         start, end = window
-        return encode_word_window((frame for frame in self.frames if start <= frame.timestamp_ms <= end),
-                                  aspect=self.height / self.width)
+        return assess_word_window((frame for frame in self.frames if start <= frame.timestamp_ms <= end),
+                                  aspect=self.height / self.width, profile=profile)
+
+    def clip(self, window: tuple[int, int] | None, *, profile: str = LEGACY_WORD_PROFILE) -> WordClip | None:
+        return self.assess(window, profile=profile).clip
 
     def quality(self) -> dict:
         counts = Counter(len(frame.hands) if frame.valid else -1 for frame in self.frames)

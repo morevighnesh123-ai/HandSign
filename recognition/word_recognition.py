@@ -13,6 +13,9 @@ from numpy.typing import NDArray
 
 from hand_features.geometry import FINGERTIP_IDS
 from hand_tracking.landmarks import TrackedHand
+from recognition.word_temporal import (
+    MAX_TRACK_GAP_MS, MIN_PALM_SCALE, PALM_POINTS, RecordingFrame, RestBoundary, associate_hands, pose_and_path_distance,
+)
 
 if TYPE_CHECKING:
     from dataset.dynamic_webcam import Frame
@@ -22,18 +25,18 @@ WORDS = ("HELLO", "THANK YOU", "PLEASE", "SORRY", "YES", "NO", "HELP", "WATER", 
 WORD_CONTROLS = ("OTHER", "INCOMPLETE")
 WORD_PROMPTS = (*WORDS, *WORD_CONTROLS)
 DEFAULT_WORD_MODEL = Path("model/trained/word_signs_v1")
+LEGACY_WORD_PROFILE = "legacy"
+TEMPORAL_WORD_PROFILE = "temporal"
+WORD_PROFILES = (LEGACY_WORD_PROFILE, TEMPORAL_WORD_PROFILE)
 RELEASE_MS = 400
 _MAX_GAP_MS = 180
 _MIN_SIGN_MS = 360
 _MAX_SIGN_MS = 6_000
 _STEPS = 24
-_POINTS = (0, 5, 9, 13, 17, *FINGERTIP_IDS)
+_POINTS = (*PALM_POINTS, *FINGERTIP_IDS)
 _CHANNELS = 1 + len(_POINTS) * 2
 MAX_WORD_DISTANCE = 1.6
 _MARGIN = 0.10
-
-type RecordingFrame = tuple[int, tuple[TrackedHand, ...]]
-
 
 @dataclass(frozen=True, slots=True)
 class WordClip:
@@ -44,10 +47,16 @@ class WordClip:
     features: NDArray[np.float64]
 
 
-def _encode(rows: list[RecordingFrame], aspect: float) -> WordClip | None:
+@dataclass(frozen=True, slots=True)
+class WordEncoding:
+    clip: WordClip | None
+    reason: str
+
+
+def _encode(rows: list[RecordingFrame], aspect: float) -> WordEncoding:
+    if len(rows) < 6 or rows[-1][0] - rows[0][0] < _MIN_SIGN_MS:
+        return WordEncoding(None, "short_observation")
     start, end = rows[0][0], rows[-1][0]
-    if len(rows) < 6 or end - start < _MIN_SIGN_MS:
-        return None
 
     observations: dict[int, list[tuple[int, NDArray[np.float64], float]]] = defaultdict(list)
     for timestamp, hands in rows:
@@ -56,12 +65,14 @@ def _encode(rows: list[RecordingFrame], aspect: float) -> WordClip | None:
             xy = np.asarray([(points[index].x, aspect * points[index].y) for index in _POINTS])
             # Palm length and width provide a scale independent of finger extension.
             palm_scale = float((np.linalg.norm(xy[2] - xy[0]) + np.linalg.norm(xy[4] - xy[1])) / 2)
-            if palm_scale >= 0.015:
+            if palm_scale >= MIN_PALM_SCALE:
                 observations[hand.track_id].append((timestamp, xy, palm_scale))
 
     tracks = [track for track in observations.values() if len(track) >= 5 and len(track) >= 0.25 * len(rows)]
-    if not 1 <= len(tracks) <= 2 or max(map(len, tracks)) < 0.65 * len(rows):
-        return None
+    if len(tracks) > 2:
+        return WordEncoding(None, "fragmented_tracks")
+    if not tracks or max(map(len, tracks)) < 0.65 * len(rows):
+        return WordEncoding(None, "unstable_track")
     center = np.median([xy[0] for track in tracks for _, xy, _ in track], axis=0)
     scale = np.median([size for track in tracks for _, _, size in track])
     grid = np.linspace(start, end, _STEPS)
@@ -74,36 +85,72 @@ def _encode(rows: list[RecordingFrame], aspect: float) -> WordClip | None:
         visible = (grid >= times[0]) & (grid <= times[-1])
         visible &= (grid == times[right]) | (times[right] - times[left] <= _MAX_GAP_MS)
         if visible.sum() < 4:
-            return None
+            return WordEncoding(None, "insufficient_track_overlap")
         features = ((np.asarray(points) - center) / scale).reshape(len(track), -1)
         data[index, visible, 0] = 1
         data[index, visible, 1:] = np.stack([np.interp(grid[visible], times, col) for col in features.T], axis=1)
-    return WordClip(start, end, len(rows), len(tracks), data)
+    return WordEncoding(WordClip(start, end, len(rows), len(tracks), data), "usable")
+
+
+def _encode_temporal(rows: list[RecordingFrame], aspect: float, frame_count: int) -> WordEncoding:
+    if len(rows) < 0.65 * frame_count:
+        return WordEncoding(None, "low_hand_coverage")
+    return _encode(associate_hands(rows, aspect), aspect)
 
 
 class WordSegmenter:
-    """Find one isolated sign between visible hand-free intervals."""
+    """Find isolated signs from observed release and, when enabled, a return to rest."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, profile: str = LEGACY_WORD_PROFILE) -> None:
+        if profile not in WORD_PROFILES:
+            raise ValueError("Unknown word recognition profile.")
+        self._temporal = profile == TEMPORAL_WORD_PROFILE
+        self.boundary: str | None = None
         self.status = "word_clear_view"
         self._last_time = -1
         self._last_valid = -1
         self._aspect: float | None = None
-        self._armed = False
+        self._armed = self._temporal
+        self._awaiting_release = False
         self._blank_since = -1
         self._blank_frames = 0
         self._rows: list[RecordingFrame] = []
+        self._rest = RestBoundary() if self._temporal else None
+        self._missing_frames = self._pending_frames = 0
 
     def _reset(self) -> None:
         self._armed = False
+        self._awaiting_release = False
         self._rows.clear()
         self._blank_since = -1
         self._blank_frames = 0
+        self._missing_frames = self._pending_frames = 0
+        self._rest = RestBoundary() if self._temporal else None
+
+    def _finish(self, aspect: float, *, boundary: str, rearm: bool) -> WordClip | None:
+        if not self._rows:
+            self._armed = rearm
+            self._awaiting_release = not rearm
+            self.status = "word_ready" if rearm else "word_wait_release"
+            return None
+        result = (_encode_temporal(self._rows, aspect, len(self._rows) + self._missing_frames)
+                  if self._temporal else _encode(self._rows, aspect))
+        blank = self._blank_since, self._blank_frames
+        self._reset()
+        self._armed = rearm
+        self._awaiting_release = not rearm
+        if rearm:
+            self._blank_since, self._blank_frames = blank
+        self.boundary = boundary
+        self.status = ("word_incomplete" if result.clip is None else
+                       "word_ready" if rearm else "word_wait_release")
+        return result.clip
 
     def update(self, time_ms: int, hands: tuple[TrackedHand, ...], *, aspect: float,
                valid: bool = True) -> WordClip | None:
         if time_ms <= self._last_time or not isfinite(aspect) or aspect <= 0:
             raise ValueError("Word recognition requires increasing timestamps and a positive frame aspect.")
+        self.boundary = None
         self._last_time = time_ms
         if (self._aspect is not None and aspect != self._aspect
                 or self._last_valid >= 0 and time_ms - self._last_valid > _MAX_GAP_MS):
@@ -113,50 +160,74 @@ class WordSegmenter:
             self.status = "invalid_frame"
             self._blank_since = -1
             self._blank_frames = 0
+            if self._rest is not None:
+                self._rest.pause()
+                self._pending_frames += bool(self._rows)
             return None
         self._last_valid = time_ms
 
         if not hands:
+            if self._rest is not None:
+                self._rest.pause()
+                self._pending_frames += bool(self._rows)
             if self._blank_since < 0:
                 self._blank_since = time_ms
             self._blank_frames += 1
             if self._blank_frames < 3 or time_ms - self._blank_since < RELEASE_MS:
-                self.status = "word_releasing" if self._rows else "word_clear_view"
+                if self._rows:
+                    self.status = "word_releasing"
+                else:
+                    self.status = "word_wait_release" if self._awaiting_release else "word_clear_view"
                 return None
-            self._armed = True
-            rows, self._rows = self._rows, []
-            clip = _encode(rows, aspect) if rows else None
-            self.status = "word_incomplete" if rows and clip is None else "word_ready"
-            return clip
+            return self._finish(aspect, boundary="hands_released", rearm=True)
 
         self._blank_since = -1
         self._blank_frames = 0
         if not self._armed:
-            self.status = "word_clear_view"
+            self.status = "word_wait_release" if self._awaiting_release else "word_clear_view"
             return None
-        if self._rows and (time_ms - self._rows[-1][0] > _MAX_GAP_MS or time_ms - self._rows[0][0] > _MAX_SIGN_MS):
+        max_gap = MAX_TRACK_GAP_MS if self._temporal else _MAX_GAP_MS
+        if self._rows and (time_ms - self._rows[-1][0] > max_gap or time_ms - self._rows[0][0] > _MAX_SIGN_MS):
             self._reset()
             self.status = "word_incomplete"
             return None
         self._rows.append((time_ms, hands))
+        self._missing_frames += self._pending_frames
+        self._pending_frames = 0
         self.status = "word_collecting"
+        if self._rest is not None and self._rest.update(time_ms, hands, aspect):
+            return self._finish(aspect, boundary="returned_to_rest", rearm=False)
         return None
 
 
-def word_clips(frames: Iterable["Frame"], *, aspect: float) -> tuple[WordClip, ...]:
-    segmenter = WordSegmenter()
+def word_clips(frames: Iterable["Frame"], *, aspect: float, profile: str = LEGACY_WORD_PROFILE) -> tuple[WordClip, ...]:
+    segmenter = WordSegmenter(profile=profile)
     return tuple(clip for frame in frames
                  if (clip := segmenter.update(frame.timestamp_ms, frame.hands, aspect=aspect, valid=frame.valid)) is not None)
 
 
-def encode_word_window(frames: Iterable["Frame"], *, aspect: float) -> WordClip | None:
-    """Encode an isolated publisher or reviewer window without a webcam release gesture."""
+def assess_word_window(frames: Iterable["Frame"], *, aspect: float, profile: str = LEGACY_WORD_PROFILE) -> WordEncoding:
+    """Describe technical eligibility of an isolated publisher or reviewer window."""
+    if profile not in WORD_PROFILES:
+        raise ValueError("Unknown word recognition profile.")
     window = tuple(frames)
     rows = [(frame.timestamp_ms, frame.hands) for frame in window if frame.valid and frame.hands]
-    if (not rows or len(rows) < 0.65 * len(window) or rows[-1][0] - rows[0][0] > _MAX_SIGN_MS
-            or any(right[0] - left[0] > _MAX_GAP_MS for left, right in zip(rows, rows[1:]))):
-        return None
+    if not rows:
+        return WordEncoding(None, "no_hand_tracks")
+    if len(rows) < 0.65 * len(window):
+        return WordEncoding(None, "low_hand_coverage")
+    if rows[-1][0] - rows[0][0] > _MAX_SIGN_MS:
+        return WordEncoding(None, "long_window")
+    max_gap = MAX_TRACK_GAP_MS if profile == TEMPORAL_WORD_PROFILE else _MAX_GAP_MS
+    if any(right[0] - left[0] > max_gap for left, right in zip(rows, rows[1:])):
+        return WordEncoding(None, "tracking_gap")
+    if profile == TEMPORAL_WORD_PROFILE:
+        return _encode_temporal(rows, aspect, len(window))
     return _encode(rows, aspect)
+
+
+def encode_word_window(frames: Iterable["Frame"], *, aspect: float, profile: str = LEGACY_WORD_PROFILE) -> WordClip | None:
+    return assess_word_window(frames, aspect=aspect, profile=profile).clip
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +262,8 @@ def _distance(left: NDArray[np.float64], right: NDArray[np.float64]) -> float:
 
 class WordModel:
     def __init__(self, templates: tuple[WordTemplate, ...], distance_limit: float, *,
-                 label_limits: dict[str, float] | None = None) -> None:
+                 label_limits: dict[str, float] | None = None, profile: str = LEGACY_WORD_PROFILE,
+                 disabled_labels: Iterable[str] = ()) -> None:
         labels = {template.label for template in templates}
         if len(labels) < 2 or not labels <= set(WORDS) or not 0 <= distance_limit <= MAX_WORD_DISTANCE:
             raise ValueError("A word model needs at least two word labels and a valid distance limit.")
@@ -202,8 +274,14 @@ class WordModel:
                     or (data[:template.hands, :, 0].sum(axis=1) < 4).any() or data[template.hands:].any()):
                 raise ValueError("Invalid word template or hand count.")
         self.templates = templates
+        if profile not in WORD_PROFILES:
+            raise ValueError("Unknown word recognition profile.")
+        self.profile = profile
         self.distance_limit = distance_limit
         self.labels = tuple(label for label in WORDS if label in labels)
+        self.disabled_labels = frozenset(disabled_labels)
+        if not self.disabled_labels <= labels:
+            raise ValueError("Disabled words must be fitted labels.")
         self.label_limits = dict(label_limits or {})
         if not self.label_limits.keys() <= labels or any(
             not 0 <= limit <= distance_limit for limit in self.label_limits.values()
@@ -215,12 +293,13 @@ class WordModel:
 
     def predict(self, clip: WordClip) -> WordDecision:
         distances: dict[str, float] = {}
+        compare = pose_and_path_distance if self.profile == TEMPORAL_WORD_PROFILE else _distance
         for template in self.templates:
             if clip.hands != template.hands:
                 continue
-            distance = _distance(clip.features, template.features)
+            distance = compare(clip.features, template.features)
             if clip.hands == 2:
-                distance = min(distance, _distance(clip.features, template.features[::-1]))
+                distance = min(distance, compare(clip.features, template.features[::-1]))
             if isfinite(distance):
                 distances[template.label] = min(distance, distances.get(template.label, inf))
         ranked = sorted(distances, key=lambda label: (distances[label], label))
@@ -229,7 +308,7 @@ class WordModel:
         best = ranked[0]
         runner = ranked[1] if len(ranked) > 1 else None
         score, other = distances[best], distances.get(runner)
-        if score > self.limit_for(best):
+        if best in self.disabled_labels or score > self.limit_for(best):
             reason = "word_unknown"
         elif other is not None and other - score <= _MARGIN * other:
             reason = "word_ambiguous"
@@ -244,6 +323,10 @@ class WordModel:
         ]}
         if self.label_limits:
             document["label_limits"] = self.label_limits
+        if self.profile != LEGACY_WORD_PROFILE:
+            document["profile"] = self.profile
+        if self.disabled_labels:
+            document["disabled_labels"] = sorted(self.disabled_labels)
         return document
 
     @classmethod
@@ -253,4 +336,5 @@ class WordModel:
             raise ValueError("Choose a fitted HandSign word model.")
         templates = tuple(WordTemplate(row["label"], row["hands"], np.asarray(row["features"], dtype=float))
                           for row in document["templates"])
-        return cls(templates, float(document["distance_limit"]), label_limits=document.get("label_limits"))
+        return cls(templates, float(document["distance_limit"]), label_limits=document.get("label_limits"),
+                   profile=document.get("profile", LEGACY_WORD_PROFILE), disabled_labels=document.get("disabled_labels", ()))

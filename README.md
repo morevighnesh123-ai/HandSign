@@ -58,7 +58,16 @@ Review the publisher label, original clip, and tracked hands. **Space** plays an
 
 For a provisional offline comparison before manual review, run the trainer with `--publisher-baseline --output .\model\trained\word_signs_online_v1`. Pending decisions stay pending and explicit rejections are excluded. Training uses only encodable clips as templates. The isolated-clip and live-boundary replay results are saved separately in `evaluation.json`. `preparation_summary.json` reports video counts, decoding and tracking failures, and usable windows by source and label.
 
-Use `--live-word-model .\model\trained\word_signs_online_v1` in the live command to try the provisional model from this import. The held-out clips yielded correct predictions for THANK YOU, HELP, and SORRY. HELLO was withheld on every held-out attempt. [Evaluation and coverage](reports/word_dataset_findings.md#first-public-video-fit)
+Use `--withheld` to review the 69 clips that failed the original encoder. The queue starts with training HELLO and THANK YOU, then validation, then test. The window shows both encoders' technical results as you mark the boundaries. Verify the form, sign completion, and camera angle in the original video before deciding. `audit-online-words` emits the queue as JSON.
+
+The local temporal candidate uses the same public videos. To run it or reproduce its paired evaluation, use these commands from the project folder. The training command needs a new output directory.
+
+~~~powershell
+& $handSignPython -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v2 --live-diagnostics
+& $handSignPython -B -m recognition train-words --dataset .\dataset\processed\words_online_v1 --publisher-baseline --profile temporal --compare-model .\model\trained\word_signs_online_v1 --output .\model\trained\word_signs_online_v2
+~~~
+
+Rehearse HELLO first and try THANK YOU as a second example. The candidate recognized 11/19 held-out isolated signs and 6/19 through the live boundaries. The test set supports an offline comparison. Webcam success is still unmeasured. [Paired evaluation](reports/word_dataset_findings.md#temporal-candidate)
 
 For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP-or-folder>` for the INCLUDE greeting archives or their extracted directory. Supply `--include-index <folder>` to use local copies of `label_map_include.json`, `include_train.txt`, `include_val.txt`, and `include_test.txt`. To add another licensed source, use `--media` with `--annotations`, `--source`, `--release`, `--license`, and `--source-url`. The annotation CSV requires `video_id,label`. It also accepts `split,signer_id,recording_group,publisher_label`. Train a reviewed version after reviewing those clips. Use a new `--dataset` directory when expanding an import and `--reuse <previous-dataset>` for matching landmarks.
 

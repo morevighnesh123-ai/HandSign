@@ -1,5 +1,6 @@
 """Review original word videos and their cached landmarks side by side."""
 
+from collections import Counter
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic
@@ -9,13 +10,71 @@ import numpy as np
 
 from dataset.manifest import file_digest
 from dataset.media import MediaError
-from dataset.word_import import Entry, load_entries, load_review, load_sequence, save_review
+from dataset.word_import import Entry, Sequence, load_entries, load_review, load_sequence, save_review
 from hand_tracking.visualization import draw_hands
 from recognition.validation_preview import FrameCursor
+from recognition.word_recognition import TEMPORAL_WORD_PROFILE
 
 
 _TITLE = "HandSign - Review Online Word Signs"
 _SIZE = (530, 360)
+_REASONS = {
+    "usable": "encodable",
+    "fragmented_tracks": "fragmented hand IDs",
+    "tracking_gap": "long tracking gap",
+    "unstable_track": "unstable hand track",
+    "short_observation": "short hand observation",
+    "low_hand_coverage": "low hand coverage",
+    "insufficient_track_overlap": "low resampled track coverage",
+    "no_hand_tracks": "no hands tracked",
+    "long_window": "window too long",
+    "unusable_video": "invalid or unreadable video",
+}
+
+
+def _priority(entry: Entry) -> tuple[int, int, str, str]:
+    split_order = {"training": 0, "validation": 1, "testing": 2}
+    label_order = {"HELLO": 0, "THANK YOU": 1, "HELP": 2, "SORRY": 3}
+    return split_order.get(entry.split, 3), label_order.get(entry.label, 4), entry.video.source, entry.id
+
+
+def _technical_status(sequence: Sequence, window: tuple[int, int] | None) -> str:
+    legacy = _REASONS[sequence.assess(window).reason]
+    temporal = _REASONS[sequence.assess(window, profile=TEMPORAL_WORD_PROFILE).reason]
+    return f"Original: {legacy}  |  Candidate: {temporal}"
+
+
+def audit_withheld_words(root: Path) -> dict:
+    """Prioritize clips withheld by the original encoder and expose the evidence."""
+    rows = []
+    entries = sorted((entry for entry in load_entries(root) if not entry.excluded), key=_priority)
+    for entry in entries:
+        sequence = load_sequence(root, entry)
+        window = sequence.suggested_window()
+        legacy = sequence.assess(window)
+        if legacy.clip is not None:
+            continue
+        updated = sequence.assess(window, profile=TEMPORAL_WORD_PROFILE)
+        times = [frame.timestamp_ms for frame in sequence.frames if frame.valid and frame.hands]
+        review = load_review(root, entry)
+        rows.append({
+            "priority": len(rows) + 1, "sample_id": entry.id, "sha256": entry.video.sha256,
+            "source": entry.video.source, "original_video_id": entry.video.annotation.video_id,
+            "label": entry.label, "split": entry.split, "legacy_reason": legacy.reason, "candidate_reason": updated.reason,
+            "review_status": review["decision"] if review else "pending",
+            "frames": len(sequence.frames), "tracked_frames": len(times),
+            "longest_observation_gap_ms": max((right - left for left, right in zip(times, times[1:])), default=None),
+            "first_last_hand_ms": window, "decode_error": sequence.error,
+        })
+    return {
+        "review_checks": ["Verify the visual form against the publisher label",
+                          "Check sign completeness and mark the true start and end",
+                          "Check camera angle and occlusion against the landmark replay"],
+        "visual_assessment": "requires_human_review",
+        "withheld": len(rows), "by_legacy_reason": dict(Counter(row["legacy_reason"] for row in rows)),
+        "by_candidate_reason": dict(Counter(row["candidate_reason"] for row in rows)),
+        "samples": rows,
+    }
 
 
 def _preview(pixels, sequence, hands):
@@ -68,7 +127,7 @@ def _review_entry(root: Path, entry: Entry, position: str) -> int:
                   (suggested if suggested and suggested[0] < suggested[1] else (0, duration)))
     stats = sequence.quality()
     tracked = stats["one_hand_frames"] + stats["two_hand_frames"]
-    quality = f"Hands in {tracked}/{stats['frames']} frames. Suggested window {'encodes' if stats['usable_window'] else 'needs review'}."
+    quality = f"Hands {tracked}/{stats['frames']}  |  {_technical_status(sequence, tuple(window))}"
     message = f"{review['decision'].title()}. {quality}" if review else quality
     cursor = None
     start = None
@@ -125,15 +184,19 @@ def _review_entry(root: Path, entry: Entry, position: str) -> int:
             elif key in (ord("i"), ord("o")):
                 start = None
                 window[0 if key == ord("i") else 1] = cursor.current.timestamp_ms
-                message = "Boundary marked. Accept only after checking the complete sign and its label."
+                message = _technical_status(sequence, tuple(window))
     finally:
         if cursor:
             cursor.close()
 
 
-def review_words(root: Path, *, label: str | None = None, sample: str | None = None, revisit: bool = False) -> None:
+def review_words(root: Path, *, label: str | None = None, sample: str | None = None, revisit: bool = False,
+                 withheld: bool = False) -> None:
     entries = [entry for entry in load_entries(root) if not entry.excluded
                and (label is None or entry.label == label) and (sample is None or entry.id == sample)]
+    if withheld:
+        ids = {row["sample_id"] for row in audit_withheld_words(root)["samples"]}
+        entries = sorted((entry for entry in entries if entry.id in ids), key=_priority)
     if sample is not None and not entries:
         raise ValueError(f"No reviewable video with this sample ID: {sample}.")
     pending = [entry for entry in entries if sample or revisit or load_review(root, entry) is None]

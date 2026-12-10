@@ -37,6 +37,7 @@ _UNCERTAIN = {
     "word_ready": "Show one complete sign, then lower both hands.",
     "word_collecting": "Tracking this sign · lower both hands when finished",
     "word_releasing": "Waiting for the hand-free pause…",
+    "word_wait_release": "Lower both hands before the next word.",
     "word_incomplete": "Word withheld · incomplete tracking or sign",
     "word_unknown": "Word withheld · no close template match",
     "word_ambiguous": "Word withheld · competing word templates",

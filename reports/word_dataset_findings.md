@@ -63,3 +63,41 @@ On the held-out isolated clips, the model recognized **7 of 19 known words (36.8
 The training and validation clips exposed two INCLUDE issues. Sixteen of seventeen HELLO clips exceeded the encoder's two persistent track limit. All seventeen THANK YOU clips had a gap longer than 180 ms. Thirteen of those THANK YOU clips offered multiple encodable subwindows. The review tool lets an operator confirm whether any of those windows contains the complete intended sign before using it for a reviewed fit.
 
 Local outputs are `dataset/processed/words_online_v1/preparation_summary.json` and `model/trained/word_signs_online_v1/evaluation.json`. The latter contains per-video decisions, per-word metrics, and both confusion matrices.
+
+## Temporal candidate
+
+Three held-out INCLUDE HELLO clips had fragmented hand IDs and two Amrita HELLO clips lacked a stable track. The only clip that reached the original matcher ranked HELLO first at distance 0.25. Its cutoff was zero because three validation controls scored close enough to be accepted under the previous shared cutoff. The other sixteen target clips missed in the original live replay all lacked a candidate segment. The old detector required a 400 ms hand-free interval to start and end a word, and discarded a pending segment when tracking resumed after an internal gap longer than 180 ms.
+
+The technical audit attributed the 69 originally withheld clips to 34 fragmented tracks, 28 long gaps, five unstable tracks, and two low-coverage windows. All had some detected hands and decoded successfully. The 360 ms minimum did not account for any of these clips. The technical evidence leaves sign completeness, visual form, and camera angle to human review. The queue prioritizes training and validation HELLO and THANK YOU. It preserves publisher annotations and saves review decisions separately. [Review commands](../README.md#train-word-mode-from-public-isl-videos)
+
+The candidate reconnects fragmented IDs using handedness votes and palm continuity, keeps simultaneous hands in separate slots, and retains a visibility mask over unobserved intervals. The encoder still scales and centers once for the full window, which preserves relative motion. Matching now scores wrist-relative hand shape separately from wrist travel. A visible sign can start on the first frame. It ends after a hand-free release or a sustained return to an observed starting rest position after an excursion. The release still separates consecutive outputs. All five correct isolated candidate matches lost in held-out replay failed to generate a live segment. The three recovered HELLO matches survived the return-to-rest boundary, which closed them 360 ms before the last recorded hand observation.
+
+There were 170 encodable videos, including 63 recovered from the withheld set. The fit used 71 training templates, compared with 39 before. Using only training and validation, the candidate recognized 13/21 isolated validation signs and 9/21 in live replay. It withheld all 11 validation controls in each protocol. Cutoffs use correctly matched complete validation clips and must stay below unknown matches observed in either validation protocol. The comparison replays the original and candidate artifacts on the same 29 test videos with their original splits.
+
+### Held-out comparison
+
+| Word | Isolated original | Isolated candidate | Live replay original | Live replay candidate |
+| --- | ---: | ---: | ---: | ---: |
+| HELLO | 0/6 | 3/6 | 0/6 | 3/6 |
+| THANK YOU | 3/7 | 5/7 | 2/7 | 2/7 |
+| HELP | 3/3 | 2/3 | 0/3 | 0/3 |
+| SORRY | 1/3 | 1/3 | 1/3 | 1/3 |
+| All target words | 7/19 | 11/19 | 3/19 | 6/19 |
+| False rejections | 12/19 | 8/19 | 16/19 | 13/19 |
+| False acceptances | 0/10 | 0/10 | 0/10 | 0/10 |
+
+| Candidate isolated label | HELLO | THANK YOU | HELP | SORRY | Withheld |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HELLO | 3 | 0 | 0 | 0 | 3 |
+| THANK YOU | 0 | 5 | 0 | 0 | 2 |
+| HELP | 0 | 0 | 2 | 0 | 1 |
+| SORRY | 0 | 0 | 0 | 1 | 2 |
+| Out of vocabulary | 0 | 0 | 0 | 0 | 10 |
+
+Both protocols produced only correct acceptances and withheld results. The candidate resolved one of four one-hand windows and ten of fifteen two-hand windows in the isolated test. Those observations cover different sets of signs. A separate prefix probe gave the matcher only the first 60% of each target window. The original accepted six prefixes and the candidate accepted three. The probe used existing videos at scoring time. The dataset still lacks verified incomplete-sign recordings.
+
+Among encodable training videos, removing the video's own template left the original raw top label correct on 36/39 clips and the candidate correct on 69/71. Removing the entire known filename group or, for INCLUDE, all templates from the same source lowered those counts to 19/39 and 34/71. That gap supports dependence on related recordings. The groups do not establish signer independence.
+
+The raw replay makes HELLO the first webcam rehearsal candidate. Rehearse THANK YOU second. HELP failed the replay protocol, and SORRY has one correct replay. Reliability on a webcam remains unverified for all four words.
+
+The local candidate and paired confusion matrices are in `model/trained/word_signs_online_v2/`. The full review queue is `dataset/processed/words_online_v1/withheld_review_queue.json`. All 176 original media SHA-256 values and all 63 INCLUDE split assignments matched the inventory.

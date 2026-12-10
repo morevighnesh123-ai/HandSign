@@ -34,7 +34,7 @@ from recognition.sign_events import (
 from recognition.video_analysis import (
     MODEL_PATH, AnalysisError, FramePrediction, load_static_sign_model, observe_classified_frame,
 )
-from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel, WordSegmenter
+from recognition.word_recognition import DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordModel, WordSegmenter
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
 
@@ -187,7 +187,7 @@ class _LiveWords:
     def __init__(self, model: WordModel | None, diagnostics: bool) -> None:
         self.model = model
         self.diagnostics = diagnostics
-        self._segmenter = WordSegmenter()
+        self._segmenter = WordSegmenter(profile=model.profile if model is not None else LEGACY_WORD_PROFILE)
         self._word: SignEvent | None = None
         self._distance: float | None = None
         self._status = "word_ready"
@@ -207,7 +207,8 @@ class _LiveWords:
             self._until = time_ms + 900
             if self.diagnostics:
                 _LOG.info("live_word %s", json.dumps({"time_ms": time_ms, "start_ms": clip.start_ms,
-                    "end_ms": clip.end_ms, "distance_limit": self.model.limit_for(decision.candidate), **asdict(decision)},
+                    "end_ms": clip.end_ms, "boundary": self._segmenter.boundary,
+                    "distance_limit": self.model.limit_for(decision.candidate), **asdict(decision)},
                     separators=(",", ":")))
             if decision.label is not None:
                 duration = clip.end_ms - clip.start_ms
@@ -217,7 +218,7 @@ class _LiveWords:
         elif status == "word_incomplete":
             self._word, self._distance = None, None
             self._status, self._until = status, time_ms + 900
-        elif status != "word_ready":
+        elif status not in ("word_ready", "word_wait_release"):
             self._until = -1
         if time_ms <= self._until:
             return self._word, accepted, self._status, self._distance
