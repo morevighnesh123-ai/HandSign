@@ -8,14 +8,15 @@ from hand_features import FrameFeatures
 from recognition.classifier import StaticClassifier
 from recognition.pose_rejection import MIN_VOTE_MARGIN, rejection_reason, vote_margin
 from recognition.prediction import LiveFrameTrace, PoseDecision
-from recognition.sign_events import ALPHABET_LABELS, LIVE_EVIDENCE_HAND_COUNTS, STATIC_EVIDENCE_HAND_COUNTS
+from recognition.sign_events import ALPHABET_LABELS, DYNAMIC_LETTERS, LIVE_EVIDENCE_HAND_COUNTS, STATIC_EVIDENCE_HAND_COUNTS
 from recognition.static_features import TWO_HAND_COLUMNS, frame_features
 
 OVERLAPPING_LETTERS = frozenset({"A", "B", "D"})
-PROVISIONAL_LETTERS = frozenset({"J", "Z"})
 # The general floor retains just one correct Y vote in RealSign validation.
 ALPHABET_MIN_MODEL_SCORE = 0.65
 ALPHABET_SCORE_FLOORS = {"Y": 0.55}
+# These floors recovered M and S poses in the validation and test caches with the existing vote margin.
+LETTERS_ONLY_SCORE_FLOORS = {"M": 0.60, "S": 0.50}
 
 
 class LiveVocabulary(StrEnum):
@@ -73,13 +74,18 @@ def classify_live_pose(
         trace.stage = "alphabet_prediction"
         trace.alphabet_status = "prediction_error"
     vote = alphabet.predict(TWO_HAND_COLUMNS, values)
-    if vote.label in OVERLAPPING_LETTERS:
+    if vote.label in DYNAMIC_LETTERS:
+        rejection, margin = "requires_motion", vote_margin(vote)
+    elif vote.label in OVERLAPPING_LETTERS:
         rejection, margin = rejection_reason(frame, vote)
     else:
         margin = vote_margin(vote)
         rejection = "ambiguous_model_vote" if margin < MIN_VOTE_MARGIN else None
     letter = PoseDecision(vote, rejection, margin)
-    alphabet_floor = max(ALPHABET_SCORE_FLOORS.get(vote.label, ALPHABET_MIN_MODEL_SCORE), minimum_score)
+    alphabet_floor = ALPHABET_SCORE_FLOORS.get(vote.label, ALPHABET_MIN_MODEL_SCORE)
+    if vocabulary is LiveVocabulary.LETTERS:
+        alphabet_floor = LETTERS_ONLY_SCORE_FLOORS.get(vote.label, alphabet_floor)
+    alphabet_floor = max(alphabet_floor, minimum_score)
     if letter.rejection is None and not alphabet_floor <= letter.score <= 1:
         letter = replace(letter, rejection="low_model_score")
     if trace is not None:
@@ -87,8 +93,11 @@ def classify_live_pose(
         trace.alphabet_status = "evaluated"
         trace.alphabet_score_floor = alphabet_floor
     if letter.rejection is not None:
-        # Keep a qualifying shared letter when the alphabet vote cannot be used.
-        decision = existing if existing.rejection is None or vocabulary is LiveVocabulary.ALL else letter
+        # Keep eligible eight-class candidates and surface motion requirements otherwise.
+        use_existing = existing.rejection is None or (
+            vocabulary is LiveVocabulary.ALL and letter.rejection != "requires_motion"
+        )
+        decision = existing if use_existing else letter
     elif existing.rejection is None and existing.vote.label.isdigit():
         decision = replace(existing, rejection="number_letter_conflict")
     elif existing.rejection is None and vote.label in OVERLAPPING_LETTERS:

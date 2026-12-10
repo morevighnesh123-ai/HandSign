@@ -150,14 +150,14 @@ def test_trial_controls_capture_frames_and_export_report(window, monkeypatch, tm
     assert panel.trials[1].outcome == "interrupted" and not panel.start_trial.isEnabled()
 
 
-def test_live_vocabulary_provisional_letters_and_raw_scores(window, monkeypatch):
+def test_live_vocabulary_excludes_motion_letters_and_shows_raw_scores(window, monkeypatch):
     selected = []
     report_no_hands = Event()
 
     def run(settings, stop, publish):
         selected.append(settings.vocabulary)
         image = np.zeros((48, 64, 3), dtype=np.uint8)
-        for label, score in (("J", 0.94), ("Z", 0.96)):
+        for label, score in (("N", 0.94), ("K", 0.96)):
             event = SignEvent(label, 0, 250, 250, 7, 250, score, 2)
             publish(LiveUpdate(image, 250, 2, label, event, "stable", 28, 7, current_model_score=score))
         if report_no_hands.wait(3):
@@ -169,11 +169,11 @@ def test_live_vocabulary_provisional_letters_and_raw_scores(window, monkeypatch)
     page.vocabulary.setCurrentIndex(page.vocabulary.findData(LiveVocabulary.LETTERS.value))
     assert page.validation.prompt.findData("1") == -1
     assert page.validation.prompt.findData("O") >= 0
-    assert page.validation.prompt.itemText(page.validation.prompt.findData("J")) == "J (provisional)"
+    assert all(page.validation.prompt.findData(letter) == -1 for letter in ("J", "Z"))
     page.start.click()
-    wait_until(lambda: page.current.text() == "Z (provisional)")
+    wait_until(lambda: page.current.text() == "K")
     assert selected == [LiveVocabulary.LETTERS] and not page.vocabulary.isEnabled()
-    assert page.sequence.toPlainText() == "J (provisional) → Z (provisional)"
+    assert page.sequence.toPlainText() == "N → K"
     assert "Letter" in page.gesture_details.text() and "Raw model score 0.960" in page.gesture_details.text()
     report_no_hands.set()
     wait_until(lambda: page.recognition_status.text() == "No hands detected")

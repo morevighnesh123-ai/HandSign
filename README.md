@@ -8,11 +8,11 @@ HandSign is an AI-powered real-time sign language recognition and translation sy
 .\.venv\Scripts\python.exe -B .\main.py --live-recognition
 ~~~
 
-In **Live Recognition**, choose a **Vocabulary** and click **Start Camera**. **All signs** runs both models for digits **1–5** and letters **A–Z**. When both a digit and a letter pass their checks, HandSign withholds the result. For similar poses such as **2** and **V**, click **Stop Camera**, select **Numbers only** or **Letters only**, and start again.
+In **Live Recognition**, choose a **Vocabulary** and click **Start Camera**. **All signs** runs both models for digits **1–5** and the supported static letters. When both a digit and a letter pass their checks, HandSign withholds the result. For similar poses such as **2** and **V**, click **Stop Camera**, select **Numbers only** or **Letters only**, and start again.
 
-Hold a pose steady until it appears in the recognized sequence. Release it before repeating it. The screen shows the accepted gesture, its type, its mean raw model score, and the detected hand count. J and Z are marked provisional in the current gesture and the sequence. ISL J and Z require movement.
+Hold a pose steady until it appears in the recognized sequence. Release it before repeating it. The screen shows the accepted gesture, its type, its mean raw model score, and the detected hand count. ISL J and Z require motion recognition. Static votes for them are visible in diagnostics only.
 
-The default live settings require 240 ms of supporting evidence and allow interruptions up to 150 ms. The eight-class score floor is 0.30. The alphabet model has a separate floor of 0.65, with 0.55 for Y based on the RealSign validation scores. Use `--live-min-support-ms`, `--live-max-gap-ms`, and `--live-min-model-score` to adjust the shared settings. A higher score floor also applies to alphabet votes. Scores are uncalibrated. An unfamiliar pose can still produce a supported label.
+The default live settings require 240 ms of supporting evidence and allow interruptions up to 150 ms. A fresh, continuous hold can qualify after earlier sporadic votes. The eight-class score floor is 0.30. The alphabet model uses 0.65, with 0.55 for Y. **Letters only** uses 0.60 for M and 0.50 for S based on RealSign validation and test replays, with the same vote-margin check. Use `--live-min-support-ms`, `--live-max-gap-ms`, and `--live-min-model-score` to adjust the shared settings. A higher score floor also applies to alphabet votes. Scores are uncalibrated. An unfamiliar pose can still produce a supported label.
 
 Both **All signs** and **Letters only** evaluate the alphabet model on each usable pose when the model is available. A qualifying alphabet-only letter can take precedence over an eight-class **A**, **B**, or **D** vote. For shared letters, a qualifying eight-class vote takes priority, and an alphabet vote must still pass the same hand-count and pose checks plus its own score cutoff. Each frame contributes at most one candidate. Recorded Video Analysis uses the eight-class model.
 
@@ -21,12 +21,12 @@ Both **All signs** and **Letters only** evaluate the alphabet model on each usab
 From the project directory, run the diagnostic mode and save the console output in PowerShell.
 
 ~~~powershell
-.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-diagnostics | Tee-Object -FilePath .\live-webcam-phase10.log
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-diagnostics | Tee-Object -FilePath .\live-webcam-priority.log
 ~~~
 
 In **Live Recognition**, select **Letters only** and click **Start Camera**. Under **Live validation**, choose the intended letter and click **Start Trial**. Hold the pose, click **Stop Trial**, and repeat for each letter you want to test. A completed trial adds a `live_trial` record with the prompt, outcome, and the first and last frame times from that camera session.
 
-Within the same `live_session`, find `live_frame` records in the trial's time range. They show the hand count, handedness, track IDs, feature status, model votes and scores, and rejection or stabilization reasons. Match `time_ms` to `live_display` to see what reached the UI. The log records numeric diagnostics and excludes camera frames and landmark coordinates.
+Within the same `live_session`, find `live_frame` records in the trial's time range. They show the hand count, handedness, track IDs, feature status, each model's top two votes and scores, and rejection or stabilization reasons. Match `time_ms` to `live_display` to see what reached the UI. The log records diagnostic facts and leaves camera frames and landmark coordinates out.
 
 ### Live validation
 

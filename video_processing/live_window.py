@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from recognition.live_models import LiveVocabulary, vocabulary_hand_counts
 from recognition.live_recognition import LiveCameraSettings, LiveUpdate, run_live_camera
 from recognition.live_validation import TrialCapture
-from video_processing.live_validation_panel import ValidationPanel, gesture_name
+from video_processing.live_validation_panel import ValidationPanel
 from video_processing.recorded_preview import VideoSurface
 from video_processing.recorded_video_window import DESKTOP_STYLE, _label
 
@@ -25,6 +25,7 @@ _UNCERTAIN = {
     "low_model_score": "Uncertain · low raw model score",
     "ambiguous_model_vote": "Uncertain · model votes are close",
     "unsupported_pose": "Unrecognized · hand shape does not match",
+    "requires_motion": "J and Z require motion recognition",
     "number_letter_conflict": "Uncertain · letter and number both possible. Stop the camera and choose a vocabulary.",
     "outside_selected_vocabulary": "Unrecognized · gesture outside the selected vocabulary",
     "predicted": "Waiting for stable evidence…",
@@ -56,7 +57,7 @@ class LiveWorker(QThread):
         with self._lock:
             self._latest = image, replace(update, image=None, prediction=None)
             if update.accepted is not None:
-                self._accepted.append(gesture_name(update.accepted.label))
+                self._accepted.append(update.accepted.label)
 
     def take_updates(self) -> tuple[tuple[QImage | None, LiveUpdate] | None, list[str]]:
         with self._lock:
@@ -142,7 +143,7 @@ class LiveRecognitionWindow(QWidget):
         right.addWidget(_label("Recognized sequence", "sectionTitle"))
         right.addWidget(self.sequence, 1)
         right.addWidget(self.clear, alignment=Qt.AlignmentFlag.AlignLeft)
-        right.addWidget(_label("J and Z are provisional still-image predictions. ISL J and Z use motion.", "detail"))
+        right.addWidget(_label("J and Z require motion. This screen recognizes static signs.", "detail"))
         right.addWidget(self.validation)
 
         self.panels = QSplitter(Qt.Orientation.Horizontal)
@@ -237,7 +238,7 @@ class LiveRecognitionWindow(QWidget):
         rate = f"{update.fps:.1f}" if update.fps else "—"
         self.metrics.setText(f"Detected hands: {hands}    ·    Processing FPS: {rate}")
         label = update.current_label
-        self.current.setText(gesture_name(label) if label is not None else "—")
+        self.current.setText(label if label is not None else "—")
         kind = "—" if label is None else "Number" if label.isdigit() else "Letter"
         score = update.current_model_score
         raw_score = "—" if score is None else f"{score:.3f}"

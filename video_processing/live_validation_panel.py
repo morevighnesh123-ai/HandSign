@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
-from recognition.live_models import PROVISIONAL_LETTERS, LiveVocabulary
+from recognition.live_models import LiveVocabulary
 from recognition.live_validation import CONTROL_PROMPTS, TrialCapture, TrialResult, export_trials, summarize_trials
 from recognition.sign_events import LIVE_EVIDENCE_HAND_COUNTS, StabilizationOptions
 from video_processing.recorded_video_window import _label
@@ -17,12 +17,8 @@ _OUTCOMES = {
 }
 
 
-def gesture_name(label: str) -> str:
-    return f"{label} (provisional)" if label in PROVISIONAL_LETTERS else label
-
-
 def _prompt_name(prompt: str) -> str:
-    return CONTROL_PROMPTS.get(prompt, gesture_name(prompt))
+    return CONTROL_PROMPTS.get(prompt, prompt)
 
 
 def _accuracy(value: float | None) -> str:
@@ -58,7 +54,7 @@ def _report_text(trials: tuple[TrialResult, ...]) -> str:
                          + f"{counts['Mixed']:>8}{counts['No prediction']:>7}")
     lines += ["", "Trial log · intended prompt, accepted predictions, outcome"]
     for trial in trials:
-        labels = " → ".join(gesture_name(event.label) for event in trial.accepted_events) or "—"
+        labels = " → ".join(event.label for event in trial.accepted_events) or "—"
         score = "—" if trial.uncalibrated_model_score is None else f"{trial.uncalibrated_model_score:.3f}"
         mode = f" | {trial.vocabulary}" if trial.vocabulary is not None else ""
         lines.append(f"{_prompt_name(trial.prompt)} | {labels} | {_OUTCOMES[trial.outcome]}{mode}")
@@ -108,7 +104,7 @@ class ValidationPanel(QWidget):
         current = self.prompt.currentData()
         self.prompt.clear()
         for label in labels:
-            self.prompt.addItem(gesture_name(label), label)
+            self.prompt.addItem(label, label)
         for key, text in CONTROL_PROMPTS.items():
             self.prompt.addItem(text, key)
         self.prompt.setCurrentIndex(self.prompt.findData(current) if current is not None else -1)
@@ -136,7 +132,7 @@ class ValidationPanel(QWidget):
     def finish(self, *, interrupted: bool = False) -> None:
         if (trial := self.capture.stop(interrupted=interrupted)) is not None:
             self.trials.append(trial)
-            labels = " → ".join(gesture_name(event.label) for event in trial.accepted_events) or "no accepted sign"
+            labels = " → ".join(event.label for event in trial.accepted_events) or "no accepted sign"
             self.status.setText(f"Trial {len(self.trials)} · {_prompt_name(trial.prompt)} · {labels} · {_OUTCOMES[trial.outcome]}")
             self._update_buttons()
 

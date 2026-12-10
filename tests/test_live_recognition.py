@@ -13,7 +13,7 @@ from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
 from recognition import live_recognition as live, video_analysis
 from recognition.live_models import LiveVocabulary
 from recognition.prediction import Prediction
-from recognition.sign_events import LiveSignStabilizer
+from recognition.sign_events import LIVE_EVIDENCE_HAND_COUNTS, LiveSignStabilizer
 from tests.pose_fixtures import digit_one, shaped_hand, signing_b, signing_d
 from tests.test_hand_features import make_hand
 from tests.test_sign_events import frame
@@ -130,14 +130,17 @@ def test_camera_and_detector_release_after_inference_failure(setup_camera):
     detector.__exit__.assert_called_once()
 
 
-def test_alphabet_flows_through_single_detector_and_extractor_into_live_events(setup_camera, monkeypatch):
+@pytest.mark.parametrize(("letter", "expected_status"), [("K", "stable"), ("J", "requires_motion"), ("Z", "requires_motion")])
+def test_alphabet_flows_through_single_detector_and_extractor_into_live_events(
+    setup_camera, monkeypatch, letter, expected_status,
+):
     camera, detector = setup_camera
     hands = (shaped_hand(straight=()), shaped_hand(straight=(), hand_id=2, x=0.68))
     detections = [()] * 2 + [hands] * 8 + [()] * 6
     detector.detect.side_effect = detections
     camera.read.side_effect = [np.zeros((48, 64, 3), dtype=np.uint8) for _ in detections]
     alphabet = Mock()
-    alphabet.predict.return_value = Prediction("J", {"J": 0.94, "X": 0.06})
+    alphabet.predict.return_value = Prediction(letter, {letter: 0.94, "X": 0.06})
     load = Mock(return_value=alphabet)
     monkeypatch.setattr(live, "load_alphabet_model", load)
     extractor = Mock(wraps=live.FeatureExtractor())
@@ -158,8 +161,12 @@ def test_alphabet_flows_through_single_detector_and_extractor_into_live_events(s
     assert detector.detect.call_count == len(detections)
     assert alphabet.predict.call_count == extractor.extract.call_count == 8
     events = [update.accepted for update in updates if update.accepted is not None]
-    assert [event.label for event in events] == ["J"] and events[0].detected_hands == 2
-    assert updates[9].current_model_score == pytest.approx(0.94)
+    assert updates[9].status == expected_status and updates[9].prediction.raw_model_label == letter
+    if expected_status == "stable":
+        assert [event.label for event in events] == [letter] and events[0].detected_hands == 2
+        assert updates[9].current_model_score == pytest.approx(0.94)
+    else:
+        assert not events and updates[9].current_label is None
     assert updates[-1].status == "no_hands" and updates[-1].detected_hands == 0
     assert updates[-1].current_label is None and updates[-1].current_model_score is None
 
@@ -242,6 +249,7 @@ def test_live_diagnostics_separate_routing_and_stabilization(
     }]
     assert initial["feature_vector"] == "success" and initial["feature_count"] == 282
     assert initial["alphabet_vote"]["raw_label"] == "V" and initial["alphabet_vote"]["score"] == 0.96
+    assert initial["alphabet_vote"]["runner_up_label"] == "C" and initial["alphabet_vote"]["runner_up_score"] == 0.04
     assert initial["alphabet_vote"]["rejection"] is None and initial["alphabet_score_floor"] == 0.65
     assert initial["legacy_vote"]["raw_label"] == "2"
     assert initial["display_candidate"] is None
@@ -275,6 +283,33 @@ def test_shared_legacy_vote_and_new_letter_produce_one_live_event(setup_camera, 
     assert [update.accepted.label for update in updates if update.accepted] == ["X"]
     assert updates[-1].current_label == "X" and updates[-1].status == "stable"
     assert alphabet.predict.call_count == detector.detect.call_count == 9
+
+
+@pytest.mark.parametrize("letter", tuple("IKMNRSTY"))
+def test_fresh_target_hold_matures_after_sparse_earlier_votes(letter):
+    stabilizer = LiveSignStabilizer(hand_counts=LIVE_EVIDENCE_HAND_COUNTS)
+    accepted = []
+    for timestamp in range(0, 921, 40):
+        label = letter if timestamp >= 640 or timestamp % 160 == 0 else None
+        if event := stabilizer.update(frame(timestamp, label)):
+            accepted.append((event.label, event.start_ms, timestamp))
+
+    assert accepted == [(letter, 640, 880)]
+    assert stabilizer.current_label == letter
+
+
+def test_target_transitions_and_empty_view_keep_one_event_per_hold():
+    stabilizer = LiveSignStabilizer(hand_counts=LIVE_EVIDENCE_HAND_COUNTS)
+    poses = ["I"] * 10 + [None] + ["I"] * 2 + ["Y"] * 9 + [None] * 8 + ["N"] * 10
+    accepted = []
+    for index, label in enumerate(poses):
+        if event := stabilizer.update(frame(index * 40, label)):
+            assert label is not None
+            accepted.append(event.label)
+        if index == 29:
+            assert stabilizer.current_label is None
+
+    assert accepted == ["I", "Y", "N"]
 
 
 @pytest.mark.parametrize("stage", ["feature_extraction", "feature_vector", "alphabet_prediction"])

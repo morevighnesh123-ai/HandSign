@@ -81,8 +81,10 @@ def _preview_image(frame: NDArray[np.uint8]) -> NDArray[np.uint8]:
 def _vote_fields(decision: PoseDecision | None) -> dict | None:
     if decision is None:
         return None
-    return {"raw_label": decision.vote.label, "score": decision.score, "margin": decision.margin,
-            "rejection": decision.rejection}
+    label, scores = decision.vote.label, decision.vote.probabilities
+    runner_up = max((candidate for candidate in scores if candidate != label), key=scores.__getitem__, default=None)
+    return {"raw_label": label, "score": decision.score, "margin": decision.margin,
+            "runner_up_label": runner_up, "runner_up_score": scores.get(runner_up), "rejection": decision.rejection}
 
 
 def _log_frame(

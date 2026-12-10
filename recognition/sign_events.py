@@ -12,10 +12,11 @@ if TYPE_CHECKING:
 # Observed hand counts in the accepted training manifest for static_signs.
 STATIC_SIGN_HAND_COUNTS = {"1": 1, "2": 1, "3": 1, "4": 1, "5": 1, "A": 2, "B": 2, "D": 2}
 ALPHABET_LABELS = tuple(ascii_uppercase)
+DYNAMIC_LETTERS = frozenset({"J", "Z"})
 STATIC_EVIDENCE_HAND_COUNTS = {label: (count,) for label, count in STATIC_SIGN_HAND_COUNTS.items()}
 LIVE_EVIDENCE_HAND_COUNTS = {
     label: STATIC_EVIDENCE_HAND_COUNTS.get(label, (1, 2))
-    for label in sorted(set(STATIC_SIGN_HAND_COUNTS) | set(ALPHABET_LABELS))
+    for label in sorted(set(STATIC_SIGN_HAND_COUNTS) | (set(ALPHABET_LABELS) - DYNAMIC_LETTERS))
 }
 
 
@@ -194,6 +195,30 @@ class _EventTracker:
         return finished
 
 
+class _LiveEventTracker(_EventTracker):
+    """Let a fresh continuous hold qualify after a sparse candidate prefix."""
+
+    def __init__(self, options: StabilizationOptions) -> None:
+        super().__init__(options)
+        self._contiguous: _Candidate | None = None
+
+    def offer(self, span: _Span) -> _Candidate | None:
+        finished = super().offer(span)
+        if span.label is None or (self.active is not None and self.active.label == span.label):
+            self._contiguous = None
+            return finished
+
+        candidate = self._contiguous
+        if candidate is None or candidate.label != span.label or candidate.end_ms != span.start_ms:
+            candidate = self._contiguous = _Candidate(span.label, span.start_ms, span.start_ms)
+        candidate.add(span)
+        if candidate.ready(self.options):
+            finished = self.active or finished
+            self.active, self._contiguous = candidate, None
+            self.pending.clear()
+        return finished
+
+
 def _events(spans: Iterator[_Span], options: StabilizationOptions) -> Iterator[SignEvent]:
     tracker = _EventTracker(options)
     for span in spans:
@@ -208,7 +233,7 @@ class LiveSignStabilizer:
 
     def __init__(self, options: StabilizationOptions = DEFAULT_STABILIZATION,
                  *, hand_counts: Mapping[str, tuple[int, ...]] = STATIC_EVIDENCE_HAND_COUNTS) -> None:
-        self._tracker = _EventTracker(options)
+        self._tracker = _LiveEventTracker(options)
         self._hand_counts = hand_counts
         self._previous: "FramePrediction | None" = None
 

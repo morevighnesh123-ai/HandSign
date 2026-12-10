@@ -150,6 +150,28 @@ def test_y_has_its_own_validation_based_score_floor():
     assert result.rejection == "low_model_score"
 
 
+@pytest.mark.parametrize(("label", "score"), [("M", 0.60), ("S", 0.50)])
+def test_letters_only_uses_targeted_cutoff_and_keeps_the_vote_margin(label, score):
+    hands = (shaped_hand(straight=()),)
+    legacy = forest_vote("D", "B", 0.95)
+    alphabet = Mock()
+    alphabet.predict.return_value = Prediction(label, {label: score, "O": 0.30, "V": 0.70 - score})
+    result = route(hands, legacy, alphabet, LiveVocabulary.LETTERS)
+    assert result.vote.label == label and result.rejection is None
+    assert route(hands, legacy, alphabet, LiveVocabulary.ALL).rejection is not None
+
+    alphabet.predict.return_value = Prediction(label, {label: score, "O": score - 0.08, "V": 1.08 - 2 * score})
+    assert route(hands, legacy, alphabet, LiveVocabulary.LETTERS).rejection == "ambiguous_model_vote"
+
+
+@pytest.mark.parametrize("letter", ("J", "Z"))
+def test_motion_vote_keeps_a_valid_legacy_fallback(letter):
+    legacy = forest_vote("D", "B", 0.90)
+    alphabet = forest_vote(letter, "X", 0.92)
+    result = route(signing_d(), legacy, alphabet, LiveVocabulary.LETTERS)
+    assert result.rejection is None and result.vote.label == "D"
+
+
 def test_recorded_stabilization_keeps_its_eight_class_vocabulary():
     events, intervals = stabilize_predictions([frame(t, "C", t + 50) for t in range(0, 500, 50)])
     assert not events and intervals[0].reasons == ("unsupported_label",)
