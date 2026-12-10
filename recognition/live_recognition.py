@@ -69,6 +69,12 @@ class LiveUpdate:
     supported_labels: tuple[str, ...] | None = None
     model_warning: str | None = None
 
+    @property
+    def display_state(self) -> str:
+        if self.current_label is None:
+            return "blank"
+        return "stable" if self.status == "stable" else "holding"
+
 
 def _preview_image(frame: NDArray[np.uint8]) -> NDArray[np.uint8]:
     if frame.ndim == 2 or frame.shape[2] == 1:
@@ -90,10 +96,12 @@ def _vote_fields(decision: PoseDecision | None) -> dict | None:
 def _log_frame(
     row: FramePrediction, trace: LiveFrameTrace, hands: tuple[TrackedHand, ...], *,
     gap_ms: int | None, error: AnalysisError | None,
-    evidence_rejection: str | None, display_candidate: str | None = None,
+    evidence_rejection: str | None, update: LiveUpdate | None = None,
     support: tuple[int, int, int] | None = None,
 ) -> None:
     detected = "unknown" if row.detected_hands is None else "yes" if row.detected_hands else "no"
+    display_candidate = update.current_label if update is not None else None
+    accepted = update.accepted if update is not None else None
     waiting = evidence_rejection is None and row.predicted_label != display_candidate
     _LOG.info("live_frame %s", json.dumps({
         "frame": row.frame_index,
@@ -112,6 +120,7 @@ def _log_frame(
         "feature_vector": ("success" if trace.feature_count is not None else
                            "failure" if trace.stage == "feature_vector" else "skipped"),
         "feature_count": trace.feature_count,
+        "feature_slot_track_ids": trace.feature_slot_track_ids,
         "failure_stage": (trace.stage or error.code) if error is not None else None,
         "error": error.message if error is not None else None,
         "legacy_vote": _vote_fields(trace.legacy),
@@ -124,6 +133,8 @@ def _log_frame(
         "rejection_reason": evidence_rejection or ("insufficient_stable_support" if waiting else None),
         "support": dict(zip(("frames", "ms", "span_ms"), support, strict=True)) if support is not None else None,
         "display_candidate": display_candidate,
+        "display_state": update.display_state if update is not None else None,
+        "accepted_event": asdict(accepted) if accepted is not None else None,
     }, separators=(",", ":")))
 
 
@@ -147,6 +158,7 @@ def run_live_camera(
     if settings.diagnostics:
         _LOG.info("live_session %s", json.dumps({
             "camera_index": settings.index, "vocabulary": settings.vocabulary.value,
+            "detector_mode": "VIDEO", "input_mirrored_by_app": False,
             "alphabet_loaded": alphabet is not None, "model_warning": warning,
             "minimum_vote_margin": MIN_VOTE_MARGIN, "stabilization": asdict(settings.stabilization),
         }, separators=(",", ":")))
@@ -201,18 +213,19 @@ def run_live_camera(
             if rendered is not None:
                 draw_hands(rendered, hands)
             finished = perf_counter()
-            publish(LiveUpdate(
+            update = LiveUpdate(
                 rendered, timestamp_ms, prediction.detected_hands, label, accepted,
                 status, fps.update(finished) if valid else 0.0, (finished - started) * 1000 if valid else None,
                 prediction, captured_at_ns, current.average_model_score if current is not None else None,
                 supported_labels, warning,
-            ))
+            )
+            publish(update)
             if trace is not None:
                 rejection = frame_evidence_rejection(prediction, settings.stabilization, hand_counts=counts)
                 support = (stabilizer.support_counts(prediction.predicted_label)
                            if rejection is None and prediction.predicted_label is not None else None)
                 _log_frame(prediction, trace, hands, gap_ms=gap_ms, error=error, evidence_rejection=rejection,
-                           display_candidate=label, support=support)
+                           update=update, support=support)
             frame_index += 1
             if failures:
                 stop.wait(0.05)

@@ -185,6 +185,7 @@ def test_live_vocabulary_excludes_motion_letters_and_shows_raw_scores(window, mo
 
 def test_live_diagnostics_logs_applied_display_updates(window, monkeypatch, caplog):
     ready_to_show_sign = Event()
+    ready_to_show_hold = Event()
 
     def run(settings, stop, publish):
         image = np.zeros((48, 64, 3), dtype=np.uint8)
@@ -192,6 +193,8 @@ def test_live_diagnostics_logs_applied_display_updates(window, monkeypatch, capl
         if ready_to_show_sign.wait(3):
             sign = SignEvent("V", 250, 500, 250, 5, 250, 0.9, 1)
             publish(LiveUpdate(image, 500, 1, "V", sign, "stable", 25, 8, current_model_score=0.9))
+        if ready_to_show_hold.wait(3):
+            publish(LiveUpdate(image, 550, 0, "V", None, "no_hands", 25, 8, current_model_score=0.9))
         stop.wait(3)
 
     monkeypatch.setattr(live_window, "run_live_camera", run)
@@ -203,11 +206,17 @@ def test_live_diagnostics_logs_applied_display_updates(window, monkeypatch, capl
     assert page.current.text() == "—"
     ready_to_show_sign.set()
     wait_until(lambda: page.current.text() == "V")
+    ready_to_show_hold.set()
+    wait_until(lambda: page.recognition_status.text() == "Holding last stable sign")
+    assert page.current.text() == "V" and "Detected hands: 0" in page.metrics.text()
     prefix = "live_display "
     logged = [json.loads(record.message.removeprefix(prefix))
               for record in caplog.records if record.message.startswith(prefix)]
-    assert [(row["time_ms"], row["final_displayed_prediction"]) for row in logged] == [(250, None), (500, "V")]
-    assert logged[-1]["sequence_added"] == ["V"]
+    assert [(row["time_ms"], row["final_displayed_prediction"], row["display_state"]) for row in logged] == [
+        (250, None, "blank"), (500, "V", "stable"), (550, "V", "holding"),
+    ]
+    assert logged[1]["sequence_added"] == ["V"]
+    assert logged[-1]["status"] == "no_hands" and logged[-1]["sequence_added"] == []
 
 
 def test_model_fallback_warning_and_prompts_follow_available_labels(window, monkeypatch):

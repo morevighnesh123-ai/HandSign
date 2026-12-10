@@ -52,6 +52,10 @@ def classify_live_pose(
     values = frame_features(frame, (1, 2))
     if trace is not None:
         trace.feature_count = len(values)
+        # Exact position ties require the encoder's geometry tiebreaker.
+        if len({hand.position for hand in frame.hands}) == len(frame.hands):
+            ordered = sorted(frame.hands, key=lambda hand: hand.position)
+            trace.feature_slot_track_ids = tuple(hand.hand_id for hand in ordered)
         trace.stage = "legacy_prediction"
     vote = legacy.predict(TWO_HAND_COLUMNS, values)
     rejection, margin = rejection_reason(frame, vote)

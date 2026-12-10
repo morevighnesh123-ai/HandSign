@@ -243,14 +243,17 @@ class LiveRecognitionWindow(QWidget):
         score = update.current_model_score
         raw_score = "—" if score is None else f"{score:.3f}"
         self.gesture_details.setText(f"Gesture type {kind}  ·  Raw model score {raw_score}")
-        if update.status == "stable":
+        display_state = update.display_state
+        if display_state == "stable":
             self.recognition_status.setText("Stable sign accepted")
+        elif display_state == "holding":
+            self.recognition_status.setText("Holding last stable sign")
         else:
             self.recognition_status.setText(_UNCERTAIN.get(update.status, "Unrecognized"))
         if worker.settings.diagnostics:
             _LOG.info("live_display %s", json.dumps({
                 "time_ms": update.timestamp_ms, "final_displayed_prediction": label,
-                "status": update.status, "sequence_added": accepted,
+                "status": update.status, "display_state": display_state, "sequence_added": accepted,
             }, separators=(",", ":")))
 
     def _show_error(self, message: str) -> None:

@@ -7,7 +7,7 @@ from hand_features import FeatureExtractor
 from recognition.live_models import LiveVocabulary, classify_live_pose, load_alphabet_model
 from recognition.prediction import LiveFrameTrace, Prediction
 from recognition.sign_events import STATIC_SIGN_HAND_COUNTS, stabilize_predictions
-from recognition.static_features import TWO_HAND_COLUMNS
+from recognition.static_features import FEATURE_COLUMNS, TWO_HAND_COLUMNS, frame_features
 from recognition.video_analysis import load_static_sign_model
 from tests.pose_fixtures import shaped_hand, signing_a, signing_b, signing_d
 from tests.test_hand_features import extract, make_hand
@@ -58,6 +58,22 @@ def test_all_mode_keeps_unambiguous_numbers_and_uses_one_feature_vector(label, h
     alphabet_columns, same_values = alphabet.predict.call_args.args
     assert legacy_columns == alphabet_columns == TWO_HAND_COLUMNS
     assert values is same_values and len(values) == 282 and values[-1] == 0
+
+
+@pytest.mark.parametrize(("second_x", "slots"), [(0.30, (2, 1)), (0.70, (1, 2)), (0.50, None)])
+def test_slot_diagnostics_follow_the_encoded_image_order(second_x, slots):
+    hands = (shaped_hand(straight=(1,), x=0.50), shaped_hand(straight=(3,), hand_id=2, x=second_x))
+    legacy, alphabet = forest_vote("D", "B", 0.95), forest_vote("M", "N", 0.92)
+    trace = LiveFrameTrace()
+    classify_live_pose(extract(FeatureExtractor(), *hands[::-1]), legacy=legacy, alphabet=alphabet,
+                       vocabulary=LiveVocabulary.LETTERS, minimum_score=0.30, trace=trace)
+
+    assert trace.feature_slot_track_ids == slots
+    if slots is not None:
+        first_hand = hands[slots[0] - 1]
+        single = frame_features(extract(FeatureExtractor(), first_hand), (1, 2))
+        _, encoded = alphabet.predict.call_args.args
+        assert encoded[:len(FEATURE_COLUMNS)] == single[:len(FEATURE_COLUMNS)]
 
 
 @pytest.mark.parametrize("label,hands", [("A", signing_a()), ("B", signing_b()), ("D", signing_d())])

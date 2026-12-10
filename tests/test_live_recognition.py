@@ -49,6 +49,32 @@ def test_live_stabilization_uses_source_time_and_rejects_incompatible_and_weak_f
     assert event.label == "B" and event.start_ms == 1150
 
 
+@pytest.mark.parametrize("letter", tuple("IKMNRSTY"))
+def test_confirmed_letter_recovers_after_a_short_gap_without_repeating(letter):
+    stream = LiveSignStabilizer(hand_counts=LIVE_EVIDENCE_HAND_COUNTS)
+    accepted = []
+    for timestamp in (0, 40, 80, 120, 240, 280, 320, 360, 480, 520):
+        label = None if timestamp in (120, 360) else letter
+        if event := stream.update(frame(timestamp, label)):
+            accepted.append((event.label, timestamp))
+
+    assert accepted == [(letter, 360)]
+    assert stream.current_label == letter
+    assert stream.current_event.support_duration_ms == 280
+
+
+def test_short_gap_allowance_cannot_keep_a_sign_alive_on_sparse_votes():
+    stream = LiveSignStabilizer()
+    for timestamp in range(0, 240, 40):
+        assert stream.update(frame(timestamp, "1")) is None
+    assert stream.update(frame(240, None)).label == "1"
+
+    for timestamp, label in ((380, "1"), (390, None), (530, "1"), (540, None), (680, "1"), (690, None)):
+        assert stream.update(frame(timestamp, label)) is None
+
+    assert stream.current_label is None
+
+
 @pytest.fixture
 def setup_camera(monkeypatch, model_files):
     monkeypatch.setattr(live, "MODEL_PATH", video_analysis.MODEL_PATH)
@@ -215,7 +241,7 @@ def test_live_diagnostics_separate_routing_and_stabilization(
     camera, detector = setup_camera
     model_files(one_hand_label="2")
     hand = shaped_hand(straight=(1, 2))
-    detections = [()] + [(hand,)] * 7
+    detections = [()] + [(hand,)] * 7 + [()]
     detector.detect.side_effect = detections
     camera.read.side_effect = [np.zeros((48, 64, 3), dtype=np.uint8) for _ in detections]
     alphabet = Mock()
@@ -238,29 +264,41 @@ def test_live_diagnostics_separate_routing_and_stabilization(
         assert not rows and not any(record.message.startswith("live_session ") for record in caplog.records)
         return
 
-    assert len(rows) == 8
+    prefix = "live_session "
+    session, = [json.loads(record.message.removeprefix(prefix))
+                for record in caplog.records if record.message.startswith(prefix)]
+    assert session["detector_mode"] == "VIDEO" and session["input_mirrored_by_app"] is False
+    assert len(rows) == len(detections)
     assert rows[0]["hand_detected"] == "no" and rows[0]["feature_extraction"] == "skipped"
     assert rows[0]["tracked_hands"] == []
-    initial, final = rows[1], rows[-1]
+    initial, final = rows[1], rows[-2]
     assert initial["hand_detected"] == "yes" and initial["feature_extraction"] == "success"
     assert initial["tracked_hands"] == [{
         "track_id": hand.track_id, "handedness": hand.observation.handedness,
         "handedness_confidence": hand.observation.handedness_confidence, "landmark_count": 21,
     }]
     assert initial["feature_vector"] == "success" and initial["feature_count"] == 282
+    assert initial["feature_slot_track_ids"] == [hand.track_id]
     assert initial["alphabet_vote"]["raw_label"] == "V" and initial["alphabet_vote"]["score"] == 0.96
     assert initial["alphabet_vote"]["runner_up_label"] == "C" and initial["alphabet_vote"]["runner_up_score"] == 0.04
     assert initial["alphabet_vote"]["rejection"] is None and initial["alphabet_score_floor"] == 0.65
     assert initial["legacy_vote"]["raw_label"] == "2"
-    assert initial["display_candidate"] is None
+    assert initial["display_candidate"] is None and initial["display_state"] == "blank"
+    event_records = [row["accepted_event"] for row in rows if row["accepted_event"] is not None]
     if mode is LiveVocabulary.ALL:
         assert initial["rejection_reason"] == final["rejection_reason"] == "number_letter_conflict"
         assert final["routed_label"] is None and final["routed_model"] is None and final["support"] is None
+        assert event_records == []
     else:
         assert initial["rejection_reason"] == "insufficient_stable_support"
         assert final["rejection_reason"] is None and final["display_candidate"] == "V"
         assert final["routed_model"] == "alphabet"
         assert final["support"]["frames"] >= 3 and final["support"]["ms"] >= 240
+        event, = event_records
+        assert event["label"] == "V" and event["support_duration_ms"] >= 240
+        assert final["display_state"] == "stable"
+        assert rows[-1]["display_candidate"] == "V" and rows[-1]["display_state"] == "holding"
+        assert rows[-1]["rejection_reason"] == "no_hands" and rows[-1]["feature_slot_track_ids"] is None
 
 
 def test_shared_legacy_vote_and_new_letter_produce_one_live_event(setup_camera, model_files, monkeypatch):

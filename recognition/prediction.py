@@ -32,3 +32,4 @@ class LiveFrameTrace:
     alphabet_status: str = "not_run"
     alphabet_score_floor: float | None = None
     routed_model: str | None = None
+    feature_slot_track_ids: tuple[int, ...] | None = None

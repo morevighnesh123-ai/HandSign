@@ -144,9 +144,9 @@ class _Candidate:
             self.score_sum += span.score
             self.scored_frames += 1
 
-    def consistent_with(self, span: _Span, ratio: float) -> bool:
+    def consistent_with(self, span: _Span, ratio: float, *, grace_ms: int) -> bool:
         new_support = self.support_ms + span.end_ms - span.start_ms
-        return new_support >= ratio * (span.end_ms - self.start_ms)
+        return new_support >= ratio * (span.end_ms - self.start_ms - grace_ms)
 
     def ready(self, options: StabilizationOptions) -> bool:
         return (self.supporting_frames >= options.min_support_frames
@@ -162,8 +162,9 @@ class _Candidate:
 
 
 class _EventTracker:
-    def __init__(self, options: StabilizationOptions) -> None:
+    def __init__(self, options: StabilizationOptions, *, continuation_grace_ms: int = 0) -> None:
         self.options = options
+        self._continuation_grace_ms = continuation_grace_ms
         self.active: _Candidate | None = None
         self.pending: dict[str, _Candidate] = {}
 
@@ -178,7 +179,8 @@ class _EventTracker:
         if span.label is None:
             return finished
         if self.active is not None and span.label == self.active.label:
-            if self.active.consistent_with(span, self.options.min_support_ratio):
+            if self.active.consistent_with(span, self.options.min_support_ratio,
+                                           grace_ms=self._continuation_grace_ms):
                 self.active.add(span)
                 self.pending.clear()
                 return finished
@@ -196,10 +198,13 @@ class _EventTracker:
 
 
 class _LiveEventTracker(_EventTracker):
-    """Let a fresh continuous hold qualify after a sparse candidate prefix."""
+    """Confirm fresh holds and bridge brief interruptions in a confirmed sign."""
 
     def __init__(self, options: StabilizationOptions) -> None:
-        super().__init__(options)
+        # Set a single time allowance for active-sign coverage so short gaps can
+        # recover and sustained sparse votes still lose support. Expiry still
+        # checks the time since the last supporting frame.
+        super().__init__(options, continuation_grace_ms=options.max_gap_ms)
         self._contiguous: _Candidate | None = None
 
     def offer(self, span: _Span) -> _Candidate | None:
