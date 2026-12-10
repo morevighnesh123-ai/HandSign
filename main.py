@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -48,7 +49,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--live-min-model-score", type=_confidence, default=DEFAULT_STABILIZATION.min_model_score,
                         help="Minimum raw, uncalibrated score for live recognition evidence.")
     parser.add_argument("--live-diagnostics", action="store_true",
-                        help="Log live recognition decisions and display updates to the console.")
+                        help="Log live recognition, display, and validation to standard output.")
     parser.add_argument(
         "--camera-index", type=int, default=CAMERA_INDEX,
         help="Camera index (default: %(default)s)",
@@ -100,7 +101,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as error:
             parser.error(str(error))
         if args.live_diagnostics:
-            configure_logging(level=LOG_LEVEL)
+            configure_logging(level=LOG_LEVEL, stream=sys.stdout)
         return show_desktop(start_live=True, settings=LiveCameraSettings(
             index=args.camera_index, width=args.width, height=args.height, hand_model=args.hand_model,
             min_detection=args.min_detection_confidence, min_presence=args.min_presence_confidence,

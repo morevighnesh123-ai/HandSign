@@ -1,5 +1,6 @@
 import csv
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -130,3 +131,32 @@ def test_alphabet_trial_records_letter_vocab_and_observed_hand_count(tmp_path, m
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["summary"]["confusion_matrix"]["O"]["O"] == 1
     assert report["trials"][0]["vocabulary"] == "Letters only"
+
+
+@pytest.mark.parametrize("diagnostics", [False, True])
+def test_live_trial_log_correlates_prompt_to_camera_frames(diagnostics, monkeypatch, caplog):
+    monkeypatch.setattr(validation, "monotonic_ns", lambda: 10_000)
+    caplog.set_level(logging.INFO, logger=validation.__name__)
+    capture = validation.TrialCapture(DEFAULT_STABILIZATION, hand_counts=LIVE_EVIDENCE_HAND_COUNTS,
+                                      diagnostics=diagnostics)
+    capture.start("P", vocabulary="Letters only")
+    capture.observe(frame(1000, "P", score=0.82), 9_999)
+    for row in hold("P", start=1050, end=1550, score=0.82):
+        capture.observe(row, 10_000)
+    assert capture.stop().outcome == "correct"
+    capture.start("P", vocabulary="Letters only")
+    assert capture.stop().outcome == "no_frames"
+
+    prefix = "live_trial "
+    rows = [json.loads(record.message.removeprefix(prefix)) for record in caplog.records
+            if record.message.startswith(prefix)]
+    if diagnostics:
+        assert rows[0] == {
+            "prompt": "P", "intended_gesture": "P", "vocabulary": "Letters only",
+            "first_frame_ms": 1050, "last_frame_ms": 1500, "outcome": "correct",
+            "frames_observed": 10, "detected_hand_counts": {"1": 10},
+            "frames_with_predictions": 10, "accepted_labels": ["P"],
+        }
+        assert rows[1]["first_frame_ms"] is None and rows[1]["last_frame_ms"] is None
+    else:
+        assert rows == []

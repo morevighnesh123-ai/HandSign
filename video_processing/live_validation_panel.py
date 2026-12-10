@@ -71,9 +71,9 @@ def _report_text(trials: tuple[TrialResult, ...]) -> str:
 
 
 class ValidationPanel(QWidget):
-    def __init__(self, options: StabilizationOptions) -> None:
+    def __init__(self, options: StabilizationOptions, *, diagnostics: bool = False) -> None:
         super().__init__()
-        self.capture = TrialCapture(options, hand_counts=LIVE_EVIDENCE_HAND_COUNTS)
+        self.capture = TrialCapture(options, hand_counts=LIVE_EVIDENCE_HAND_COUNTS, diagnostics=diagnostics)
         self.trials: list[TrialResult] = []
         self._labels: tuple[str, ...] = ()
         self._vocabulary = LiveVocabulary.ALL.value

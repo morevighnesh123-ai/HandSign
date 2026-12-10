@@ -2,6 +2,7 @@
 
 import csv
 import json
+import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -15,6 +16,8 @@ from recognition.sign_events import (
     frame_evidence_rejection,
 )
 from recognition.video_analysis import FramePrediction
+
+_LOG = logging.getLogger(__name__)
 
 CONTROL_PROMPTS = {
     "no_hands": "No hands visible",
@@ -63,6 +66,7 @@ class _ActiveTrial:
     hands: Counter[str] = field(default_factory=Counter)
     events: list[SignEvent] = field(default_factory=list)
     first_frame_ms: int | None = None
+    last_frame_ms: int | None = None
     vote_frames: int = 0
     predicted_frames: int = 0
     incorrect_frames: int = 0
@@ -72,9 +76,11 @@ class TrialCapture:
     """Count every processed observation in a trial, independently of the preview refresh rate."""
 
     def __init__(self, options: StabilizationOptions,
-                 *, hand_counts: Mapping[str, tuple[int, ...]] = STATIC_EVIDENCE_HAND_COUNTS) -> None:
+                 *, hand_counts: Mapping[str, tuple[int, ...]] = STATIC_EVIDENCE_HAND_COUNTS,
+                 diagnostics: bool = False) -> None:
         self.options = options
         self._hand_counts = hand_counts
+        self._diagnostics = diagnostics
         self._lock = Lock()
         self._trial: _ActiveTrial | None = None
 
@@ -101,6 +107,7 @@ class TrialCapture:
                 return
             if trial.first_frame_ms is None:
                 trial.first_frame_ms = row.timestamp_ms
+            trial.last_frame_ms = row.timestamp_ms
             hands = row.detected_hands
             trial.hands[str(hands) if hands is not None else "unknown"] += 1
             trial.vote_frames += row.raw_model_label is not None
@@ -136,13 +143,23 @@ class TrialCapture:
             for event in trial.events
         )
         primary = events[0] if events else None
-        return TrialResult(
+        result = TrialResult(
             trial.prompt, intended, trial.started_at_utc, (stopped_ns - trial.started_ns) // 1_000_000, outcome,
             primary.label if primary else None, primary.average_model_score if primary else None,
             primary.detected_hands if primary else None, dict(sorted(trial.hands.items())), observed,
             trial.vote_frames, trial.predicted_frames, trial.incorrect_frames if intended else None,
             observed - trial.predicted_frames, events, self.options, trial.vocabulary,
         )
+        if self._diagnostics:
+            _LOG.info("live_trial %s", json.dumps({
+                "prompt": result.prompt, "intended_gesture": result.intended_gesture,
+                "vocabulary": result.vocabulary, "first_frame_ms": trial.first_frame_ms,
+                "last_frame_ms": trial.last_frame_ms, "outcome": result.outcome,
+                "frames_observed": result.frames_observed, "detected_hand_counts": result.detected_hand_counts,
+                "frames_with_predictions": result.frames_with_predictions,
+                "accepted_labels": [event.label for event in result.accepted_events],
+            }, separators=(",", ":")))
+        return result
 
 
 def summarize_trials(trials: Sequence[TrialResult]) -> dict:

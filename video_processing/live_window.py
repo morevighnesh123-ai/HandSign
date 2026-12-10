@@ -128,7 +128,7 @@ class LiveRecognitionWindow(QWidget):
         self.sequence.setPlaceholderText("Accepted signs will appear here.")
         self.clear = QPushButton("Clear Sequence")
         self.clear.setEnabled(False)
-        self.validation = ValidationPanel(settings.stabilization)
+        self.validation = ValidationPanel(settings.stabilization, diagnostics=settings.diagnostics)
         right_panel = QFrame()
         right_panel.setObjectName("panel")
         right = QVBoxLayout(right_panel)

@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 from dataclasses import replace
 from threading import Event
 from time import monotonic_ns
@@ -105,7 +106,7 @@ def test_live_entry_enables_requested_diagnostics(monkeypatch):
     monkeypatch.setattr(main, "configure_logging", lambda **kwargs: setup_logging.append(kwargs))
     assert main.main(["--live-recognition", "--live-diagnostics"]) == 0
     assert calls[0]["settings"].diagnostics
-    assert setup_logging == [{"level": logging.INFO}]
+    assert setup_logging == [{"level": logging.INFO, "stream": sys.stdout}]
 
 
 def test_trial_controls_capture_frames_and_export_report(window, monkeypatch, tmp_path):

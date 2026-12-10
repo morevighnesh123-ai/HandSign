@@ -21,10 +21,12 @@ Both **All signs** and **Letters only** evaluate the alphabet model on each usab
 From the project directory, run the diagnostic mode and save the console output in PowerShell.
 
 ~~~powershell
-.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-diagnostics 2>&1 | Tee-Object -FilePath .\live-recognition.log
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-diagnostics | Tee-Object -FilePath .\live-webcam-phase10.log
 ~~~
 
-In the **Live Recognition** tab, click **Start Camera**, reproduce the issue, then stop the camera. A live trace begins with `live_session`. Each `live_frame` records the hand count, MediaPipe handedness and track IDs, feature status, both model votes when available, the routed model, and the rejection or stabilization reason. Match `time_ms` to `live_display` to see what the UI showed. The log records landmark counts while keeping camera frames and landmark coordinates out of the log.
+In **Live Recognition**, select **Letters only** and click **Start Camera**. Under **Live validation**, choose the intended letter and click **Start Trial**. Hold the pose, click **Stop Trial**, and repeat for each letter you want to test. A completed trial adds a `live_trial` record with the prompt, outcome, and the first and last frame times from that camera session.
+
+Within the same `live_session`, find `live_frame` records in the trial's time range. They show the hand count, handedness, track IDs, feature status, model votes and scores, and rejection or stabilization reasons. Match `time_ms` to `live_display` to see what reached the UI. The log records numeric diagnostics and excludes camera frames and landmark coordinates.
 
 ### Live validation
 
