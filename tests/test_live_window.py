@@ -278,6 +278,38 @@ def test_text_accepts_static_and_motion_events_once_and_survives_camera_restart(
     assert editor.toPlainText() == "" and page.sequence.toPlainText() == "L"
 
 
+def test_word_mode_keeps_words_whole_and_preserves_editable_draft(window, monkeypatch):
+    calls = []
+
+    def run(settings, stop, publish):
+        calls.append(settings.mode)
+        sign = SignEvent("THANK YOU", 500, 1_400, 900, 20, 900, None, 2)
+        update = LiveUpdate(None, 1_810, 0, sign.label, sign, "stable", 25, 8,
+                            supported_labels=("HELLO", "THANK YOU"), motion_distance=0.25)
+        publish(update)
+        publish(replace(update, timestamp_ms=1_850))
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    page = window.live
+    page.text_output.editor.setPlainText("HELLO")
+    page.mode_selector.setCurrentIndex(page.mode_selector.findData("word"))
+    assert not page.vocabulary.isVisible() and not page.validation.isVisible()
+    page.start.click()
+    wait_until(lambda: page.current.text() == "THANK YOU")
+    assert calls == [live_window.LiveMode.WORD] and not page.mode_selector.isEnabled()
+    assert page.gesture_details.text() == "Gesture type Word  ·  Template distance 0.250"
+    assert page.sequence.toPlainText() == "THANK YOU"
+    assert page.text_output.editor.toPlainText() == "HELLO THANK YOU"
+    page.text_output.backspace.click()
+    assert page.text_output.editor.toPlainText() == "HELLO THANK YO"
+    page.stop.click()
+    wait_until(lambda: not page.busy)
+    page.mode_selector.setCurrentIndex(page.mode_selector.findData("alphabet"))
+    assert page.vocabulary.isVisible() and page.validation.isVisible()
+    assert page.text_output.editor.toPlainText() == "HELLO THANK YO"
+
+
 def test_model_fallback_warning_and_prompts_follow_available_labels(window, monkeypatch):
     def run(settings, stop, publish):
         image = np.zeros((48, 64, 3), dtype=np.uint8)

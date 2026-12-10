@@ -1,5 +1,10 @@
 # HandSign project status
 
+## Word recognition MVP
+
+- Added Word Mode alongside Alphabet Mode, a shared webcam collection workflow, and separate session-based word fitting and evaluation. Word Mode displays complete accepted words and adds them to the editable draft.
+- The ten-word vocabulary is available for capture and fitting. A real-data fit still needs reviewed webcam takes. The local sources supply eight HELLO clips, and the INCLUDE and Amrita indexes offer HELLO and THANK YOU plus Amrita HELP and SORRY. [Dataset evidence](reports/word_dataset_findings.md) · [Starter recording commands](README.md#record-and-recognize-isl-words)
+
 ## Editable text and offline speech
 
 - Live Recognition appends accepted letters to an editable draft with spacing, Backspace, punctuation and Clear Text controls. Each accepted event is applied once. Two separately accepted signs can form double letters.

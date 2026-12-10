@@ -42,6 +42,37 @@ To enter a double letter, release the pose until the current gesture clears, the
 
 Click **Speak** to read the draft aloud with an installed Windows voice. Click **Stop Speech** to interrupt it. You can continue editing or signing while speech plays. To try speech with the camera off, type "Hello world", add a period, and click **Speak**.
 
+## Record and recognize ISL words
+
+Select **Word Mode** in Live Recognition to use the fitted word vocabulary. Stop the camera before changing modes. **Alphabet Mode** gives access to the existing letter, digit and optional J/Z recognition. Both modes use the same editable draft and speech controls.
+
+The recorder offers HELLO, THANK YOU, PLEASE, SORRY, YES, NO, HELP, WATER, FOOD and GOODBYE. Choose a form you can verify for each prompt. Start with **HELLO** and **THANK YOU**. Use your own pseudonymous ID and private consent reference in place of `p01` and `self-p01`. Run each capture session in a separate sitting with Live Recognition's camera stopped.
+
+~~~powershell
+$handSignPython = '.\.venv\Scripts\python.exe'
+& $handSignPython -B -m dataset capture-words --signer p01 --session words-train01 --split training --consent-ref self-p01 --labels HELLO "THANK YOU"
+& $handSignPython -B -m dataset capture-words --signer p01 --session words-val01 --split validation --consent-ref self-p01 --labels HELLO "THANK YOU" OTHER INCOMPLETE
+& $handSignPython -B -m dataset capture-words --signer p01 --session words-test01 --split testing --consent-ref self-p01 --labels HELLO "THANK YOU" OTHER INCOMPLETE
+~~~
+
+Record **five accepted takes per word** in training. In each validation and test session, record **two takes per word, three OTHER takes and three INCOMPLETE takes**. For OTHER, include a held alphabet sign, an unrelated hand movement and a neutral or empty frame. For INCOMPLETE, deliberately stop each known sign early and clear the frame. Vary where you stop.
+
+1. Press **N** to choose the label. With both hands out of view, press **Space** to start and wait about half a second.
+2. Perform one complete sign. Keep the signing hand or hands in frame. For a held sign, keep the full pose visible for about one second. When finished, move both hands out of view, wait at least half a second and press **Space** again.
+3. Review the landmark playback. Press **Enter** to accept, **R** to reject or **Esc** to finish. Aim for one completed segment in each positive training take. Keep correctly performed evaluation takes that receive zero segments so the evaluation counts those misses.
+
+List saved takes with `review-words`. Add `--take TAKE_ID` to replay one or `--delete TAKE_ID` to discard the chosen take.
+
+~~~powershell
+& $handSignPython -B -m dataset review-words --signer p01 --session words-train01
+& $handSignPython -B -m recognition train-words --labels HELLO "THANK YOU"
+& $handSignPython -B .\main.py --live-recognition --live-mode word --live-diagnostics
+~~~
+
+The trainer saves `model/trained/word_signs_v1/evaluation.json` with validation and held-out test results, per-word precision and recall, a confusion matrix, and separate false-acceptance results for OTHER and INCOMPLETE. A new run can use `--output model/trained/word_signs_v2` and launch with `--live-word-model .\model\trained\word_signs_v2`.
+
+To demonstrate, start the camera in **Word Mode**, wait for the ready prompt, perform HELLO and lower both hands. Repeat for THANK YOU. Each accepted word appears once in the sequence and is appended with spacing in **Text output**. Try an incomplete sign and an unrelated movement before switching to **Alphabet Mode** to demonstrate the two separate paths. [Dataset findings](reports/word_dataset_findings.md)
+
 ## Record and recognize J and Z
 
 Close HandSign's camera before recording. Use a pseudonymous signer ID and the reference to your private consent note. The examples use `p01` and `self-p01` as placeholders. Use a fresh session ID for each sitting.

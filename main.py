@@ -52,6 +52,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="Log live recognition, display, and validation to standard output.")
     parser.add_argument("--live-dynamic-model", type=Path,
                         help="Enable J/Z motion recognition with this trained model directory.")
+    parser.add_argument("--live-mode", choices=("alphabet", "word"), default="alphabet",
+                        help="Initial mode in the Live Recognition window.")
+    parser.add_argument("--live-word-model", type=Path, help="Word model directory used in Word Mode.")
     parser.add_argument(
         "--camera-index", type=int, default=CAMERA_INDEX,
         help="Camera index (default: %(default)s)",
@@ -86,11 +89,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.live_dynamic_model is not None and not args.live_recognition:
         parser.error("--live-dynamic-model requires --live-recognition.")
+    if (args.live_word_model is not None or args.live_mode != "alphabet") and not args.live_recognition:
+        parser.error("--live-mode word and --live-word-model require --live-recognition.")
     if args.live_recognition:
         if args.camera_only or args.debug_features:
             parser.error("--live-recognition is a separate mode from --camera-only and --debug-features.")
         try:
-            from recognition.live_recognition import LiveCameraSettings
+            from recognition.live_recognition import LiveCameraSettings, LiveMode
+            from recognition.word_recognition import DEFAULT_WORD_MODEL
             from video_processing.desktop import show_desktop
         except ImportError as error:
             parser.exit(1, f"Live Recognition requires PySide6 from requirements.txt. {error}\n")
@@ -111,6 +117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             min_detection=args.min_detection_confidence, min_presence=args.min_presence_confidence,
             min_tracking=args.min_tracking_confidence, stabilization=stabilization,
             diagnostics=args.live_diagnostics, dynamic_model=args.live_dynamic_model,
+            mode=LiveMode(args.live_mode), word_model=args.live_word_model or DEFAULT_WORD_MODEL,
         ))
     if args.recorded_video:
         if args.camera_only or args.debug_features:

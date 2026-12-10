@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -33,6 +34,7 @@ from recognition.sign_events import (
 from recognition.video_analysis import (
     MODEL_PATH, AnalysisError, FramePrediction, load_static_sign_model, observe_classified_frame,
 )
+from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel, WordSegmenter
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
 
@@ -52,6 +54,11 @@ _MOTION_NOTES = {
 }
 
 
+class LiveMode(StrEnum):
+    ALPHABET = "alphabet"
+    WORD = "word"
+
+
 @dataclass(frozen=True, slots=True)
 class LiveCameraSettings:
     index: int = CAMERA_INDEX
@@ -65,6 +72,8 @@ class LiveCameraSettings:
     vocabulary: LiveVocabulary = LiveVocabulary.ALL
     diagnostics: bool = False
     dynamic_model: Path | None = None
+    mode: LiveMode = LiveMode.ALPHABET
+    word_model: Path = DEFAULT_WORD_MODEL
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +183,47 @@ class _LiveMotion:
         return current, emitted
 
 
+class _LiveWords:
+    def __init__(self, model: WordModel | None, diagnostics: bool) -> None:
+        self.model = model
+        self.diagnostics = diagnostics
+        self._segmenter = WordSegmenter()
+        self._word: SignEvent | None = None
+        self._distance: float | None = None
+        self._status = "word_ready"
+        self._until = -1
+
+    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float, *, valid: bool
+               ) -> tuple[SignEvent | None, SignEvent | None, str, float | None]:
+        if self.model is None:
+            return None, None, "word_model_missing", None
+        clip = self._segmenter.update(time_ms, hands, aspect=aspect, valid=valid)
+        accepted = None
+        status = self._segmenter.status
+        if clip is not None:
+            decision = self.model.predict(clip)
+            self._distance = decision.distance
+            self._status = "stable" if decision.label is not None else decision.reason
+            self._until = time_ms + 900
+            if self.diagnostics:
+                _LOG.info("live_word %s", json.dumps({"time_ms": time_ms, "start_ms": clip.start_ms,
+                    "end_ms": clip.end_ms, "distance_limit": self.model.distance_limit, **asdict(decision)},
+                    separators=(",", ":")))
+            if decision.label is not None:
+                duration = clip.end_ms - clip.start_ms
+                accepted = SignEvent(decision.label, clip.start_ms, clip.end_ms, duration,
+                                     clip.frames, duration, None, clip.hands)
+            self._word = accepted
+        elif status == "word_incomplete":
+            self._word, self._distance = None, None
+            self._status, self._until = status, time_ms + 900
+        elif status != "word_ready":
+            self._until = -1
+        if time_ms <= self._until:
+            return self._word, accepted, self._status, self._distance
+        return None, accepted, status, None
+
+
 def _vote_fields(decision: PoseDecision | None) -> dict | None:
     if decision is None:
         return None
@@ -236,38 +286,48 @@ def run_live_camera(
     """Process frames sequentially and hand each update to the caller."""
     if stop.is_set():
         return
-    try:
-        legacy = load_static_sign_model(MODEL_PATH)
-    except (OSError, ValueError) as error:
-        raise ValueError(f"Could not load the eight-class model at {MODEL_PATH}. {error}") from error
-    alphabet = warning = None
-    if settings.vocabulary is not LiveVocabulary.NUMBERS:
+    alphabet = warning = dynamic = words = None
+    if settings.mode is LiveMode.WORD:
         try:
-            alphabet = load_alphabet_model(ALPHABET_MODEL_PATH)
-        except (OSError, ValueError) as error:
-            warning = f"Alphabet model unavailable at {ALPHABET_MODEL_PATH}. Using the eight-class model. {error}"
-    dynamic = None
-    if settings.dynamic_model is not None and settings.vocabulary is not LiveVocabulary.NUMBERS:
-        try:
-            dynamic = _LiveMotion(DynamicModel.load(settings.dynamic_model), settings.diagnostics)
+            word_model = WordModel.load(settings.word_model)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            warning = (f"J/Z motion model unavailable at {settings.dynamic_model}. "
-                       f"Run train-dynamic with confirmed webcam sessions. {error}") + (f" {warning}" if warning else "")
+            word_model = None
+            warning = f"Word model unavailable at {settings.word_model}. Run train-words after recording. {error}"
+        words = _LiveWords(word_model, settings.diagnostics)
+        supported_labels = word_model.labels if word_model is not None else ()
+    else:
+        try:
+            legacy = load_static_sign_model(MODEL_PATH)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Could not load the eight-class model at {MODEL_PATH}. {error}") from error
+        if settings.vocabulary is not LiveVocabulary.NUMBERS:
+            try:
+                alphabet = load_alphabet_model(ALPHABET_MODEL_PATH)
+            except (OSError, ValueError) as error:
+                warning = f"Alphabet model unavailable at {ALPHABET_MODEL_PATH}. Using the eight-class model. {error}"
+            if settings.dynamic_model is not None:
+                try:
+                    dynamic = _LiveMotion(DynamicModel.load(settings.dynamic_model), settings.diagnostics)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+                    warning = (f"J/Z motion model unavailable at {settings.dynamic_model}. "
+                               f"Run train-dynamic with confirmed webcam sessions. {error}") + (f" {warning}" if warning else "")
+        counts = vocabulary_hand_counts(settings.vocabulary, alphabet_ready=alphabet is not None)
+        supported_labels = tuple(counts)
+        classify = partial(classify_live_pose, legacy=legacy, alphabet=alphabet, vocabulary=settings.vocabulary,
+                           minimum_score=settings.stabilization.min_model_score)
+        stabilizer = LiveSignStabilizer(settings.stabilization, hand_counts=counts)
+        extractor = FeatureExtractor()
 
     if settings.diagnostics:
         _LOG.info("live_session %s", json.dumps({
-            "camera_index": settings.index, "vocabulary": settings.vocabulary.value,
+            "camera_index": settings.index, "vocabulary": settings.vocabulary.value, "mode": settings.mode.value,
             "detector_mode": "VIDEO", "input_mirrored_by_app": False,
-            "alphabet_loaded": alphabet is not None, "dynamic_loaded": dynamic is not None, "model_warning": warning,
+            "alphabet_loaded": alphabet is not None, "dynamic_loaded": dynamic is not None,
+            "word_loaded": words is not None and words.model is not None, "model_warning": warning,
             "minimum_vote_margin": MIN_VOTE_MARGIN, "stabilization": asdict(settings.stabilization),
         }, separators=(",", ":")))
 
-    counts = vocabulary_hand_counts(settings.vocabulary, alphabet_ready=alphabet is not None)
-    supported_labels = tuple(counts)
-    classify = partial(classify_live_pose, legacy=legacy, alphabet=alphabet, vocabulary=settings.vocabulary,
-                       minimum_score=settings.stabilization.min_model_score)
     camera = Webcam(settings.index, width=settings.width, height=settings.height)
-    stabilizer = LiveSignStabilizer(settings.stabilization, hand_counts=counts)
     fps = FrameRate()
     aspect = settings.height / settings.width
     origin_ms = monotonic_ns() // 1_000_000
@@ -279,7 +339,6 @@ def run_live_camera(
         settings.hand_model, min_detection_confidence=settings.min_detection,
         min_presence_confidence=settings.min_presence, min_tracking_confidence=settings.min_tracking,
     ) as detector:
-        extractor = FeatureExtractor()
         while not stop.is_set():
             image = camera.read()
             if stop.is_set():
@@ -292,43 +351,54 @@ def run_live_camera(
             failures = 0 if valid else failures + 1
             if failures >= 20:
                 raise CameraError("The camera stopped providing frames. Check its connection and try Start Camera again.")
-            trace = LiveFrameTrace() if settings.diagnostics else None
-            prediction, hands, error = observe_classified_frame(
-                OfflineFrame(image, frame_index, timestamp_ms, None, None, "monotonic"),
-                detector, extractor, partial(classify, trace=trace) if trace is not None else classify, trace=trace,
-            )
             gap_ms = timestamp_ms - previous_ms if previous_ms >= 0 else None
-            if error is not None and error.fatal:
-                if trace is not None:
-                    _log_frame(prediction, trace, hands, gap_ms=gap_ms, error=error,
-                               evidence_rejection=prediction.status)
-                raise HandTrackingError(error.message)
-            accepted = stabilizer.update(prediction)
-            current = accepted or stabilizer.current_event
             emitted = motion_distance = None
-            if dynamic is not None:
+            trace = error = prediction = None
+            if words is not None:
                 if valid:
                     aspect = image.shape[0] / image.shape[1]
-                current, emitted = dynamic.update(timestamp_ms, hands, aspect, current, accepted)
-                accepted = emitted[-1] if emitted else None
-                if current is not None and current.label in MOTION_LETTERS:
-                    motion_distance = dynamic.distance
+                hands = detector.detect(image, timestamp_ms=timestamp_ms) if valid else ()
+                detected_hands = len(hands) if valid else None
+                current, accepted, status, motion_distance = words.update(timestamp_ms, hands, aspect, valid=valid)
+            else:
+                trace = LiveFrameTrace() if settings.diagnostics else None
+                prediction, hands, error = observe_classified_frame(
+                    OfflineFrame(image, frame_index, timestamp_ms, None, None, "monotonic"),
+                    detector, extractor, partial(classify, trace=trace) if trace is not None else classify, trace=trace,
+                )
+                if error is not None and error.fatal:
+                    if trace is not None:
+                        _log_frame(prediction, trace, hands, gap_ms=gap_ms, error=error,
+                                   evidence_rejection=prediction.status)
+                    raise HandTrackingError(error.message)
+                accepted = stabilizer.update(prediction)
+                current = accepted or stabilizer.current_event
+                if dynamic is not None:
+                    if valid:
+                        aspect = image.shape[0] / image.shape[1]
+                    current, emitted = dynamic.update(timestamp_ms, hands, aspect, current, accepted)
+                    accepted = emitted[-1] if emitted else None
+                    if current is not None and current.label in MOTION_LETTERS:
+                        motion_distance = dynamic.distance
+                status = prediction.status
+                detected_hands = prediction.detected_hands
+                if current is not None and (
+                    current.label in MOTION_LETTERS or status == "predicted" and prediction.predicted_label == current.label
+                ):
+                    status = "stable"
             label = current.label if current is not None else None
-            status = prediction.status
-            if label in MOTION_LETTERS or (status == "predicted" and prediction.predicted_label == label):
-                status = "stable"
             rendered = _preview_image(image) if valid else None
             if rendered is not None:
                 draw_hands(rendered, hands)
             finished = perf_counter()
             update = LiveUpdate(
-                rendered, timestamp_ms, prediction.detected_hands, label, accepted,
+                rendered, timestamp_ms, detected_hands, label, accepted,
                 status, fps.update(finished) if valid else 0.0, (finished - started) * 1000 if valid else None,
                 prediction, captured_at_ns, current.average_model_score if current is not None else None,
                 supported_labels, warning, emitted, dynamic.note if dynamic is not None else None, motion_distance,
             )
             publish(update)
-            if trace is not None:
+            if trace is not None and prediction is not None:
                 rejection = frame_evidence_rejection(prediction, settings.stabilization, hand_counts=counts)
                 support = (stabilizer.support_counts(prediction.predicted_label)
                            if rejection is None and prediction.predicted_label is not None else None)

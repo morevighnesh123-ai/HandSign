@@ -11,6 +11,7 @@ from pathlib import Path
 from recognition.classifier import StaticClassifier
 from recognition.sign_events import DEFAULT_STABILIZATION, StabilizationOptions
 from recognition.static_features import read_feature_rows
+from recognition.word_recognition import WORDS
 
 DEFAULT_DATASET = Path("dataset/processed/static_digits")
 DEFAULT_MODEL = Path("model/trained/static_digits")
@@ -43,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
                                   argument_default=argparse.SUPPRESS)
     dynamic.add_argument("--raw", dest="root", type=Path, help="Confirmed dynamic webcam sessions.")
     dynamic.add_argument("--output", type=Path, help="New motion model directory (default: dynamic_jz_v1).")
+    words = commands.add_parser("train-words", help="Fit and evaluate a separate word model from webcam sessions.",
+                                argument_default=argparse.SUPPRESS)
+    words.add_argument("--raw", dest="root", type=Path, help="Confirmed word webcam sessions.")
+    words.add_argument("--output", type=Path, help="New word model directory (default: word_signs_v1).")
+    words.add_argument("--labels", nargs="+", type=str.upper, choices=WORDS, help="Words to fit (default: all ten).")
     predict = commands.add_parser("predict")
     predict.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     predict.add_argument("--features", type=Path, default=DEFAULT_DATASET / "static/features.csv")
@@ -100,6 +106,14 @@ def main(argv: list[str] | None = None) -> int:
             options = vars(args).copy()
             del options["command"]
             result = train_dynamic(**options)
+        elif args.command == "train-words":
+            from recognition.word_training import train_words
+
+            options = vars(args).copy()
+            del options["command"]
+            if "labels" in options:
+                options["labels"] = tuple(options["labels"])
+            result = train_words(**options)
         else:
             try:
                 from recognition.training import DEFAULT_MIN_SAMPLES, DEFAULT_SEED, evaluate, load_static_dataset, train

@@ -19,12 +19,14 @@ from hand_tracking.detector import HandDetector
 from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
 from hand_tracking.visualization import draw_hands
 from recognition.dynamic_jz import MAX_TAKE_MS, PROMPTS, Motion, MotionSegmenter
+from recognition.word_recognition import WORD_PROMPTS, word_clips
 from utils.artifacts import staged_output
 from video_processing.frames import is_valid_frame
 
 DEFAULT_RAW = Path("dataset/raw/webcam-dynamic")
+DEFAULT_WORD_RAW = Path("dataset/raw/webcam-words")
 PARTITIONS = ("training", "validation", "testing")
-_TITLE = "HandSign - Record J and Z"
+_TITLE = "HandSign - Record Sign Sequences"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +46,7 @@ class Session:
 class Frame:
     timestamp_ms: int
     hands: tuple[TrackedHand, ...]
+    valid: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +58,7 @@ class Take:
     frames: tuple[Frame, ...]
 
     def __post_init__(self) -> None:
-        if self.label not in PROMPTS or self.width <= 0 or self.height <= 0:
+        if self.label not in (*PROMPTS, *WORD_PROMPTS) or self.width <= 0 or self.height <= 0:
             raise ValueError("Invalid take label or frame size.")
         times = [frame.timestamp_ms for frame in self.frames]
         if (len(times) < 2 or times[0] != 0 or times[-1] > MAX_TAKE_MS
@@ -63,6 +66,8 @@ class Take:
                 or any(b <= a for a, b in zip(times, times[1:]))):
             raise ValueError("A take needs increasing timestamps starting at zero and at most nine seconds.")
         for frame in self.frames:
+            if type(frame.valid) is not bool or not frame.valid and frame.hands:
+                raise ValueError("An invalid camera frame cannot contain landmark observations.")
             ids = {hand.track_id for hand in frame.hands}
             if len(ids) != len(frame.hands) or len(ids) > 2 or any(type(i) is not int or i < 1 for i in ids):
                 raise ValueError("A take frame must have at most two distinct positive hand track IDs.")
@@ -127,7 +132,7 @@ def load_take(session: Session, take_id: str) -> Take:
             observation = HandObservation(tuple(Landmark(**point) for point in obs["landmarks"]),
                                           obs["handedness"], obs["handedness_confidence"])
             hands.append(TrackedHand(hand["track_id"], observation))
-        frames.append(Frame(frame["timestamp_ms"], tuple(hands)))
+        frames.append(Frame(frame["timestamp_ms"], tuple(hands), frame.get("valid", True)))
     return Take(row["label"], row["recorded_at_utc"], row["width"], row["height"], tuple(frames))
 
 
@@ -146,11 +151,28 @@ def confirmed_takes(root: Path):
             yield session, take_id, take
 
 
+def partition_takes(root: Path) -> dict[str, list[tuple[Session, str, Take]]]:
+    partitions = {name: [] for name in PARTITIONS}
+    ids = set()
+    for session, take_id, take in confirmed_takes(root):
+        if take_id in ids:
+            raise ValueError(f"Duplicate take ID in the webcam collection: {take_id}.")
+        ids.add(take_id)
+        partitions[session.split].append((session, take_id, take))
+    return partitions
+
+
 def segments(take: Take) -> tuple[Motion, ...]:
     segmenter = MotionSegmenter()
     return tuple(segment for frame in take.frames
                  if (segment := segmenter.update(frame.timestamp_ms, frame.hands,
                                                  aspect=take.height / take.width)) is not None)
+
+
+def completed_count(take: Take, *, word_mode: bool) -> int:
+    if word_mode:
+        return len(word_clips(take.frames, aspect=take.height / take.width))
+    return len(segments(take))
 
 
 def delete_take(session: Session, take_id: str) -> None:
@@ -202,10 +224,12 @@ def replay_take(take: Take) -> None:
             cv2.destroyWindow(_TITLE)
 
 
-def capture_dynamic(camera: Webcam, session: Session, model_path: Path, labels: tuple[str, ...]) -> Counter[str]:
+def capture_dynamic(camera: Webcam, session: Session, model_path: Path, labels: tuple[str, ...], *,
+                    word_mode: bool = False) -> Counter[str]:
     """Record a complete take and replay its landmarks before the operator saves it."""
-    if not labels or len(set(labels)) != len(labels) or any(label not in PROMPTS for label in labels):
-        raise ValueError("Choose distinct recording prompts from J, Z and OTHER.")
+    prompts = WORD_PROMPTS if word_mode else PROMPTS
+    if not labels or len(set(labels)) != len(labels) or any(label not in prompts for label in labels):
+        raise ValueError("Choose distinct prompts from the selected recording vocabulary.")
     saved: Counter[str] = Counter()
     current = failures = 0
     message = ""
@@ -238,12 +262,15 @@ def capture_dynamic(camera: Webcam, session: Session, model_path: Path, labels: 
                         if recording is not None and frame_size != size:
                             recording, message = None, "Frame size changed. Start the take again."
                     if recording is not None and timestamp - start <= MAX_TAKE_MS:
-                        recording.append(Frame(timestamp - start, hands))
+                        recording.append(Frame(timestamp - start, hands, valid))
                     if valid:
                         preview = image.copy()
                         draw_hands(preview, hands)
                         hints = ("Recording: move once, hold end still, Space: finish"
                                  if recording is not None else "Space: start | N: next label | Esc: finish")
+                        if word_mode:
+                            hints = ("One sign, then clear the frame for 0.5s | Space: finish" if recording is not None
+                                     else "Hands out of view | Space: start | N: change label | Esc: finish")
                         _draw_status(preview, (f"{label} | {session.split} | Saved this run: {saved[label]}", hints, message))
                         cv2.imshow(_TITLE, preview)
                 key = cv2.waitKey(15) & 0xFF
@@ -262,7 +289,9 @@ def capture_dynamic(camera: Webcam, session: Session, model_path: Path, labels: 
                         if len(recording) >= 2:
                             review = Take(label, datetime.now(UTC).isoformat(), *size, tuple(recording))
                             review_times = [frame.timestamp_ms for frame in review.frames]
-                            message = f"{len(segments(review))} completed motion segment(s) detected"
+                            kind = "word" if word_mode else "motion"
+                            count = completed_count(review, word_mode=word_mode)
+                            message = f"{count} completed {kind} segment(s) detected"
                             start = _now_ms()
                         recording = None
                 elif key in (ord("n"), ord("N")):

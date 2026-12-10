@@ -84,6 +84,13 @@ class TextOutput(QWidget):
         if letters:
             self._edit_end(letters)
 
+    def append_words(self, labels: Iterable[str]) -> None:
+        words = " ".join(labels)
+        if words:
+            draft = self.editor.toPlainText()
+            separator = " " if draft and not draft[-1].isspace() else ""
+            self._edit_end(separator + words)
+
     def _edit_end(self, text: str | None) -> None:
         previous = self.editor.textCursor()
         anchor, position = previous.anchor(), previous.position()

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from recognition.live_models import LiveVocabulary, vocabulary_hand_counts
-from recognition.live_recognition import LiveCameraSettings, LiveUpdate, run_live_camera
+from recognition.live_recognition import LiveCameraSettings, LiveMode, LiveUpdate, run_live_camera
 from recognition.live_validation import TrialCapture
 from recognition.sign_events import STATIC_EVIDENCE_HAND_COUNTS
 from video_processing.live_validation_panel import ValidationPanel
@@ -33,6 +33,15 @@ _UNCERTAIN = {
     "predicted": "Waiting for stable evidence…",
     "invalid_frame": "Waiting for a usable camera frame…",
     "no_hands": "No hands detected",
+    "word_clear_view": "Lower both hands to start the next word.",
+    "word_ready": "Show one complete sign, then lower both hands.",
+    "word_collecting": "Tracking this sign · lower both hands when finished",
+    "word_releasing": "Waiting for the hand-free pause…",
+    "word_incomplete": "Word withheld · incomplete tracking or sign",
+    "word_unknown": "Word withheld · no close template match",
+    "word_ambiguous": "Word withheld · competing word templates",
+    "incompatible_hand_tracks": "Word withheld · hand configuration is unfamiliar",
+    "word_model_missing": "Record and fit word examples to enable predictions.",
 }
 
 
@@ -116,6 +125,11 @@ class LiveRecognitionWindow(QWidget):
         controls.addStretch()
         left.addLayout(controls)
 
+        self.mode_selector = QComboBox()
+        self.mode_selector.setAccessibleName("Recognition mode")
+        self.mode_selector.addItem("Alphabet Mode", LiveMode.ALPHABET.value)
+        self.mode_selector.addItem("Word Mode", LiveMode.WORD.value)
+        self.mode_selector.setCurrentIndex(self.mode_selector.findData(settings.mode.value))
         self.vocabulary = QComboBox()
         self.vocabulary.setAccessibleName("Recognition vocabulary")
         for mode in LiveVocabulary:
@@ -141,8 +155,10 @@ class LiveRecognitionWindow(QWidget):
         right_panel.setObjectName("panel")
         right = QVBoxLayout(right_panel)
         right.setContentsMargins(16, 16, 16, 16)
-        right.addWidget(_label("Vocabulary", "detail"))
-        right.addWidget(self.vocabulary)
+        mode_controls = QHBoxLayout()
+        mode_controls.addWidget(self.mode_selector)
+        mode_controls.addWidget(self.vocabulary)
+        right.addLayout(mode_controls)
         right.addWidget(_label("Current gesture", "sectionTitle"))
         right.addWidget(self.current)
         right.addWidget(self.gesture_details)
@@ -172,6 +188,7 @@ class LiveRecognitionWindow(QWidget):
         self.start.clicked.connect(self.start_camera)
         self.stop.clicked.connect(self.stop_camera)
         self.clear.clicked.connect(self.clear_sequence)
+        self.mode_selector.currentIndexChanged.connect(self._select_vocabulary)
         self.vocabulary.currentIndexChanged.connect(self._select_vocabulary)
         self._select_vocabulary()
         self.stop.setEnabled(False)
@@ -181,6 +198,12 @@ class LiveRecognitionWindow(QWidget):
         return self._worker is not None
 
     def _select_vocabulary(self) -> None:
+        word_mode = self.mode_selector.currentData() == LiveMode.WORD.value
+        self.vocabulary.setVisible(not word_mode)
+        self.validation.setVisible(not word_mode)
+        self.motion_status.setText("Word Mode · one isolated sign at a time" if word_mode else self.motion_hint)
+        if word_mode:
+            return
         mode = LiveVocabulary(self.vocabulary.currentData())
         labels = tuple(vocabulary_hand_counts(mode, alphabet_ready=True))
         self.validation.set_vocabulary(labels, mode.value)
@@ -194,9 +217,11 @@ class LiveRecognitionWindow(QWidget):
         self._select_vocabulary()
         self.connection.setText(f"Opening camera {self.settings.index}…")
         self.recognition_status.setText("Waiting for camera frames…")
-        settings = replace(self.settings, vocabulary=LiveVocabulary(self.vocabulary.currentData()))
+        settings = replace(self.settings, mode=LiveMode(self.mode_selector.currentData()),
+                           vocabulary=LiveVocabulary(self.vocabulary.currentData()))
         worker = self._worker = LiveWorker(settings, self.validation.capture, self)
         self.vocabulary.setEnabled(False)
+        self.mode_selector.setEnabled(False)
         worker.failed.connect(self._show_error)
         worker.finished.connect(self._finished)
         self.start.setEnabled(False)
@@ -222,6 +247,7 @@ class LiveRecognitionWindow(QWidget):
         worker = self._worker
         if worker is None:
             return
+        word_mode = worker.settings.mode is LiveMode.WORD
         latest, accepted = worker.take_updates()
         if accepted:
             cursor = self.sequence.textCursor()
@@ -230,11 +256,17 @@ class LiveRecognitionWindow(QWidget):
             cursor.insertText(separator + " → ".join(accepted))
             self.sequence.setTextCursor(cursor)
             self.clear.setEnabled(True)
-            self.text_output.append_letters(accepted)
+            if word_mode:
+                self.text_output.append_words(accepted)
+            else:
+                self.text_output.append_letters(accepted)
         if latest is None or worker.stop_requested.is_set() or self._has_error:
             return
         image, update = latest
-        if update.supported_labels is not None:
+        if word_mode:
+            names = ", ".join(update.supported_labels or ())
+            self.motion_status.setText(f"Fitted words · {names}" if names else "Word model pending")
+        elif update.supported_labels is not None:
             vocabulary = worker.settings.vocabulary.value
             if (worker.settings.vocabulary is not LiveVocabulary.NUMBERS
                     and set(update.supported_labels) <= STATIC_EVIDENCE_HAND_COUNTS.keys()):
@@ -245,29 +277,36 @@ class LiveRecognitionWindow(QWidget):
         if image is not None:
             self.preview.show_image(image)
             self.connection.setText(f"Camera {self.settings.index} connected")
-            self.validation.set_camera_ready(True)
+            if not word_mode:
+                self.validation.set_camera_ready(True)
         hands = update.detected_hands if update.detected_hands is not None else "—"
         rate = f"{update.fps:.1f}" if update.fps else "—"
         self.metrics.setText(f"Detected hands: {hands}    ·    Processing FPS: {rate}")
         label = update.current_label
         self.current.setText(label if label is not None else "—")
-        kind = "—" if label is None else "Number" if label.isdigit() else "Letter"
+        kind = "—" if label is None else "Word" if word_mode else "Number" if label.isdigit() else "Letter"
         score = update.current_model_score
         raw_score = "—" if score is None else f"{score:.3f}"
-        score_text = (f"Motion distance {update.motion_distance:.3f}" if update.motion_distance is not None
-                      else f"Raw model score {raw_score}")
+        distance = "—" if update.motion_distance is None else f"{update.motion_distance:.3f}"
+        if word_mode:
+            score_text = f"Template distance {distance}"
+        elif update.motion_distance is not None:
+            score_text = f"Motion distance {distance}"
+        else:
+            score_text = f"Raw model score {raw_score}"
         self.gesture_details.setText(f"Gesture type {kind}  ·  {score_text}")
-        self.motion_status.setText(update.motion_note or self.motion_hint)
+        if not word_mode:
+            self.motion_status.setText(update.motion_note or self.motion_hint)
         display_state = update.display_state
         if display_state == "stable":
-            self.recognition_status.setText("Stable sign accepted")
+            self.recognition_status.setText("Word accepted" if word_mode else "Stable sign accepted")
         elif display_state == "holding":
             self.recognition_status.setText("Holding last stable sign")
         else:
             self.recognition_status.setText(_UNCERTAIN.get(update.status, "Unrecognized"))
         if worker.settings.diagnostics:
             _LOG.info("live_display %s", json.dumps({
-                "time_ms": update.timestamp_ms, "final_displayed_prediction": label,
+                "time_ms": update.timestamp_ms, "final_displayed_prediction": label, "mode": worker.settings.mode.value,
                 "status": update.status, "display_state": display_state, "sequence_added": accepted,
             }, separators=(",", ":")))
 
@@ -290,7 +329,7 @@ class LiveRecognitionWindow(QWidget):
         self.preview.clear()
         self.current.setText("—")
         self.gesture_details.setText("Gesture type —  ·  Raw model score —")
-        self.motion_status.setText(self.motion_hint)
+        self._select_vocabulary()
         self.metrics.setText("Detected hands: —    ·    Processing FPS: —")
         if not self._has_error:
             self.connection.setText("Camera off")
@@ -298,6 +337,7 @@ class LiveRecognitionWindow(QWidget):
         self.start.setEnabled(True)
         self.stop.setEnabled(False)
         self.vocabulary.setEnabled(True)
+        self.mode_selector.setEnabled(True)
         self.idle.emit()
 
     def resizeEvent(self, event) -> None:

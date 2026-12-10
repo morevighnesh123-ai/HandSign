@@ -7,13 +7,10 @@ from pathlib import Path
 
 from sklearn.metrics import classification_report, confusion_matrix
 
-from dataset.dynamic_webcam import DEFAULT_RAW, PARTITIONS, confirmed_takes, segments
+from dataset.dynamic_webcam import DEFAULT_RAW, partition_takes, segments
 from dataset.manifest import file_digest
 from recognition.dynamic_jz import DEFAULT_MODEL, LETTERS, MAX_TEMPLATE_DISTANCE, DynamicModel, MotionDecision, Template
 from utils.artifacts import staged_output
-
-_COLUMNS = (*LETTERS, "OTHER", "MULTIPLE")
-
 
 def _predict_trial(decisions: tuple[MotionDecision, ...], cutoff: float) -> tuple[str, list[str]]:
     events = [item.label for item in decisions if item.label is not None and item.distance <= cutoff]
@@ -26,27 +23,27 @@ def _trials(model, records):
             for _, take_id, take in records]
 
 
-def _choose_limit(trials) -> float:
-    distances = sorted({0.0, MAX_TEMPLATE_DISTANCE, *(vote.distance for _, _, decisions in trials
-                                                     for vote in decisions if vote.label is not None)})
+def _choose_limit(trials, labels=LETTERS, upper: float = MAX_TEMPLATE_DISTANCE) -> float:
+    distances = sorted({0.0, upper, *(vote.distance for _, _, decisions in trials
+                                     for vote in decisions if vote.label is not None)})
     totals = Counter(label for _, label, _ in trials)
-    candidates = [0.0, MAX_TEMPLATE_DISTANCE, *((a + b) / 2 for a, b in zip(distances, distances[1:]))]
+    candidates = [0.0, upper, *((a + b) / 2 for a, b in zip(distances, distances[1:]))]
     eligible = []
     for cutoff in candidates:
         outcomes = [(label, _predict_trial(decisions, cutoff)[0]) for _, label, decisions in trials]
         if any(label == "OTHER" and predicted != "OTHER" for label, predicted in outcomes):
             continue
         correct = Counter(label for label, predicted in outcomes if label == predicted)
-        recall = [correct[label] / totals[label] for label in LETTERS]
+        recall = [correct[label] / totals[label] for label in labels]
         if min(recall) > 0:
             eligible.append((min(recall), sum(recall), -cutoff))
     if not eligible:
-        raise ValueError("No validation distance limit recognizes both J and Z while withholding the OTHER clips. "
+        raise ValueError("No validation distance limit recognizes every selected label while withholding the OTHER clips. "
                          "Collect varied complete training takes and check the validation recordings.")
     return -max(eligible)[2]
 
 
-def _metrics(trials, cutoff: float) -> dict:
+def _metrics(trials, cutoff: float, labels=LETTERS) -> dict:
     truth = [label for _, label, _ in trials]
     rows = []
     for take_id, label, decisions in trials:
@@ -55,15 +52,16 @@ def _metrics(trials, cutoff: float) -> dict:
                      "motion_candidates": [asdict(vote) for vote in decisions]})
     predictions = [row["outcome"] for row in rows]
     correct = sum(left == right for left, right in zip(truth, predictions, strict=True))
+    columns = (*labels, "OTHER", "MULTIPLE")
     return {
         "recordings": len(rows),
         "accuracy": correct / len(rows),
-        "gesture_accuracy": sum(a == b for a, b in zip(truth, predictions, strict=True) if a in LETTERS)
-                            / sum(label in LETTERS for label in truth),
+        "gesture_accuracy": sum(a == b for a, b in zip(truth, predictions, strict=True) if a in labels)
+                            / sum(label in labels for label in truth),
         "false_accepts_other": sum(a == "OTHER" and b != "OTHER" for a, b in zip(truth, predictions, strict=True)),
-        "confusion_labels": _COLUMNS,
-        "confusion_matrix": confusion_matrix(truth, predictions, labels=_COLUMNS).tolist(),
-        "classification_report": classification_report(truth, predictions, labels=(*LETTERS, "OTHER"), output_dict=True,
+        "confusion_labels": columns,
+        "confusion_matrix": confusion_matrix(truth, predictions, labels=columns).tolist(),
+        "classification_report": classification_report(truth, predictions, labels=(*labels, "OTHER"), output_dict=True,
                                                        zero_division=0),
         "trials": rows,
     }
@@ -73,13 +71,7 @@ def train_dynamic(root: Path = DEFAULT_RAW, output: Path = DEFAULT_MODEL) -> dic
     """Create a new template model only after fitting and evaluating real session splits."""
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"Choose a new output directory: {output}.")
-    partitions = {name: [] for name in PARTITIONS}
-    ids = set()
-    for session, take_id, take in confirmed_takes(root):
-        if take_id in ids:
-            raise ValueError(f"Duplicate take ID in the webcam collection: {take_id}.")
-        ids.add(take_id)
-        partitions[session.split].append((session, take_id, take))
+    partitions = partition_takes(root)
 
     for split, records in partitions.items():
         present = {take.label for _, _, take in records}

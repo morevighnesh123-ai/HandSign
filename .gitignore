@@ -24,8 +24,9 @@ env/
 dataset/raw/
 dataset/processed/
 
-# Local motion templates contain participant-derived landmarks.
+# Local recognition templates contain participant-derived landmarks.
 model/trained/dynamic_jz*/
+model/trained/word_signs*/
 
 # Generated caches
 .cache/
