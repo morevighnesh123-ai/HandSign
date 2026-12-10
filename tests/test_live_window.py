@@ -36,9 +36,10 @@ def test_start_stop_restart_and_clear_sequence(window, monkeypatch):
     def run(settings, stop, publish):
         sessions.append(stop)
         image = np.full((48, 64, 3), 70, dtype=np.uint8)
-        for label, hands in [("1", 1), ("2", 1), ("A", 2), ("B", 2), ("B", 2)]:
-            event = SignEvent(label, 0, 250, 250, 7, 250, 0.5, hands)
-            publish(LiveUpdate(image, 250, hands, label, event, "stable", 26.0, 8.0))
+        for index, (label, hands) in enumerate([("1", 1), ("2", 1), ("A", 2), ("B", 2), ("B", 2)]):
+            start = index * 500
+            event = SignEvent(label, start, start + 250, 250, 7, 250, 0.5, hands)
+            publish(LiveUpdate(image, event.end_ms, hands, label, event, "stable", 26.0, 8.0))
         stop.wait(4)
 
     monkeypatch.setattr(live_window, "run_live_camera", run)
@@ -223,7 +224,7 @@ def test_motion_result_uses_the_existing_sequence_and_displays_distance(window, 
     def run(settings, stop, publish):
         image = np.zeros((48, 64, 3), dtype=np.uint8)
         event = SignEvent("Z", 100, 800, 700, 15, 700, None, 1)
-        publish(LiveUpdate(image, 1_100, 1, "Z", event, "stable", 25, 8, sequence_additions=("Z",),
+        publish(LiveUpdate(image, 1_100, 1, "Z", event, "stable", 25, 8, emitted_events=(event,),
                            motion_note="J/Z accepted Z · distance 0.204", motion_distance=0.204))
         stop.wait(3)
 
@@ -235,6 +236,46 @@ def test_motion_result_uses_the_existing_sequence_and_displays_distance(window, 
     assert page.sequence.toPlainText() == "Z"
     assert "Motion distance 0.204" in page.gesture_details.text()
     assert "J/Z accepted Z" in page.motion_status.text()
+
+
+def test_text_accepts_static_and_motion_events_once_and_survives_camera_restart(window, monkeypatch):
+    repeat_allowed = Event()
+    sessions = []
+
+    def run(settings, stop, publish):
+        sessions.append(stop)
+        first = SignEvent("L", 0, 260, 260, 8, 260, 0.9, 1)
+        publish(LiveUpdate(None, 260, 1, "L", first, "stable", 25, 8))
+        if len(sessions) == 1 and repeat_allowed.wait(3):
+            replay = replace(first, end_ms=400, duration_ms=400)
+            publish(LiveUpdate(None, 400, 1, "L", replay, "stable", 25, 8))
+            second = replace(first, start_ms=500, end_ms=760)
+            motion = SignEvent("Z", 1_000, 1_600, 600, 18, 600, None, 1)
+            digit = SignEvent("1", 2_000, 2_260, 260, 8, 260, 0.9, 1)
+            batch = (replay, second, motion, digit)
+            publish(LiveUpdate(None, 2_300, 1, "1", digit, "stable", 25, 8, emitted_events=batch))
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    page = window.live
+    editor = page.text_output.editor
+    editor.setPlainText("Draft ")
+    page.start.click()
+    wait_until(lambda: editor.toPlainText() == "Draft L")
+    repeat_allowed.set()
+    wait_until(lambda: editor.toPlainText() == "Draft LLZ")
+    assert page.sequence.toPlainText() == "L → L → Z → 1"
+    page.clear.click()
+    assert page.sequence.toPlainText() == "" and editor.toPlainText() == "Draft LLZ"
+    page.stop.click()
+    wait_until(lambda: not page.busy)
+    window.setCurrentWidget(window.recorded)
+    window.setCurrentWidget(page)
+    assert editor.toPlainText() == "Draft LLZ"
+    page.start.click()
+    wait_until(lambda: editor.toPlainText() == "Draft LLZL")
+    page.text_output.clear.click()
+    assert editor.toPlainText() == "" and page.sequence.toPlainText() == "L"
 
 
 def test_model_fallback_warning_and_prompts_follow_available_labels(window, monkeypatch):

@@ -30,10 +30,12 @@ QLabel#videoPlaceholder { background: #172624; color: #e7f0ed; border-radius: 5p
 QPushButton { background: #f6f9f8; border: 1px solid #b9cfca; border-radius: 5px; padding: 6px 11px; }
 QPushButton:hover { background: #e5f1ee; }
 QPushButton:disabled { color: #5b706c; background: #e7eeec; }
-QPushButton#analyse:enabled, QPushButton#startCamera:enabled {
+QPushButton#analyse:enabled, QPushButton#startCamera:enabled, QPushButton#speakText:enabled {
     color: white; background: #12685d; border-color: #12685d; font-weight: 650;
 }
-QPushButton#analyse:hover:enabled, QPushButton#startCamera:hover:enabled { background: #0b564c; }
+QPushButton#analyse:hover:enabled, QPushButton#startCamera:hover:enabled, QPushButton#speakText:hover:enabled {
+    background: #0b564c;
+}
 QProgressBar { border: 1px solid #b9cfca; border-radius: 4px; text-align: center; background: #e7f1ee; }
 QProgressBar::chunk { background: #55ab99; }
 QTableWidget { border: 1px solid #d4e0de; gridline-color: #e4ecea; }

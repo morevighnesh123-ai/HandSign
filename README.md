@@ -34,6 +34,14 @@ Start the camera, choose a prompt under **Live validation**, click **Start Trial
 
 The first stabilized event supplies the trial's displayed prediction, hand count and mean raw model score. A supported trial is correct when every accepted event matches the chosen gesture. Trials with multiple accepted labels count as incorrect, and completed static trials with no prediction stay in the accuracy denominator. Negative controls count acceptances of supported labels as false acceptances. Transitions and quick changes report the observed sequence. Interrupted or empty trials are excluded from accuracy. Frame counts report eligible votes, incorrect eligible votes and withheld frames before temporal stabilization.
 
+## Compose words and speak
+
+In **Live Recognition**, choose **Letters only** and click **Start Camera**. Accepted letters append to **Text output**. Use **Space** and **Backspace** in the editor, or click their buttons to edit the end of the draft. Type directly to correct any part of a sentence. The punctuation buttons add a period, comma, question mark, or exclamation mark at the end.
+
+To enter a double letter, release the pose until the current gesture clears, then sign it again. The draft stays in the window when you stop the camera or visit Recorded Video Analysis. **Clear Text** clears the draft. **Clear Sequence** clears the recognition history separately.
+
+Click **Speak** to read the draft aloud with an installed Windows voice. Click **Stop Speech** to interrupt it. You can continue editing or signing while speech plays. To try speech with the camera off, type "Hello world", add a period, and click **Speak**.
+
 ## Record and recognize J and Z
 
 Close HandSign's camera before recording. Use a pseudonymous signer ID and the reference to your private consent note. The examples use `p01` and `self-p01` as placeholders. Use a fresh session ID for each sitting.

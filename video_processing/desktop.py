@@ -37,6 +37,7 @@ class HandSignWindow(QTabWidget):
 
     def closeEvent(self, event) -> None:
         self._closing = True
+        self.live.text_output.stop_speech()
         self.live.stop_camera()
         self.recorded.stop_for_close()
         if self.live.busy or self.recorded.busy:

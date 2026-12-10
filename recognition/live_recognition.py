@@ -82,9 +82,19 @@ class LiveUpdate:
     current_model_score: float | None = None
     supported_labels: tuple[str, ...] | None = None
     model_warning: str | None = None
-    sequence_additions: tuple[str, ...] | None = None
+    emitted_events: tuple[SignEvent, ...] | None = None
     motion_note: str | None = None
     motion_distance: float | None = None
+
+    @property
+    def accepted_events(self) -> tuple[SignEvent, ...]:
+        if self.emitted_events is not None:
+            return self.emitted_events
+        return () if self.accepted is None else (self.accepted,)
+
+    @property
+    def sequence_additions(self) -> tuple[str, ...] | None:
+        return None if self.emitted_events is None else tuple(event.label for event in self.emitted_events)
 
     @property
     def display_state(self) -> str:
@@ -295,13 +305,12 @@ def run_live_camera(
                 raise HandTrackingError(error.message)
             accepted = stabilizer.update(prediction)
             current = accepted or stabilizer.current_event
-            sequence_additions = motion_distance = None
+            emitted = motion_distance = None
             if dynamic is not None:
                 if valid:
                     aspect = image.shape[0] / image.shape[1]
                 current, emitted = dynamic.update(timestamp_ms, hands, aspect, current, accepted)
                 accepted = emitted[-1] if emitted else None
-                sequence_additions = tuple(event.label for event in emitted)
                 if current is not None and current.label in MOTION_LETTERS:
                     motion_distance = dynamic.distance
             label = current.label if current is not None else None
@@ -316,7 +325,7 @@ def run_live_camera(
                 rendered, timestamp_ms, prediction.detected_hands, label, accepted,
                 status, fps.update(finished) if valid else 0.0, (finished - started) * 1000 if valid else None,
                 prediction, captured_at_ns, current.average_model_score if current is not None else None,
-                supported_labels, warning, sequence_additions, dynamic.note if dynamic is not None else None, motion_distance,
+                supported_labels, warning, emitted, dynamic.note if dynamic is not None else None, motion_distance,
             )
             publish(update)
             if trace is not None:

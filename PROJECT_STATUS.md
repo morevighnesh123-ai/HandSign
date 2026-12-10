@@ -1,5 +1,10 @@
 # HandSign project status
 
+## Editable text and offline speech
+
+- Live Recognition appends accepted letters to an editable draft with spacing, Backspace, punctuation and Clear Text controls. Each accepted event is applied once. Two separately accepted signs can form double letters.
+- Speak and Stop Speech use the installed Windows speech engine through Qt. Playback runs while Live Recognition and text editing remain available. [Demo instructions](README.md#compose-words-and-speak)
+
 ## Dynamic J and Z MVP
 
 - Live Recognition can load a separate J/Z template model alongside the existing static classifiers. One MediaPipe detector feeds both paths. The motion recognizer uses timestamped wrist and fingertip trajectories, waits for the visible end of a movement, and adds one accepted letter to the existing sequence.

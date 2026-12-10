@@ -18,6 +18,7 @@ from recognition.sign_events import STATIC_EVIDENCE_HAND_COUNTS
 from video_processing.live_validation_panel import ValidationPanel
 from video_processing.recorded_preview import VideoSurface
 from video_processing.recorded_video_window import DESKTOP_STYLE, _label
+from video_processing.text_output import TextOutput
 
 _LOG = logging.getLogger(__name__)
 _UNCERTAIN = {
@@ -46,6 +47,7 @@ class LiveWorker(QThread):
         self._lock = Lock()
         self._latest: tuple[QImage | None, LiveUpdate] | None = None
         self._accepted: list[str] = []
+        self._seen_events: set[tuple[str, int]] = set()
 
     def _publish(self, update: LiveUpdate) -> None:
         if update.prediction is not None and update.captured_at_ns is not None:
@@ -57,20 +59,17 @@ class LiveWorker(QThread):
             image = QImage(frame.data, w, h, frame.strides[0], QImage.Format.Format_BGR888).copy()
         with self._lock:
             self._latest = image, replace(update, image=None, prediction=None)
-            if update.sequence_additions is not None:
-                self._accepted.extend(update.sequence_additions)
-            elif update.accepted is not None:
-                self._accepted.append(update.accepted.label)
+            for event in update.accepted_events:
+                key = event.label, event.start_ms
+                if key not in self._seen_events:
+                    self._seen_events.add(key)
+                    self._accepted.append(event.label)
 
     def take_updates(self) -> tuple[tuple[QImage | None, LiveUpdate] | None, list[str]]:
         with self._lock:
             latest, self._latest = self._latest, None
             accepted, self._accepted = self._accepted, []
         return latest, accepted
-
-    def clear_pending_signs(self) -> None:
-        with self._lock:
-            self._accepted.clear()
 
     def run(self) -> None:
         try:
@@ -133,8 +132,10 @@ class LiveRecognitionWindow(QWidget):
         self.sequence.setReadOnly(True)
         self.sequence.setAccessibleName("Recognized sequence")
         self.sequence.setPlaceholderText("Accepted signs will appear here.")
+        self.sequence.setFixedHeight(53)
         self.clear = QPushButton("Clear Sequence")
         self.clear.setEnabled(False)
+        self.text_output = TextOutput()
         self.validation = ValidationPanel(settings.stabilization, diagnostics=settings.diagnostics)
         right_panel = QFrame()
         right_panel.setObjectName("panel")
@@ -146,10 +147,13 @@ class LiveRecognitionWindow(QWidget):
         right.addWidget(self.current)
         right.addWidget(self.gesture_details)
         right.addWidget(self.recognition_status)
-        right.addWidget(_label("Recognized sequence", "sectionTitle"))
-        right.addWidget(self.sequence, 1)
-        right.addWidget(self.clear, alignment=Qt.AlignmentFlag.AlignLeft)
+        sequence_header = QHBoxLayout()
+        sequence_header.addWidget(_label("Recognized sequence", "sectionTitle"), 1)
+        sequence_header.addWidget(self.clear)
+        right.addLayout(sequence_header)
+        right.addWidget(self.sequence)
         right.addWidget(self.motion_status)
+        right.addWidget(self.text_output, 1)
         right.addWidget(self.validation)
 
         self.panels = QSplitter(Qt.Orientation.Horizontal)
@@ -199,6 +203,7 @@ class LiveRecognitionWindow(QWidget):
         self.stop.setEnabled(True)
         self.timer.start()
         worker.start()
+        self.text_output.editor.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def stop_camera(self) -> None:
         if self._worker is not None:
@@ -209,8 +214,7 @@ class LiveRecognitionWindow(QWidget):
             self.stop.setEnabled(False)
 
     def clear_sequence(self) -> None:
-        if self._worker is not None:
-            self._worker.clear_pending_signs()
+        self._refresh()
         self.sequence.clear()
         self.clear.setEnabled(False)
 
@@ -226,6 +230,7 @@ class LiveRecognitionWindow(QWidget):
             cursor.insertText(separator + " → ".join(accepted))
             self.sequence.setTextCursor(cursor)
             self.clear.setEnabled(True)
+            self.text_output.append_letters(accepted)
         if latest is None or worker.stop_requested.is_set() or self._has_error:
             return
         image, update = latest
