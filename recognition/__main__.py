@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     compare = commands.add_parser("compare-words", help="Replay fitted public word models on their pinned test videos.")
     compare.add_argument("--dataset", type=Path, required=True)
     compare.add_argument("--models", type=Path, nargs="+", required=True)
+    compare.add_argument("--face-cache", type=Path, help="Optional synchronized face cache for v4 comparisons.")
     predict = commands.add_parser("predict")
     predict.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     predict.add_argument("--features", type=Path, default=DEFAULT_DATASET / "static/features.csv")
@@ -118,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "compare-words":
             from recognition.word_audit import compare_word_models
 
-            result = compare_word_models(args.dataset, args.models)
+            result = compare_word_models(args.dataset, args.models, face_cache=args.face_cache)
         elif args.command == "train-words":
             from recognition.word_training import train_online_words, train_words
 

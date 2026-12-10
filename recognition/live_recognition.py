@@ -2,8 +2,10 @@
 
 import json
 import logging
+from collections import deque
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -20,8 +22,10 @@ from config.settings import (
     MIN_HAND_PRESENCE_CONFIDENCE, MIN_HAND_TRACKING_CONFIDENCE,
 )
 from dataset.media import OfflineFrame
+from dataset.manifest import file_digest
 from hand_features import FeatureExtractor
 from hand_tracking.detector import HandDetector, HandTrackingError
+from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256, FaceAnchors, FaceTracker
 from hand_tracking.landmarks import TrackedHand
 from hand_tracking.visualization import draw_hands
 from recognition.dynamic_jz import LETTERS as MOTION_LETTERS, DynamicModel, MotionSegmenter
@@ -34,6 +38,7 @@ from recognition.sign_events import (
 from recognition.video_analysis import (
     MODEL_PATH, AnalysisError, FramePrediction, load_static_sign_model, observe_classified_frame,
 )
+from recognition.word_face import face_descriptor, hand_face_position
 from recognition.word_recognition import DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordModel, WordSegmenter
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
@@ -192,23 +197,36 @@ class _LiveWords:
         self._distance: float | None = None
         self._status = "word_ready"
         self._until = -1
+        self._positions = deque()
 
-    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float, *, valid: bool
+    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float, *, valid: bool,
+               face: FaceAnchors | None = None
                ) -> tuple[SignEvent | None, SignEvent | None, str, float | None]:
         if self.model is None:
             return None, None, "word_model_missing", None
+        if self.model.face_context is not None:
+            self._positions.append((time_ms, hand_face_position(hands, face, aspect) if valid else None))
+            # The segmenter permits six seconds of signing plus its release dwell.
+            while self._positions and time_ms - self._positions[0][0] > 7_000:
+                self._positions.popleft()
         clip = self._segmenter.update(time_ms, hands, aspect=aspect, valid=valid)
         accepted = None
         status = self._segmenter.status
         if clip is not None:
+            if self.model.face_context is not None:
+                clip = replace(clip, face=face_descriptor(self._positions, clip.start_ms, clip.end_ms))
             decision = self.model.predict(clip)
             self._distance = decision.distance
             self._status = "stable" if decision.label is not None else decision.reason
             self._until = time_ms + 900
             if self.diagnostics:
+                limit = (self.model.face_context.limits[decision.candidate] if decision.evidence == "hands_and_face"
+                         else self.model.limit_for(decision.candidate))
                 _LOG.info("live_word %s", json.dumps({"time_ms": time_ms, "start_ms": clip.start_ms,
                     "end_ms": clip.end_ms, "boundary": self._segmenter.boundary,
-                    "distance_limit": self.model.limit_for(decision.candidate), **asdict(decision)},
+                    "hands": clip.hands, "face_window_available": clip.face is not None, "distance_limit": limit,
+                    "hand_only_vote": asdict(self.model.predict(replace(clip, face=None))) if clip.face is not None else None,
+                    **asdict(decision)},
                     separators=(",", ":")))
             if decision.label is not None:
                 duration = clip.end_ms - clip.start_ms
@@ -339,7 +357,16 @@ def run_live_camera(
     with camera, HandDetector(
         settings.hand_model, min_detection_confidence=settings.min_detection,
         min_presence_confidence=settings.min_presence, min_tracking_confidence=settings.min_tracking,
-    ) as detector:
+    ) as detector, ExitStack() as resources:
+        face_tracker = None
+        if words is not None and words.model is not None and words.model.face_context is not None:
+            try:
+                if not FACE_MODEL.is_file() or file_digest(FACE_MODEL) != FACE_MODEL_SHA256:
+                    raise ValueError("Install the pinned asset in model/assets/README.md.")
+                face_tracker = resources.enter_context(FaceTracker())
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as error:
+                warning = f"Face tracking unavailable. Using the hand-only word model. {error}"
+                _LOG.warning("%s", warning)
         while not stop.is_set():
             image = camera.read()
             if stop.is_set():
@@ -360,7 +387,8 @@ def run_live_camera(
                     aspect = image.shape[0] / image.shape[1]
                 hands = detector.detect(image, timestamp_ms=timestamp_ms) if valid else ()
                 detected_hands = len(hands) if valid else None
-                current, accepted, status, motion_distance = words.update(timestamp_ms, hands, aspect, valid=valid)
+                face = face_tracker.observe(image, timestamp_ms) if face_tracker is not None else None
+                current, accepted, status, motion_distance = words.update(timestamp_ms, hands, aspect, valid=valid, face=face)
             else:
                 trace = LiveFrameTrace() if settings.diagnostics else None
                 prediction, hands, error = observe_classified_frame(

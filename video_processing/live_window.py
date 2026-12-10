@@ -42,6 +42,7 @@ _UNCERTAIN = {
     "word_unknown": "Word withheld · no close template match",
     "word_ambiguous": "Word withheld · competing word templates",
     "word_control_match": "Word withheld · resembles an out-of-vocabulary example",
+    "word_face_disagreement": "Word withheld · hand movement and signing location suggest different greetings",
     "incompatible_hand_tracks": "Word withheld · hand configuration is unfamiliar",
     "word_model_missing": "Record and fit word examples to enable predictions.",
 }

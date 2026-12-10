@@ -68,6 +68,24 @@ Launch the fitted v3 candidate from the project folder. Rehearse **THANK YOU** f
 
 On the same 19 held-out targets, live replay recognized 3 with v1, 6 with v2 and 11 with v3. HELP was withheld on all three v3 clips and SORRY was recognized once. Webcam reliability remains unmeasured. The comparison command replays saved models and checks each prediction against its original report. [Confusion matrices and recording-group results](reports/word_dataset_findings.md#independent-audit-and-v3)
 
+The optional **v4** model also compares hand location relative to the face for HELLO and THANK YOU. On seven held-out THANK YOU videos with one hand deliberately withheld, v4 accepted four correctly and emitted HELLO once. V3 accepted none correctly and emitted HELLO three times. On the original videos, both models recognized 11/19 target signs in live replay. [Face-aware results and limitations](reports/word_dataset_findings.md#face-aware-greetings-v4)
+
+To try the fitted v4 candidate, run the following from the project root.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v4 --live-diagnostics
+~~~
+
+Face the camera with your head centered in the upper half of the preview. Sign HELLO and THANK YOU individually, allowing half a second with hands out of view between signs. The `live_word` log records the retained hand count, availability of face context, the hand-only vote, the final vote and any rejection reason. Try moving your face out of the upper-center view to check the hand-only fallback.
+
+To reproduce v4 on a checkout with the original public videos, the prepared hand cache and v3, install the optional pinned face bundle, then run the commands below. Extraction and fitting each require a new output directory. The comparison command reuses the saved models and caches. [Face model download](model/assets/README.md#optional-face-landmarks-for-word-mode-v4)
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m dataset.word_faces
+.\.venv\Scripts\python.exe -B -m recognition.word_face_training
+.\.venv\Scripts\python.exe -B -m recognition compare-words --dataset .\dataset\processed\words_online_v1 --models .\model\trained\word_signs_online_v3 .\model\trained\word_signs_online_v4
+~~~
+
 ~~~powershell
 .\.venv\Scripts\python.exe -B -m recognition compare-words --dataset .\dataset\processed\words_online_v1 --models .\model\trained\word_signs_online_v1 .\model\trained\word_signs_online_v2 .\model\trained\word_signs_online_v3
 ~~~

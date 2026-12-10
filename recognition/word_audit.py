@@ -70,7 +70,13 @@ def _verify_replay(actual, expected):
                 raise ValueError(f"Changed candidate at {trial['take_id']}.")
 
 
-def compare_word_models(dataset: Path, paths: list[Path]) -> dict:
+def _saved_test(report, stream=False):
+    if "face_tracking" in report:
+        return report["testing"]["v4"]["live_replay" if stream else "isolated"]
+    return (report["live_boundary_replay"] if stream else report)["testing"]
+
+
+def compare_word_models(dataset: Path, paths: list[Path], *, face_cache: Path | None = None) -> dict:
     if len(paths) < 2 or len({path.resolve() for path in paths}) != len(paths):
         raise ValueError("Choose at least two distinct word model directories.")
     eligible = [e for e in load_entries(dataset) if not e.excluded]
@@ -79,7 +85,7 @@ def compare_word_models(dataset: Path, paths: list[Path]) -> dict:
         raise ValueError("Repeated video identities or hashes in the word inventory.")
     _check_word_groups(entries.values())
     reports = [json.loads((path / "evaluation.json").read_text(encoding="utf-8")) for path in paths]
-    cohort = sorted(row["take_id"] for row in reports[0]["testing"]["trials"])
+    cohort = sorted(row["take_id"] for row in _saved_test(reports[0])["trials"])
     labels = tuple(reports[0]["labels"])
     if (not cohort or len(set(cohort)) != len(cohort)
             or any(key not in entries or entries[key].split != "testing" for key in cohort)):
@@ -94,20 +100,32 @@ def compare_word_models(dataset: Path, paths: list[Path]) -> dict:
     results = []
     for path, saved in zip(paths, reports, strict=True):
         model = WordModel.load(path)
-        ids = sorted(row["take_id"] for row in saved["testing"]["trials"])
+        ids = sorted(row["take_id"] for row in _saved_test(saved)["trials"])
         if ids != cohort or model.labels != labels:
             raise ValueError("Comparison requires the identical held-out videos and target vocabulary.")
         paired = saved.get("paired_baseline")
         if paired and {r["sample_id"]: r["sha256"] for r in paired["shared_testing_videos"]} != hashes:
             raise ValueError("Pinned comparison hashes differ from the inventory.")
-        trials = _online_trials(records, dataset, model.profile)
-        report = {"model": str(path), "model_sha256": file_digest(path / "model.json"),
-                  "training_raw_ranks": _training_ranks(model, saved, entries, dataset),
-                  "first_60_percent": _prefix_diagnostic(model, records, dataset),
-                  "first_80_percent": _prefix_diagnostic(model, records, dataset, percent=80)}
+        report = {"model": str(path), "model_sha256": file_digest(path / "model.json")}
+        if model.face_context is not None:
+            from dataset.word_faces import DEFAULT_FACE_CACHE, check_cache
+            from recognition.word_face_training import face_trials, probe_outcomes
+
+            if {r["id"]: r["sha256"] for r in saved["testing"]["videos"]} != hashes:
+                raise ValueError("Pinned face comparison hashes differ from the inventory.")
+            cache = face_cache or DEFAULT_FACE_CACHE
+            check_cache(dataset, cache)
+            trials, prefixes, single_hand = face_trials(records, dataset, cache, model)
+            report["active_hand_only"] = probe_outcomes(model, single_hand)
+            report["first_60_percent_outcomes"] = probe_outcomes(model, prefixes)
+        else:
+            trials = _online_trials(records, dataset, model.profile)
+            report.update(training_raw_ranks=_training_ranks(model, saved, entries, dataset),
+                          first_60_percent=_prefix_diagnostic(model, records, dataset),
+                          first_80_percent=_prefix_diagnostic(model, records, dataset, percent=80))
         for name, stream in (("isolated", False), ("live_replay", True)):
             replay = _evaluate(model, trials, stream=stream)
-            _verify_replay(replay, (saved["live_boundary_replay"] if stream else saved)["testing"])
+            _verify_replay(replay, _saved_test(saved, stream))
             rows = replay["trials"]
             report[name] = {**_counts(rows, labels), "per_word": replay["per_word"],
                             "confusion_labels": replay["confusion_labels"], "confusion_matrix": replay["confusion_matrix"],

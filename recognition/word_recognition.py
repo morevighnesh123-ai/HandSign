@@ -47,6 +47,7 @@ class WordClip:
     frames: int
     hands: int
     features: NDArray[np.float64]
+    face: NDArray[np.float64] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +255,28 @@ class WordDecision:
     runner_up: str | None
     runner_up_distance: float | None
     reason: str
+    evidence: str = "hands"
+
+
+def rank_word(distances: dict[str, float], limits: dict[str, float], default_limit: float,
+              disabled: Iterable[str] = (), *, evidence: str = "hands") -> WordDecision:
+    nearest_control = min(distances.get(label, inf) for label in WORD_CONTROLS)
+    ranked = sorted((label for label in distances if label not in WORD_CONTROLS),
+                    key=lambda label: (distances[label], label))
+    if not ranked:
+        return WordDecision(None, None, None, None, None, "incompatible_hand_tracks", evidence)
+    best = ranked[0]
+    runner = ranked[1] if len(ranked) > 1 else None
+    score, other = distances[best], distances.get(runner)
+    if best in disabled or score > limits.get(best, default_limit):
+        reason = "word_unknown"
+    elif other is not None and other - score <= _MARGIN * other:
+        reason = "word_ambiguous"
+    elif score >= (1 - _MARGIN) * nearest_control:
+        reason = "word_control_match"
+    else:
+        reason = "recognized"
+    return WordDecision(best if reason == "recognized" else None, best, score, runner, other, reason, evidence)
 
 
 def _distance(left: NDArray[np.float64], right: NDArray[np.float64]) -> float:
@@ -289,6 +312,7 @@ class WordModel:
         if profile not in WORD_PROFILES:
             raise ValueError("Unknown word recognition profile.")
         self.profile = profile
+        self.face_context = None
         self._phases = []
         if profile == PHASE_WORD_PROFILE:
             for template in (*templates, *controls):
@@ -331,22 +355,10 @@ class WordModel:
         distances = {}
         for template, distance in self.template_distances(clip):
             distances[template.label] = min(distance, distances.get(template.label, inf))
-        nearest_control = min(distances.pop(label, inf) for label in WORD_CONTROLS)
-        ranked = sorted(distances, key=lambda label: (distances[label], label))
-        if not ranked:
-            return WordDecision(None, None, None, None, None, "incompatible_hand_tracks")
-        best = ranked[0]
-        runner = ranked[1] if len(ranked) > 1 else None
-        score, other = distances[best], distances.get(runner)
-        if best in self.disabled_labels or score > self.limit_for(best):
-            reason = "word_unknown"
-        elif other is not None and other - score <= _MARGIN * other:
-            reason = "word_ambiguous"
-        elif score >= (1 - _MARGIN) * nearest_control:
-            reason = "word_control_match"
-        else:
-            reason = "recognized"
-        return WordDecision(best if reason == "recognized" else None, best, score, runner, other, reason)
+        hand = rank_word(distances, self.label_limits, self.distance_limit, self.disabled_labels)
+        if self.face_context is not None and clip.face is not None:
+            return self.face_context.resolve(self._phases, clip, hand)
+        return hand
 
     def document(self) -> dict:
         def encode(item: WordTemplate) -> dict:
@@ -365,6 +377,8 @@ class WordModel:
             document["profile"] = self.profile
         if self.disabled_labels:
             document["disabled_labels"] = sorted(self.disabled_labels)
+        if self.face_context is not None:
+            document["face_context"] = self.face_context.document()
         return document
 
     @classmethod
@@ -375,6 +389,12 @@ class WordModel:
         def decode(row: dict) -> WordTemplate:
             return WordTemplate(row["label"], row["hands"], np.asarray(row["features"], dtype=float), row.get("duration_ms"))
 
-        return cls(tuple(map(decode, document["templates"])), float(document["distance_limit"]),
-                   label_limits=document.get("label_limits"), profile=document.get("profile", LEGACY_WORD_PROFILE),
-                   disabled_labels=document.get("disabled_labels", ()), controls=tuple(map(decode, document.get("controls", ()))))
+        model = cls(tuple(map(decode, document["templates"])), float(document["distance_limit"]),
+                    label_limits=document.get("label_limits"), profile=document.get("profile", LEGACY_WORD_PROFILE),
+                    disabled_labels=document.get("disabled_labels", ()),
+                    controls=tuple(map(decode, document.get("controls", ()))))
+        if "face_context" in document:
+            from recognition.word_face import FaceContext
+
+            model.face_context = FaceContext.load(document["face_context"], model._phases)
+        return model

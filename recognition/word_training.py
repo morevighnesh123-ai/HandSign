@@ -224,16 +224,16 @@ def _calibrate_temporal(candidate: WordModel, validation: list[Trial]) -> WordMo
                      disabled_labels=disabled)
 
 
-def _calibrate_phases(candidate: WordModel, validation: list[Trial], prefixes: list[Trial]) -> WordModel:
+def phase_limits(labels, validation: list[Trial], prefixes: list[Trial], predict) -> dict[str, float]:
     """Give a whole validation video one vote in each protocol and its prefix two penalty votes."""
-    whole = {label: [] for label in candidate.labels}
-    partial = {label: [] for label in candidate.labels}
-    ceiling = dict.fromkeys(candidate.labels, float("inf"))
+    whole = {label: [] for label in labels}
+    partial = {label: [] for label in labels}
+    ceiling = dict.fromkeys(labels, float("inf"))
     for record in validation:
         for clips in (record.clips, record.live_clips):
             for clip in clips:
-                vote = candidate.predict(clip)
-                if vote.label is None:
+                vote = predict(clip)
+                if vote is None or vote.label not in whole:
                     continue
                 if vote.label != record.label:
                     ceiling[vote.label] = min(ceiling[vote.label], vote.distance)
@@ -244,12 +244,12 @@ def _calibrate_phases(candidate: WordModel, validation: list[Trial], prefixes: l
                         whole[vote.label].append(vote.distance)
     for record in prefixes:
         for clip in record.clips:
-            vote = candidate.predict(clip)
-            if vote.label is not None:
+            vote = predict(clip)
+            if vote is not None and vote.label in partial:
                 partial[vote.label].append(vote.distance)
 
-    limits, disabled = {}, []
-    for label in candidate.labels:
+    limits = {}
+    for label in labels:
         def benefit(limit: float) -> tuple[int, int, float]:
             hits = sum(score <= limit for score in whole[label])
             cuts = sum(score <= limit for score in partial[label])
@@ -257,9 +257,15 @@ def _calibrate_phases(candidate: WordModel, validation: list[Trial], prefixes: l
 
         valid = {score for score in whole[label] if score < ceiling[label]}
         chosen = max({-1.0, *valid}, key=benefit)
-        limits[label] = max(0.0, chosen)
-        if chosen < 0:
-            disabled.append(label)
+        if chosen >= 0:
+            limits[label] = chosen
+    return limits
+
+
+def _calibrate_phases(candidate: WordModel, validation: list[Trial], prefixes: list[Trial]) -> WordModel:
+    enabled = phase_limits(candidate.labels, validation, prefixes, candidate.predict)
+    limits = {label: enabled.get(label, 0.0) for label in candidate.labels}
+    disabled = set(candidate.labels) - enabled.keys()
     return WordModel(candidate.templates, MAX_WORD_DISTANCE, profile=candidate.profile, label_limits=limits,
                      disabled_labels=disabled, controls=candidate.controls)
 

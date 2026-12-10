@@ -168,3 +168,72 @@ The prefix rows include probes that failed encoding. At 60% there were 12 encoda
 The first two rows measure ranking before rejection on encodable training targets only. With an unknown group, the audit removes all templates from that source. The independent Amrita test subset contains one unseen filename group with 11 targets and six controls. All six controls were withheld. Group-excluded ranking and live acceptance improved, while isolated accuracy fell on that group. The fixed hand-count strata use the v2 isolated encoder on each held-out video, so a model's missed segment still counts. Signer independence and webcam performance remain unverified.
 
 For a demonstration, rehearse **THANK YOU** first and **HELLO** second. HELP and SORRY need more evidence. Review complete training and validation HELP clips alongside their tracked starts and ends before revising its cutoff. All original media hashes matched the inventory. The reproducible local outputs are `model/trained/word_signs_online_v3/model.json`, `evaluation.json` and `comparison.json`. [Launch and audit commands](../README.md#train-word-mode-from-public-isl-videos)
+
+## Face-aware greetings v4
+
+A webcam THANK YOU was reported as HELLO. The saved v3 matcher compares only references with the same retained hand count. All 28 THANK YOU references use two hands. Six of the 22 HELLO references use one. When a completed segment retains one track, v3 cannot even score THANK YOU. Its hand encoder also removes the clip's median wrist position. A saved trace of the reported webcam event was unavailable. A controlled one-track replay below reproduced the specific error.
+
+### Signing location in the source videos
+
+The investigation processed all 176 distinct, publisher-labeled INCLUDE and Amrita videos on their original presentation clocks. It retained the existing 115/32/29 training/validation/test assignment. All 71 target and 39 control training descriptors used the exact video hashes and windows of the v3 references. The following measurements use **training videos only**. At each paired frame, the signing point is the midpoint of the index and middle fingertips on the hand nearest the nose. The vertical axis points down relative to the eye line. Distances are in outer-eye spans. Each cell is the median across clips of its 10th-percentile measurement, so brief detector excursions have limited influence.
+
+| Source and publisher label | Templates | Vertical fingertip position from nose | Distance to nose | Distance to mouth | Distance to chin |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| INCLUDE HELLO | 15 | −0.85 | 1.15 | 1.43 | 1.80 |
+| INCLUDE THANK YOU | 14 | +0.78 | 0.92 | 0.63 | 0.51 |
+| Amrita HELLO | 7 | −1.87 | 0.95 | 1.27 | 1.73 |
+| Amrita THANK YOU | 14 | −0.29 | 0.31 | 0.35 | 0.78 |
+| Amrita HELP | 10 | +1.97 | 2.00 | 1.70 | 1.27 |
+| Amrita SORRY | 11 | +2.31 | 2.43 | 2.14 | 1.64 |
+
+HELLO reached higher relative to the nose than THANK YOU in both sources. THANK YOU came closest to the projected chin in INCLUDE and to the nose/mouth region in Amrita. These are image-plane measurements. Physical contact and depth remain unverified. HELP and SORRY both stayed substantially lower by this measure and had data from just one publisher. Their accepted hand-only decisions take priority. [INCLUDE publisher videos and annotations](https://zenodo.org/records/4010759) · [Amrita SLR v1](https://data.mendeley.com/datasets/dtg9s785v8/1)
+
+The ISLRTC dictionary lists **two THANK YOU variants**, as well as HELLO, HELP and SORRY. Google Drive returned “Quota exceeded” for each of the five videos. Their titles and IDs were verified. Their movements could not be checked against the publisher clips in this run. The original 176 dataset reviews remain pending. [Dictionary](https://islrtc.nic.in/isl-dictionary/) · [THANK YOU](https://drive.google.com/file/d/1cZR2VpPZqc_DUKYBQAk2VBi_nkv9RcKG/view) · [THANK YOU, sign 2](https://drive.google.com/file/d/1WChCK1nr8tSBZwG3pYTlLYTx7GOJRe3A/view) · [HELLO](https://drive.google.com/file/d/1q25_z8OFiFiWlSAKuESn4mw9Cytpxmr3/view) · [HELP](https://drive.google.com/file/d/1gOcGWvH7K9KADpVCQL27auAbzFl3OrG8/view) · [SORRY](https://drive.google.com/file/d/11Rg-S5AWw_6tiFSW-vysz8D-uVJBiSkM/view)
+
+Head movement varied by source. The median within-clip nose displacement between coordinate percentiles 10 and 90 ranged from 0.13 to 0.23 eye spans across the four Amrita words. It was 0.56 for INCLUDE HELLO and 0.47 for INCLUDE THANK YOU. Median eye-line roll ranges were 1.8–2.5° for Amrita and 8.9°/4.8° for the two INCLUDE greetings. V4 uses head position, scale and roll to normalize signing location. The data and annotations do not establish a requirement for a head-motion or facial-expression classifier.
+
+### Face tracking and decisions
+
+Full-frame detection found one usable face on 1,818/4,187 sampled frames. A development probe of the wide, upright signing videos found smaller faces when the detector was given an upper-center crop. Using that fixed crop, with the same MediaPipe thresholds, produced **4,185/4,187** successful calls (99.95%). INCLUDE had 1,370/1,370 and Amrita had 2,815/2,817. The mesh is mapped back into the original hand coordinate system. On the 12,460 video frames, 8,311 had hands and 8,305 paired at least one hand with a current face anchor. The cropped detector can miss an off-center signer. Multiple faces in the crop, a failed inference or an expired observation provide no anchor.
+
+The feature channel measures fingertip and palm position relative to the nose, fingertip distances to nose, lip midpoint and chin, and movement across chronological thirds. It corrects aspect ratio, translation, scale and roll. It requires at least six paired frames, at least 65% coverage of the segment and two observations in each third. Recent anchors can be reused for less than 100 ms. The face matcher uses the same completed segment as the hand model.
+
+With adequate face evidence, a single observed hand can compete against either hand of a real two-hand reference. A greeting needs agreement between the spatial vote and the joint hand/face vote, including the existing runner-up and control margins. An uncorroborated hand-only greeting can be withheld when its location clearly favors the other greeting. The joint distance adds half the mean absolute spatial descriptor difference to the hand-phase distance. Its own validation cutoffs used the existing complete-window, competing-word, control and truncated-prefix policy. The complete hand-only matcher remains available when face evidence is missing. Face processing runs only when the face-aware Word Mode model is selected.
+
+### Paired results
+
+Natural validation target accuracy improved from **18/21 to 19/21** in isolated scoring and **14/21 to 16/21** in live replay. The extra successes were HELLO. The same cross-hand matching experiment with the face channel disabled scored 18/21 and 14/21. Both greetings' joint cutoffs were frozen before v4's test replay. The historical v3 test results were already known.
+
+| Frozen test measure | Hand-only v3 | Face-aware v4 |
+| --- | ---: | ---: |
+| HELLO, isolated / live | 4/6 · 4/6 | 4/6 · 4/6 |
+| THANK YOU, isolated / live | 6/7 · 6/7 | 6/7 · 6/7 |
+| HELP, isolated / live | 0/3 · 0/3 | 0/3 · 0/3 |
+| SORRY, isolated / live | 1/3 · 1/3 | 1/3 · 1/3 |
+| All target words, isolated / live | 11/19 · 11/19 (57.9%) | 11/19 · 11/19 (57.9%) |
+| Unknowns withheld, isolated / live | 10/10 · 10/10 | 10/10 · 10/10 |
+| First-60% target prefixes withheld | 19/19 | 19/19 |
+| Targets producing a live segment | 14/19 | 14/19 |
+| Unseen Amrita recording group, isolated / live | 4/11 · 4/11 | 4/11 · 4/11 |
+
+**Natural held-out confusion matrix.** The counts below apply to each of the four model/protocol combinations. Accepted and withheld clip identities for each protocol are in the local evaluation JSON.
+
+| Publisher label | HELLO | THANK YOU | HELP | SORRY | Withheld |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HELLO | 4 | 0 | 0 | 0 | 2 |
+| THANK YOU | 0 | 6 | 0 | 0 | 1 |
+| HELP | 0 | 0 | 0 | 0 | 3 |
+| SORRY | 0 | 0 | 0 | 1 | 2 |
+| Unknown | 0 | 0 | 0 | 0 | 10 |
+
+**Hand-loss diagnostic.** For each isolated two-hand clip, retain the reassociated hand with the greater wrist excursion and rerun the encoder on the original time window. This uses real observations at evaluation time only. The following outcomes concern the seven held-out THANK YOU videos.
+
+| Matcher | THANK YOU | HELLO | Withheld |
+| --- | ---: | ---: | ---: |
+| v3 | 0 | 3 | 4 |
+| v3 plus cross-hand matching with its own validation cutoff, face channel disabled | 2 | 3 | 2 |
+| v4 | 4 | 1 | 2 |
+
+On the equivalent five validation THANK YOU probes, v4 returned four correct and one withheld, compared with one HELLO and four withheld under v3. On natural clips, zero held-out THANK YOU → HELLO errors occurred with either model. Removing all face observations reproduced every v3 decision on 32 validation and 29 test videos in both protocols. The independent Amrita test group includes six controls which both models withheld. INCLUDE preserves publisher splits but lacks verified recording-group IDs. Signer-independent performance remains unknown.
+
+Local CPU measurements in the extraction pass were **10.13 ms median and 11.63 ms p95 per sampled face call**, or **3.40 ms amortized per decoded video frame**. These times cover cropping, conversion and face inference. Live webcam FPS and the rate of naturally occurring hand loss have not been measured. Two fits reproduced the same model SHA-256, `b4987dad8c1d4997902f8293adbcc2f913aff370afc0feae5b9ae2872ca04df9`. The saved candidate and full paired trials are in `model/trained/word_signs_online_v4/`. The practical next check is a short live rehearsal with diagnostics enabled, comparing the retained hand count, face coverage and hand-only vote on any repeat error. [Launch and reproduction commands](../README.md#train-word-mode-from-public-isl-videos)
