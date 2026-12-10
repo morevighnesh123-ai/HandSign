@@ -1,0 +1,126 @@
+{
+  "generated_at_utc": "2026-12-07T09:08:20.349575+00:00",
+  "original_manifest_count": 25085,
+  "accepted_candidate_count": 25075,
+  "correct": 250,
+  "questionable": 6,
+  "incorrect": 4,
+  "not_reviewed": 24825,
+  "archive_integrity": {
+    "missing_members": 0,
+    "hash_mismatches": 0,
+    "unreadable_members": 0
+  },
+  "class_counts": {
+    "A": {
+      "NotReviewed": 990,
+      "Correct": 10
+    },
+    "B": {
+      "NotReviewed": 989,
+      "Correct": 9,
+      "Incorrect": 1
+    },
+    "C": {
+      "NotReviewed": 990,
+      "Correct": 7,
+      "Incorrect": 3
+    },
+    "D": {
+      "NotReviewed": 974,
+      "Correct": 10
+    },
+    "E": {
+      "NotReviewed": 939,
+      "Correct": 8,
+      "Questionable": 2
+    },
+    "F": {
+      "NotReviewed": 940,
+      "Correct": 10
+    },
+    "G": {
+      "NotReviewed": 973,
+      "Correct": 10
+    },
+    "H": {
+      "NotReviewed": 913,
+      "Correct": 10
+    },
+    "I": {
+      "NotReviewed": 986,
+      "Correct": 10
+    },
+    "J": {
+      "NotReviewed": 938,
+      "Correct": 10
+    },
+    "K": {
+      "NotReviewed": 842,
+      "Correct": 10
+    },
+    "L": {
+      "NotReviewed": 990,
+      "Correct": 10
+    },
+    "M": {
+      "NotReviewed": 990,
+      "Correct": 10
+    },
+    "N": {
+      "NotReviewed": 979,
+      "Correct": 8,
+      "Questionable": 2
+    },
+    "O": {
+      "NotReviewed": 989,
+      "Correct": 9,
+      "Questionable": 1
+    },
+    "P": {
+      "NotReviewed": 990,
+      "Correct": 10
+    },
+    "Q": {
+      "NotReviewed": 932,
+      "Correct": 10
+    },
+    "R": {
+      "NotReviewed": 904,
+      "Correct": 9,
+      "Questionable": 1
+    },
+    "S": {
+      "NotReviewed": 989,
+      "Correct": 10
+    },
+    "T": {
+      "NotReviewed": 912,
+      "Correct": 10
+    },
+    "U": {
+      "NotReviewed": 990,
+      "Correct": 10
+    },
+    "V": {
+      "NotReviewed": 990,
+      "Correct": 10
+    },
+    "W": {
+      "NotReviewed": 983,
+      "Correct": 10
+    },
+    "X": {
+      "NotReviewed": 987,
+      "Correct": 10
+    },
+    "Y": {
+      "NotReviewed": 795,
+      "Correct": 10
+    },
+    "Z": {
+      "NotReviewed": 931,
+      "Correct": 10
+    }
+  }
+}

@@ -1,0 +1,265 @@
+{
+  "schema_version": 1,
+  "model_sha256": "8ad1f4a1a9dc3ad3023ea9df33a4115f9897d6d9fe66d5df6b2d40c221902328",
+  "recording_count": 10,
+  "selected_count": 4,
+  "outcomes": {
+    "preview_only": 4,
+    "match": 4,
+    "pending": 2
+  },
+  "by_participant": {
+    "p-e808634c340d": {
+      "preview_only": 1,
+      "match": 1
+    },
+    "P1": {
+      "match": 1
+    },
+    "P2": {
+      "match": 1
+    },
+    "P3": {
+      "match": 1,
+      "pending": 1
+    },
+    "p-0569443029ca": {
+      "pending": 1,
+      "preview_only": 1
+    }
+  },
+  "recordings": [
+    {
+      "file": "anu_hello.mp4",
+      "participant_id": null,
+      "actual_label": null,
+      "take_number": null,
+      "metadata_source": null,
+      "preview_only_reason": "Filename must look like P1_digit1_01.mp4.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "ash_hello.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "HELLO",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": "HELLO is outside the saved static vocabulary.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "P1_B_01.mp4.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "B",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": "81c6fea68df8b31ad88be2d7b660a125b3fffadd0a12266f9e1a3ca85ea93039",
+      "status": "match",
+      "video_error": null,
+      "selection": {
+        "frame": {
+          "frame_index": 50,
+          "timestamp_ms": 1742,
+          "source_pts": 156831,
+          "time_base": [
+            1,
+            90000
+          ],
+          "timestamp_source": "media_pts"
+        },
+        "outcome": "match",
+        "detected_hands": 1,
+        "usable_hands": 1,
+        "predicted_label": "B",
+        "probabilities": {
+          "1": 0.16960045685683656,
+          "2": 0.17582662228076332,
+          "3": 0.13797496718379548,
+          "4": 0.09568563374440184,
+          "5": 0.12093672259878219,
+          "A": 0.056221464938570206,
+          "B": 0.1991843452383042,
+          "D": 0.04456978715854623
+        },
+        "match": true,
+        "false_positive": null,
+        "detail": null
+      }
+    },
+    {
+      "file": "P1_digit1_01.mp4",
+      "participant_id": "P1",
+      "actual_label": "1",
+      "take_number": 1,
+      "metadata_source": "filename",
+      "preview_only_reason": null,
+      "media_sha256": "987978e97483824e2a401fadc69fc80c7d2b8cdb000da99435c41e457e7c68d0",
+      "status": "match",
+      "video_error": null,
+      "selection": {
+        "frame": {
+          "frame_index": 24,
+          "timestamp_ms": 862,
+          "source_pts": 77616,
+          "time_base": [
+            1,
+            90000
+          ],
+          "timestamp_source": "media_pts"
+        },
+        "outcome": "match",
+        "detected_hands": 1,
+        "usable_hands": 1,
+        "predicted_label": "1",
+        "probabilities": {
+          "1": 0.5223188695522532,
+          "2": 0.1293161000747775,
+          "3": 0.11003340665236679,
+          "4": 0.08536772179190794,
+          "5": 0.01821719348659004,
+          "A": 0.04036114025748115,
+          "B": 0.025513368226809937,
+          "D": 0.06887219995781348
+        },
+        "match": true,
+        "false_positive": null,
+        "detail": null
+      }
+    },
+    {
+      "file": "P2_digit1_01.mp4",
+      "participant_id": "P2",
+      "actual_label": "1",
+      "take_number": 1,
+      "metadata_source": "filename",
+      "preview_only_reason": null,
+      "media_sha256": "f7ef61ee3dfcfdaaec439aaaf883ca6828b2cb7e41877c1ef016c26a1a3a42f4",
+      "status": "match",
+      "video_error": null,
+      "selection": {
+        "frame": {
+          "frame_index": 22,
+          "timestamp_ms": 916,
+          "source_pts": 82456,
+          "time_base": [
+            1,
+            90000
+          ],
+          "timestamp_source": "media_pts"
+        },
+        "outcome": "match",
+        "detected_hands": 1,
+        "usable_hands": 1,
+        "predicted_label": "1",
+        "probabilities": {
+          "1": 0.4967392587894527,
+          "2": 0.12415865275676982,
+          "3": 0.14485032584428598,
+          "4": 0.11106216623635237,
+          "5": 0.009276221264367817,
+          "A": 0.04036114025748115,
+          "B": 0.020305034893476605,
+          "D": 0.053247199957813476
+        },
+        "match": true,
+        "false_positive": null,
+        "detail": null
+      }
+    },
+    {
+      "file": "P3_D_01.mp4",
+      "participant_id": "P3",
+      "actual_label": "D",
+      "take_number": 1,
+      "metadata_source": "filename",
+      "preview_only_reason": null,
+      "media_sha256": "8d8be1fd83636fba8f05755690da8fc4fae4ec3c01d5bc240730fb8348038cb8",
+      "status": "match",
+      "video_error": null,
+      "selection": {
+        "frame": {
+          "frame_index": 45,
+          "timestamp_ms": 1875,
+          "source_pts": 1125,
+          "time_base": [
+            1,
+            600
+          ],
+          "timestamp_source": "media_pts"
+        },
+        "outcome": "match",
+        "detected_hands": 2,
+        "usable_hands": 2,
+        "predicted_label": "D",
+        "probabilities": {
+          "1": 0.16622209667541396,
+          "2": 0.029965896293235508,
+          "3": 0.0305618729932361,
+          "4": 0.013725336904489089,
+          "5": 0.02181603773584906,
+          "A": 0.07312903746770026,
+          "B": 0.11077033598585322,
+          "D": 0.5538093859442228
+        },
+        "match": true,
+        "false_positive": null,
+        "detail": null
+      }
+    },
+    {
+      "file": "P3_digit1_01.mp4",
+      "participant_id": "P3",
+      "actual_label": "1",
+      "take_number": 1,
+      "metadata_source": "filename",
+      "preview_only_reason": null,
+      "media_sha256": null,
+      "status": "pending",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "prachi_alpha.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "B",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": null,
+      "status": "pending",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "prachi_hello.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "HELLO",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": "HELLO is outside the saved static vocabulary.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "WIN_20261204_10_02_17_Pro.mp4",
+      "participant_id": null,
+      "actual_label": null,
+      "take_number": null,
+      "metadata_source": null,
+      "preview_only_reason": "Filename must look like P1_digit1_01.mp4.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    }
+  ]
+}

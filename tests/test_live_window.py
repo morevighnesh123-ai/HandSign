@@ -1,0 +1,228 @@
+import json
+import logging
+from dataclasses import replace
+from threading import Event
+from time import monotonic_ns
+
+import numpy as np
+import pytest
+
+import main
+from camera.webcam import CameraError
+from recognition.live_models import LiveVocabulary
+from recognition.live_recognition import LiveCameraSettings, LiveUpdate
+from recognition.sign_events import SignEvent
+from tests.test_recorded_video_window import app, wait_until
+from tests.test_sign_events import frame
+from video_processing import desktop, live_window
+from video_processing import live_validation_panel
+
+
+@pytest.fixture
+def window(app):
+    window = desktop.HandSignWindow(LiveCameraSettings(), start_live=True)
+    window.show()
+    yield window
+    window.close()
+    wait_until(lambda: not window.live.busy)
+    window.deleteLater()
+    app.processEvents()
+
+
+def test_start_stop_restart_and_clear_sequence(window, monkeypatch):
+    sessions = []
+
+    def run(settings, stop, publish):
+        sessions.append(stop)
+        image = np.full((48, 64, 3), 70, dtype=np.uint8)
+        for label, hands in [("1", 1), ("2", 1), ("A", 2), ("B", 2), ("B", 2)]:
+            event = SignEvent(label, 0, 250, 250, 7, 250, 0.5, hands)
+            publish(LiveUpdate(image, 250, hands, label, event, "stable", 26.0, 8.0))
+        stop.wait(4)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    live = window.live
+    assert window.currentWidget() is live
+    live.start.click()
+    wait_until(lambda: live.current.text() == "B")
+    assert live.sequence.toPlainText() == "1 → 2 → A → B → B"
+    assert "2" in live.metrics.text() and "26.0" in live.metrics.text()
+    assert not live.preview.image.isNull()
+    assert not live.start.isEnabled()
+    live.clear.click()
+    assert not live.sequence.toPlainText()
+    assert live.current.text() == "B"
+    live.stop.click()
+    wait_until(lambda: not live.busy)
+    assert sessions[0].is_set() and live.connection.text() == "Camera off"
+    live.start.click()
+    wait_until(lambda: live.current.text() == "B")
+    window.setCurrentWidget(window.recorded)
+    wait_until(lambda: not live.busy)
+    assert len(sessions) == 2 and sessions[1].is_set()
+
+
+def test_permission_error_is_reported_and_allows_retry(window, monkeypatch):
+    def run(*_):
+        raise CameraError("Could not open camera. Check Windows camera permissions.")
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    window.live.start.click()
+    wait_until(lambda: not window.live.busy)
+    assert "permissions" in window.live.error.text()
+    assert window.live.start.isEnabled()
+    assert not window.live.sequence.toPlainText()
+
+
+def test_closing_desktop_waits_for_active_camera_to_stop(window, monkeypatch):
+    stopped = []
+
+    def run(settings, stop, publish):
+        if stop.wait(4):
+            stopped.append(True)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    window.live.start.click()
+    window.close()
+    wait_until(lambda: not window.isVisible())
+    assert stopped == [True]
+
+
+def test_main_live_entry_point_carries_configuration(monkeypatch):
+    calls = []
+    monkeypatch.setattr(desktop, "show_desktop", lambda **kwargs: calls.append(kwargs) or 0)
+    assert main.main(["--live-recognition", "--camera-index", "2", "--live-min-support-ms", "300"]) == 0
+    assert calls[0]["start_live"]
+    settings = calls[0]["settings"]
+    assert settings.index == 2 and settings.stabilization.min_support_ms == 300
+    assert not settings.diagnostics
+
+
+def test_live_entry_enables_requested_diagnostics(monkeypatch):
+    calls = []
+    setup_logging = []
+    monkeypatch.setattr(desktop, "show_desktop", lambda **kwargs: calls.append(kwargs) or 0)
+    monkeypatch.setattr(main, "configure_logging", lambda **kwargs: setup_logging.append(kwargs))
+    assert main.main(["--live-recognition", "--live-diagnostics"]) == 0
+    assert calls[0]["settings"].diagnostics
+    assert setup_logging == [{"level": logging.INFO}]
+
+
+def test_trial_controls_capture_frames_and_export_report(window, monkeypatch, tmp_path):
+    begin_stream = Event()
+    published = Event()
+
+    def run(settings, stop, publish):
+        image = np.zeros((48, 64, 3), dtype=np.uint8)
+        publish(LiveUpdate(image, 0, 0, None, None, "no_hands", 25, 8))
+        if begin_stream.wait(3):
+            for timestamp in range(0, 500, 50):
+                publish(LiveUpdate(image, timestamp, 1, "1", None, "stable", 25, 8,
+                                   frame(timestamp, "1"), monotonic_ns()))
+            published.set()
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    live = window.live
+    panel = live.validation
+    panel.prompt.setCurrentIndex(panel.prompt.findData("1"))
+    assert not panel.start_trial.isEnabled()
+    live.start.click()
+    wait_until(panel.start_trial.isEnabled)
+    panel.start_trial.click()
+    assert panel.stop_trial.isEnabled() and not panel.prompt.isEnabled()
+    begin_stream.set()
+    wait_until(published.is_set)
+    panel.stop_trial.click()
+    trial = panel.trials[0]
+    assert trial.outcome == "correct" and trial.frames_observed == 10
+    assert "Correct match" in panel.status.text()
+    assert "Correct: 1" in live_validation_panel._report_text(tuple(panel.trials))
+    path = tmp_path / "validation.json"
+    monkeypatch.setattr(live_validation_panel.QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+    feedback = live_validation_panel._label()
+    panel._export(None, feedback, tuple(panel.trials), "json")
+    assert "Export saved" in feedback.text() and json.loads(path.read_text())["summary"]["correct"] == 1
+    panel.start_trial.click()
+    live.stop.click()
+    wait_until(lambda: not live.busy)
+    assert panel.trials[1].outcome == "interrupted" and not panel.start_trial.isEnabled()
+
+
+def test_live_vocabulary_provisional_letters_and_raw_scores(window, monkeypatch):
+    selected = []
+    report_no_hands = Event()
+
+    def run(settings, stop, publish):
+        selected.append(settings.vocabulary)
+        image = np.zeros((48, 64, 3), dtype=np.uint8)
+        for label, score in (("J", 0.94), ("Z", 0.96)):
+            event = SignEvent(label, 0, 250, 250, 7, 250, score, 2)
+            publish(LiveUpdate(image, 250, 2, label, event, "stable", 28, 7, current_model_score=score))
+        if report_no_hands.wait(3):
+            publish(LiveUpdate(image, 500, 0, None, None, "no_hands", 28, 7))
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    page = window.live
+    page.vocabulary.setCurrentIndex(page.vocabulary.findData(LiveVocabulary.LETTERS.value))
+    assert page.validation.prompt.findData("1") == -1
+    assert page.validation.prompt.findData("O") >= 0
+    assert page.validation.prompt.itemText(page.validation.prompt.findData("J")) == "J (provisional)"
+    page.start.click()
+    wait_until(lambda: page.current.text() == "Z (provisional)")
+    assert selected == [LiveVocabulary.LETTERS] and not page.vocabulary.isEnabled()
+    assert page.sequence.toPlainText() == "J (provisional) → Z (provisional)"
+    assert "Letter" in page.gesture_details.text() and "Raw model score 0.960" in page.gesture_details.text()
+    report_no_hands.set()
+    wait_until(lambda: page.recognition_status.text() == "No hands detected")
+    assert page.current.text() == "—" and "Detected hands: 0" in page.metrics.text()
+    page.stop.click()
+    wait_until(lambda: not page.busy)
+    assert page.vocabulary.isEnabled()
+
+
+def test_live_diagnostics_logs_applied_display_updates(window, monkeypatch, caplog):
+    ready_to_show_sign = Event()
+
+    def run(settings, stop, publish):
+        image = np.zeros((48, 64, 3), dtype=np.uint8)
+        publish(LiveUpdate(image, 250, 1, None, None, "number_letter_conflict", 25, 8))
+        if ready_to_show_sign.wait(3):
+            sign = SignEvent("V", 250, 500, 250, 5, 250, 0.9, 1)
+            publish(LiveUpdate(image, 500, 1, "V", sign, "stable", 25, 8, current_model_score=0.9))
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    caplog.set_level(logging.INFO, logger=live_window.__name__)
+    page = window.live
+    page.settings = replace(page.settings, diagnostics=True)
+    page.start.click()
+    wait_until(lambda: "letter and number both possible" in page.recognition_status.text())
+    assert page.current.text() == "—"
+    ready_to_show_sign.set()
+    wait_until(lambda: page.current.text() == "V")
+    prefix = "live_display "
+    logged = [json.loads(record.message.removeprefix(prefix))
+              for record in caplog.records if record.message.startswith(prefix)]
+    assert [(row["time_ms"], row["final_displayed_prediction"]) for row in logged] == [(250, None), (500, "V")]
+    assert logged[-1]["sequence_added"] == ["V"]
+
+
+def test_model_fallback_warning_and_prompts_follow_available_labels(window, monkeypatch):
+    def run(settings, stop, publish):
+        image = np.zeros((48, 64, 3), dtype=np.uint8)
+        publish(LiveUpdate(image, 250, 1, "1", None, "stable", 25, 8, current_model_score=0.8,
+                           supported_labels=("1", "2", "3", "4", "5", "A", "B", "D"),
+                           model_warning="Alphabet model unavailable. Using the eight-class model."))
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    page = window.live
+    assert page.validation.prompt.findData("C") >= 0
+    page.start.click()
+    wait_until(page.model_warning.isVisible)
+    assert page.validation.prompt.findData("C") == -1 and page.validation.prompt.findData("D") >= 0
+    assert "Number" in page.gesture_details.text() and "Raw model score 0.800" in page.gesture_details.text()
+    page.stop.click()
+    wait_until(lambda: not page.busy)

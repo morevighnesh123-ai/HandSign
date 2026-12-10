@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "model_sha256": "8ad1f4a1a9dc3ad3023ea9df33a4115f9897d6d9fe66d5df6b2d40c221902328",
+  "recording_count": 10,
+  "selected_count": 1,
+  "outcomes": {
+    "preview_only": 6,
+    "pending": 3,
+    "no_hand": 1
+  },
+  "by_participant": {
+    "p-e808634c340d": {
+      "pending": 2,
+      "preview_only": 1
+    },
+    "p-0569443029ca": {
+      "no_hand": 1,
+      "preview_only": 1,
+      "pending": 1
+    }
+  },
+  "recordings": [
+    {
+      "file": "anu_d.mp4",
+      "participant_id": null,
+      "actual_label": null,
+      "take_number": null,
+      "metadata_source": null,
+      "preview_only_reason": "Filename must look like P1_digit1_01.mp4.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "anu_hello.mp4",
+      "participant_id": null,
+      "actual_label": null,
+      "take_number": null,
+      "metadata_source": null,
+      "preview_only_reason": "Filename must look like P1_digit1_01.mp4.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "anu_index.mp4",
+      "participant_id": null,
+      "actual_label": null,
+      "take_number": null,
+      "metadata_source": null,
+      "preview_only_reason": "Filename must look like P1_digit1_01.mp4.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "ash_alpha.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "B",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": null,
+      "status": "pending",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "ash_hello.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "HELLO",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": "HELLO is outside the saved static vocabulary.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "ash_index.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "1",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": null,
+      "status": "pending",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "prachi_alpha.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "B",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": "e383638fb36a5cdb629a4883044b470cbc1c02135de8d85fca303cadff156172",
+      "status": "no_hand",
+      "video_error": null,
+      "selection": {
+        "frame": {
+          "frame_index": 32,
+          "timestamp_ms": 1591,
+          "source_pts": 143265,
+          "time_base": [
+            1,
+            90000
+          ],
+          "timestamp_source": "media_pts"
+        },
+        "outcome": "no_hand",
+        "detected_hands": 0,
+        "usable_hands": 0,
+        "predicted_label": null,
+        "probabilities": null,
+        "match": false,
+        "false_positive": null,
+        "detail": null
+      }
+    },
+    {
+      "file": "prachi_hello.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "HELLO",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": "HELLO is outside the saved static vocabulary.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "prachi_index.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "1",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": null,
+      "status": "pending",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "WIN_20261204_10_02_17_Pro.mp4",
+      "participant_id": null,
+      "actual_label": null,
+      "take_number": null,
+      "metadata_source": null,
+      "preview_only_reason": "Filename must look like P1_digit1_01.mp4.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    }
+  ]
+}

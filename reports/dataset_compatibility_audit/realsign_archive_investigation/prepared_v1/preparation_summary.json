@@ -1,0 +1,241 @@
+{
+  "input_sha256": {
+    "member_index": "c49ce0eb76b43783427aade9ea8280c396dc93b507039e068d734fc55a69f6b8",
+    "investigation": "96062936d6fd648a9c57ee235bf1ec782d4c579c3c65583dd4ac748c4362c000"
+  },
+  "source": {
+    "path": "dataset/raw/online/other/realsign/Dataset.zip",
+    "sha256": "008cae248e346b8c31fbbea057fcc3f69c6909d29a88e6bb1fb0369f528de2b5"
+  },
+  "publisher": {
+    "dataset": "RealSign-Indian-Sign-Language-Dataset",
+    "publisher_url": "https://github.com/RealSign62/RealSign-Indian-Sign-Language-Dataset",
+    "license": "CC0-1.0"
+  },
+  "labelled_images": 25977,
+  "unique_image_hashes": 25086,
+  "exact_duplicate_groups": 787,
+  "additional_exact_copies": 891,
+  "groups_across_publisher_folders": 648,
+  "groups_with_conflicting_labels": 1,
+  "retained_unique_samples": 25085,
+  "same_label_duplicate_entries_excluded": 890,
+  "conflicting_entries_excluded": 2,
+  "class_counts": {
+    "A": {
+      "original": 1000,
+      "retained_unique": 1000,
+      "duplicate_aliases_excluded": 0,
+      "conflicting_entries_excluded": 0
+    },
+    "B": {
+      "original": 1000,
+      "retained_unique": 999,
+      "duplicate_aliases_excluded": 1,
+      "conflicting_entries_excluded": 0
+    },
+    "C": {
+      "original": 1000,
+      "retained_unique": 1000,
+      "duplicate_aliases_excluded": 0,
+      "conflicting_entries_excluded": 0
+    },
+    "D": {
+      "original": 1000,
+      "retained_unique": 984,
+      "duplicate_aliases_excluded": 16,
+      "conflicting_entries_excluded": 0
+    },
+    "E": {
+      "original": 1000,
+      "retained_unique": 949,
+      "duplicate_aliases_excluded": 50,
+      "conflicting_entries_excluded": 1
+    },
+    "F": {
+      "original": 1000,
+      "retained_unique": 950,
+      "duplicate_aliases_excluded": 50,
+      "conflicting_entries_excluded": 0
+    },
+    "G": {
+      "original": 1000,
+      "retained_unique": 983,
+      "duplicate_aliases_excluded": 17,
+      "conflicting_entries_excluded": 0
+    },
+    "H": {
+      "original": 999,
+      "retained_unique": 923,
+      "duplicate_aliases_excluded": 76,
+      "conflicting_entries_excluded": 0
+    },
+    "I": {
+      "original": 999,
+      "retained_unique": 996,
+      "duplicate_aliases_excluded": 3,
+      "conflicting_entries_excluded": 0
+    },
+    "J": {
+      "original": 1001,
+      "retained_unique": 948,
+      "duplicate_aliases_excluded": 53,
+      "conflicting_entries_excluded": 0
+    },
+    "K": {
+      "original": 975,
+      "retained_unique": 852,
+      "duplicate_aliases_excluded": 122,
+      "conflicting_entries_excluded": 1
+    },
+    "L": {
+      "original": 1000,
+      "retained_unique": 1000,
+      "duplicate_aliases_excluded": 0,
+      "conflicting_entries_excluded": 0
+    },
+    "M": {
+      "original": 1000,
+      "retained_unique": 1000,
+      "duplicate_aliases_excluded": 0,
+      "conflicting_entries_excluded": 0
+    },
+    "N": {
+      "original": 1000,
+      "retained_unique": 989,
+      "duplicate_aliases_excluded": 11,
+      "conflicting_entries_excluded": 0
+    },
+    "O": {
+      "original": 1000,
+      "retained_unique": 999,
+      "duplicate_aliases_excluded": 1,
+      "conflicting_entries_excluded": 0
+    },
+    "P": {
+      "original": 1000,
+      "retained_unique": 1000,
+      "duplicate_aliases_excluded": 0,
+      "conflicting_entries_excluded": 0
+    },
+    "Q": {
+      "original": 1001,
+      "retained_unique": 942,
+      "duplicate_aliases_excluded": 59,
+      "conflicting_entries_excluded": 0
+    },
+    "R": {
+      "original": 1000,
+      "retained_unique": 914,
+      "duplicate_aliases_excluded": 86,
+      "conflicting_entries_excluded": 0
+    },
+    "S": {
+      "original": 1000,
+      "retained_unique": 999,
+      "duplicate_aliases_excluded": 1,
+      "conflicting_entries_excluded": 0
+    },
+    "T": {
+      "original": 1000,
+      "retained_unique": 922,
+      "duplicate_aliases_excluded": 78,
+      "conflicting_entries_excluded": 0
+    },
+    "U": {
+      "original": 1001,
+      "retained_unique": 1000,
+      "duplicate_aliases_excluded": 1,
+      "conflicting_entries_excluded": 0
+    },
+    "V": {
+      "original": 1000,
+      "retained_unique": 1000,
+      "duplicate_aliases_excluded": 0,
+      "conflicting_entries_excluded": 0
+    },
+    "W": {
+      "original": 1000,
+      "retained_unique": 993,
+      "duplicate_aliases_excluded": 7,
+      "conflicting_entries_excluded": 0
+    },
+    "X": {
+      "original": 1000,
+      "retained_unique": 997,
+      "duplicate_aliases_excluded": 3,
+      "conflicting_entries_excluded": 0
+    },
+    "Y": {
+      "original": 1001,
+      "retained_unique": 805,
+      "duplicate_aliases_excluded": 196,
+      "conflicting_entries_excluded": 0
+    },
+    "Z": {
+      "original": 1000,
+      "retained_unique": 941,
+      "duplicate_aliases_excluded": 59,
+      "conflicting_entries_excluded": 0
+    }
+  },
+  "excluded_conflict_groups": [
+    {
+      "sha256": "4a84bf5490d2e6b90fcc40500851b71e8e7d039c9cc5b374a696076c257d0121",
+      "duplicate_group_id": "sha256:4a84bf5490d2e6b90fcc40500851b71e8e7d039c9cc5b374a696076c257d0121",
+      "members": [
+        {
+          "archive_member": "Testing/E/301.jpg",
+          "publisher_split": "Testing",
+          "label": "E",
+          "bytes": 314
+        },
+        {
+          "archive_member": "Testing/K/301.jpg",
+          "publisher_split": "Testing",
+          "label": "K",
+          "bytes": 314
+        }
+      ]
+    }
+  ],
+  "publisher_references": {
+    "count": 26,
+    "archive_members": [
+      "Letters/A.jpg",
+      "Letters/B.jpg",
+      "Letters/C.jpg",
+      "Letters/D.jpg",
+      "Letters/E.jpg",
+      "Letters/F.jpg",
+      "Letters/G.jpg",
+      "Letters/H.jpg",
+      "Letters/I.jpg",
+      "Letters/J.jpg",
+      "Letters/K.jpg",
+      "Letters/L.jpg",
+      "Letters/M.jpg",
+      "Letters/N.jpg",
+      "Letters/O.jpg",
+      "Letters/P.jpg",
+      "Letters/Q.jpg",
+      "Letters/R.jpg",
+      "Letters/S.jpg",
+      "Letters/T.jpg",
+      "Letters/U.jpg",
+      "Letters/V.jpg",
+      "Letters/W.jpg",
+      "Letters/X.jpg",
+      "Letters/Y.jpg",
+      "Letters/Z.jpg"
+    ]
+  },
+  "selection_rule": "lexicographically_first_original_archive_member",
+  "eligibility": {
+    "development_only": true,
+    "evaluation_partitions_assigned": false,
+    "training_approved": false,
+    "signer_and_session_ids_available": false,
+    "isl_form_status": "manual_review_required"
+  }
+}

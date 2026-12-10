@@ -1,0 +1,285 @@
+"""Live Recognition section of the HandSign desktop window."""
+
+import json
+import logging
+from dataclasses import replace
+from threading import Event, Lock
+
+from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QImage, QTextCursor
+from PySide6.QtWidgets import (
+    QComboBox, QFrame, QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout, QWidget,
+)
+
+from recognition.live_models import LiveVocabulary, vocabulary_hand_counts
+from recognition.live_recognition import LiveCameraSettings, LiveUpdate, run_live_camera
+from recognition.live_validation import TrialCapture
+from video_processing.live_validation_panel import ValidationPanel, gesture_name
+from video_processing.recorded_preview import VideoSurface
+from video_processing.recorded_video_window import DESKTOP_STYLE, _label
+
+_LOG = logging.getLogger(__name__)
+_UNCERTAIN = {
+    "incompatible_hand_count": "Unrecognized · incompatible hand count",
+    "unusable_features": "Unrecognized · hand landmarks are incomplete",
+    "low_model_score": "Uncertain · low raw model score",
+    "ambiguous_model_vote": "Uncertain · model votes are close",
+    "unsupported_pose": "Unrecognized · hand shape does not match",
+    "number_letter_conflict": "Uncertain · letter and number both possible. Stop the camera and choose a vocabulary.",
+    "outside_selected_vocabulary": "Unrecognized · gesture outside the selected vocabulary",
+    "predicted": "Waiting for stable evidence…",
+    "invalid_frame": "Waiting for a usable camera frame…",
+    "no_hands": "No hands detected",
+}
+
+
+class LiveWorker(QThread):
+    failed = Signal(str)
+
+    def __init__(self, settings: LiveCameraSettings, capture: TrialCapture, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.capture = capture
+        self.stop_requested = Event()
+        self._lock = Lock()
+        self._latest: tuple[QImage | None, LiveUpdate] | None = None
+        self._accepted: list[str] = []
+
+    def _publish(self, update: LiveUpdate) -> None:
+        if update.prediction is not None and update.captured_at_ns is not None:
+            self.capture.observe(update.prediction, update.captured_at_ns)
+        frame = update.image
+        image = None
+        if frame is not None:
+            h, w = frame.shape[:2]
+            image = QImage(frame.data, w, h, frame.strides[0], QImage.Format.Format_BGR888).copy()
+        with self._lock:
+            self._latest = image, replace(update, image=None, prediction=None)
+            if update.accepted is not None:
+                self._accepted.append(gesture_name(update.accepted.label))
+
+    def take_updates(self) -> tuple[tuple[QImage | None, LiveUpdate] | None, list[str]]:
+        with self._lock:
+            latest, self._latest = self._latest, None
+            accepted, self._accepted = self._accepted, []
+        return latest, accepted
+
+    def clear_pending_signs(self) -> None:
+        with self._lock:
+            self._accepted.clear()
+
+    def run(self) -> None:
+        try:
+            run_live_camera(self.settings, self.stop_requested, self._publish)
+        except Exception as error:
+            self.failed.emit(str(error) or type(error).__name__)
+
+
+class LiveRecognitionWindow(QWidget):
+    idle = Signal()
+
+    def __init__(self, settings: LiveCameraSettings = LiveCameraSettings()) -> None:
+        super().__init__()
+        self.setObjectName("liveScreen")
+        self.setStyleSheet(DESKTOP_STYLE)
+        self.settings = settings
+        self._worker: LiveWorker | None = None
+        self._has_error = False
+        self.start = QPushButton("Start Camera")
+        self.start.setObjectName("startCamera")
+        self.stop = QPushButton("Stop Camera")
+        self.connection = _label("Camera off", "detail")
+        self.error = _label(name="error")
+        self.error.hide()
+        self.model_warning = _label(name="detail")
+        self.model_warning.hide()
+        self.preview = VideoSurface(self)
+        self.preview.setAccessibleName("Webcam preview with hand landmarks")
+        self.metrics = _label("Detected hands: —    ·    Processing FPS: —", "detail")
+
+        left_panel = QFrame()
+        left_panel.setObjectName("panel")
+        left = QVBoxLayout(left_panel)
+        left.setContentsMargins(16, 16, 16, 16)
+        left.addWidget(_label("Webcam preview", "sectionTitle"))
+        left.addWidget(self.connection)
+        left.addWidget(self.error)
+        left.addWidget(self.model_warning)
+        left.addWidget(self.preview, 1)
+        left.addWidget(self.metrics)
+        controls = QHBoxLayout()
+        controls.addWidget(self.start)
+        controls.addWidget(self.stop)
+        controls.addStretch()
+        left.addLayout(controls)
+
+        self.vocabulary = QComboBox()
+        self.vocabulary.setAccessibleName("Recognition vocabulary")
+        for mode in LiveVocabulary:
+            self.vocabulary.addItem(mode.value, mode.value)
+        self.vocabulary.setCurrentIndex(self.vocabulary.findData(settings.vocabulary.value))
+        self.current = _label("—", "sequence")
+        self.gesture_details = _label("Gesture type —  ·  Raw model score —", "detail")
+        self.gesture_details.setToolTip("Mean uncalibrated score of the frames supporting the current sign.")
+        self.recognition_status = _label("Start the camera to recognize a sign.", "detail")
+        self.sequence = QPlainTextEdit()
+        self.sequence.setReadOnly(True)
+        self.sequence.setAccessibleName("Recognized sequence")
+        self.sequence.setPlaceholderText("Accepted signs will appear here.")
+        self.clear = QPushButton("Clear Sequence")
+        self.clear.setEnabled(False)
+        self.validation = ValidationPanel(settings.stabilization)
+        right_panel = QFrame()
+        right_panel.setObjectName("panel")
+        right = QVBoxLayout(right_panel)
+        right.setContentsMargins(16, 16, 16, 16)
+        right.addWidget(_label("Vocabulary", "detail"))
+        right.addWidget(self.vocabulary)
+        right.addWidget(_label("Current gesture", "sectionTitle"))
+        right.addWidget(self.current)
+        right.addWidget(self.gesture_details)
+        right.addWidget(self.recognition_status)
+        right.addWidget(_label("Recognized sequence", "sectionTitle"))
+        right.addWidget(self.sequence, 1)
+        right.addWidget(self.clear, alignment=Qt.AlignmentFlag.AlignLeft)
+        right.addWidget(_label("J and Z are provisional still-image predictions. ISL J and Z use motion.", "detail"))
+        right.addWidget(self.validation)
+
+        self.panels = QSplitter(Qt.Orientation.Horizontal)
+        self.panels.setChildrenCollapsible(False)
+        self.panels.addWidget(left_panel)
+        self.panels.addWidget(right_panel)
+        self.panels.setStretchFactor(0, 3)
+        self.panels.setStretchFactor(1, 2)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.addWidget(_label("Live Recognition", "title"))
+        layout.addWidget(self.panels, 1)
+
+        self.timer = QTimer(self, interval=30)
+        self.timer.timeout.connect(self._refresh)
+        self.start.clicked.connect(self.start_camera)
+        self.stop.clicked.connect(self.stop_camera)
+        self.clear.clicked.connect(self.clear_sequence)
+        self.vocabulary.currentIndexChanged.connect(self._select_vocabulary)
+        self._select_vocabulary()
+        self.stop.setEnabled(False)
+
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None
+
+    def _select_vocabulary(self) -> None:
+        mode = LiveVocabulary(self.vocabulary.currentData())
+        labels = tuple(vocabulary_hand_counts(mode, alphabet_ready=True))
+        self.validation.set_vocabulary(labels, mode.value)
+
+    def start_camera(self) -> None:
+        if self.busy:
+            return
+        self._has_error = False
+        self.error.hide()
+        self.model_warning.hide()
+        self._select_vocabulary()
+        self.connection.setText(f"Opening camera {self.settings.index}…")
+        self.recognition_status.setText("Waiting for camera frames…")
+        settings = replace(self.settings, vocabulary=LiveVocabulary(self.vocabulary.currentData()))
+        worker = self._worker = LiveWorker(settings, self.validation.capture, self)
+        self.vocabulary.setEnabled(False)
+        worker.failed.connect(self._show_error)
+        worker.finished.connect(self._finished)
+        self.start.setEnabled(False)
+        self.stop.setEnabled(True)
+        self.timer.start()
+        worker.start()
+
+    def stop_camera(self) -> None:
+        if self._worker is not None:
+            self.validation.finish(interrupted=True)
+            self.validation.set_camera_ready(False)
+            self._worker.stop_requested.set()
+            self.connection.setText("Stopping camera…")
+            self.stop.setEnabled(False)
+
+    def clear_sequence(self) -> None:
+        if self._worker is not None:
+            self._worker.clear_pending_signs()
+        self.sequence.clear()
+        self.clear.setEnabled(False)
+
+    def _refresh(self) -> None:
+        worker = self._worker
+        if worker is None:
+            return
+        latest, accepted = worker.take_updates()
+        if accepted:
+            cursor = self.sequence.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            separator = " → " if not self.sequence.document().isEmpty() else ""
+            cursor.insertText(separator + " → ".join(accepted))
+            self.sequence.setTextCursor(cursor)
+            self.clear.setEnabled(True)
+        if latest is None or worker.stop_requested.is_set() or self._has_error:
+            return
+        image, update = latest
+        if update.supported_labels is not None:
+            vocabulary = worker.settings.vocabulary.value
+            if update.model_warning:
+                vocabulary += " (eight-class fallback)"
+            self.validation.set_vocabulary(update.supported_labels, vocabulary)
+        self.model_warning.setText(update.model_warning or "")
+        self.model_warning.setVisible(update.model_warning is not None)
+        if image is not None:
+            self.preview.show_image(image)
+            self.connection.setText(f"Camera {self.settings.index} connected")
+            self.validation.set_camera_ready(True)
+        hands = update.detected_hands if update.detected_hands is not None else "—"
+        rate = f"{update.fps:.1f}" if update.fps else "—"
+        self.metrics.setText(f"Detected hands: {hands}    ·    Processing FPS: {rate}")
+        label = update.current_label
+        self.current.setText(gesture_name(label) if label is not None else "—")
+        kind = "—" if label is None else "Number" if label.isdigit() else "Letter"
+        score = update.current_model_score
+        raw_score = "—" if score is None else f"{score:.3f}"
+        self.gesture_details.setText(f"Gesture type {kind}  ·  Raw model score {raw_score}")
+        if update.status == "stable":
+            self.recognition_status.setText("Stable sign accepted")
+        else:
+            self.recognition_status.setText(_UNCERTAIN.get(update.status, "Unrecognized"))
+        if worker.settings.diagnostics:
+            _LOG.info("live_display %s", json.dumps({
+                "time_ms": update.timestamp_ms, "final_displayed_prediction": label,
+                "status": update.status, "sequence_added": accepted,
+            }, separators=(",", ":")))
+
+    def _show_error(self, message: str) -> None:
+        if self.settings.diagnostics:
+            _LOG.error("live_session_error %s", message)
+        self._has_error = True
+        self.connection.setText("Camera session failed")
+        self.recognition_status.setText("Recognition unavailable")
+        self.error.setText(message)
+        self.error.show()
+
+    def _finished(self) -> None:
+        self.timer.stop()
+        self.validation.finish(interrupted=True)
+        self._refresh()
+        self.validation.set_camera_ready(False)
+        worker, self._worker = self._worker, None
+        worker.deleteLater()
+        self.preview.clear()
+        self.current.setText("—")
+        self.gesture_details.setText("Gesture type —  ·  Raw model score —")
+        self.metrics.setText("Detected hands: —    ·    Processing FPS: —")
+        if not self._has_error:
+            self.connection.setText("Camera off")
+            self.recognition_status.setText("Start the camera to recognize a sign.")
+        self.start.setEnabled(True)
+        self.stop.setEnabled(False)
+        self.vocabulary.setEnabled(True)
+        self.idle.emit()
+
+    def resizeEvent(self, event) -> None:
+        self.panels.setOrientation(Qt.Orientation.Horizontal if event.size().width() >= 760 else Qt.Orientation.Vertical)
+        super().resizeEvent(event)

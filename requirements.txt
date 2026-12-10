@@ -1,0 +1,18 @@
+# Computer vision and numerical processing
+# MediaPipe depends on the contrib distribution, which provides the cv2 module.
+opencv-contrib-python>=4.12,<5
+mediapipe>=1.2.3,<2
+numpy>=2,<3
+# Offline video decoding and presentation timestamps
+av>=16,<18
+
+# Sign classification and model persistence
+scikit-learn>=1.6,<2
+joblib>=1.4,<2
+
+# Desktop interface
+PySide6>=6.7,<7
+
+# Testing and packaging
+pytest>=8,<10
+PyInstaller>=6,<7

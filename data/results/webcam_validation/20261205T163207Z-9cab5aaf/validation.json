@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "model_sha256": "8ad1f4a1a9dc3ad3023ea9df33a4115f9897d6d9fe66d5df6b2d40c221902328",
+  "recording_count": 7,
+  "selected_count": 2,
+  "outcomes": {
+    "match": 1,
+    "preview_only": 3,
+    "pending": 2,
+    "no_hand": 1
+  },
+  "by_participant": {
+    "p-e808634c340d": {
+      "match": 1,
+      "preview_only": 1,
+      "pending": 1
+    },
+    "p-0569443029ca": {
+      "no_hand": 1,
+      "preview_only": 1,
+      "pending": 1
+    }
+  },
+  "recordings": [
+    {
+      "file": "ash_alpha.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "B",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": "81c6fea68df8b31ad88be2d7b660a125b3fffadd0a12266f9e1a3ca85ea93039",
+      "status": "match",
+      "video_error": null,
+      "selection": {
+        "frame": {
+          "frame_index": 39,
+          "timestamp_ms": 1375,
+          "source_pts": 123831,
+          "time_base": [
+            1,
+            90000
+          ],
+          "timestamp_source": "media_pts"
+        },
+        "outcome": "match",
+        "detected_hands": 1,
+        "usable_hands": 1,
+        "predicted_label": "B",
+        "probabilities": {
+          "1": 0.1776823534085607,
+          "2": 0.15290995561409668,
+          "3": 0.09839163385046218,
+          "4": 0.1352689670777352,
+          "5": 0.12822838926544886,
+          "A": 0.06376456838684606,
+          "B": 0.1991843452383042,
+          "D": 0.04456978715854623
+        },
+        "match": true,
+        "false_positive": null,
+        "detail": null
+      }
+    },
+    {
+      "file": "ash_hello.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "HELLO",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": "HELLO is outside the saved static vocabulary.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "ash_index.mp4",
+      "participant_id": "p-e808634c340d",
+      "actual_label": "1",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": null,
+      "status": "pending",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "prachi_alpha.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "B",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": "e383638fb36a5cdb629a4883044b470cbc1c02135de8d85fca303cadff156172",
+      "status": "no_hand",
+      "video_error": null,
+      "selection": {
+        "frame": {
+          "frame_index": 62,
+          "timestamp_ms": 3101,
+          "source_pts": 279148,
+          "time_base": [
+            1,
+            90000
+          ],
+          "timestamp_source": "media_pts"
+        },
+        "outcome": "no_hand",
+        "detected_hands": 0,
+        "usable_hands": 0,
+        "predicted_label": null,
+        "probabilities": null,
+        "match": false,
+        "false_positive": null,
+        "detail": null
+      }
+    },
+    {
+      "file": "prachi_hello.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "HELLO",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": "HELLO is outside the saved static vocabulary.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "prachi_index.mp4",
+      "participant_id": "p-0569443029ca",
+      "actual_label": "1",
+      "take_number": null,
+      "metadata_source": "legacy_map",
+      "preview_only_reason": null,
+      "media_sha256": null,
+      "status": "pending",
+      "video_error": null,
+      "selection": null
+    },
+    {
+      "file": "WIN_20261204_10_02_17_Pro.mp4",
+      "participant_id": null,
+      "actual_label": null,
+      "take_number": null,
+      "metadata_source": null,
+      "preview_only_reason": "Filename must look like P1_digit1_01.mp4.",
+      "media_sha256": null,
+      "status": "preview_only",
+      "video_error": null,
+      "selection": null
+    }
+  ]
+}

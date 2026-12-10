@@ -1,0 +1,52 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Dataset files
+dataset/raw/
+dataset/processed/
+
+# Generated caches
+.cache/
+.pytest_cache/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary test files
+.pytest_tmp/
+
+
+# Logs
+*.log
+
+# Test caches
+.pytest_cache/
+.pytest_tmp/
+
+# Generated dataset inventory
+ALPHABET_DATASET_INVENTORY.csv
+
+# Temporary lock files
+*.lock
+

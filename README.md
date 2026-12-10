@@ -1,0 +1,142 @@
+# HandSign
+
+HandSign is an AI-powered real-time sign language recognition and translation system for Windows. The planned desktop app will read a webcam or a supported video source, recognize signs, and display readable text in an independent floating overlay. Dynamic sign recognition and continuous translation are long-term goals.
+
+## Live Recognition
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition
+~~~
+
+In **Live Recognition**, choose a **Vocabulary** and click **Start Camera**. **All signs** runs both models for digits **1–5** and letters **A–Z**. When both a digit and a letter pass their checks, HandSign withholds the result. For similar poses such as **2** and **V**, click **Stop Camera**, select **Numbers only** or **Letters only**, and start again.
+
+Hold a pose steady until it appears in the recognized sequence. Release it before repeating it. The screen shows the accepted gesture, its type, its mean raw model score, and the detected hand count. J and Z are marked provisional in the current gesture and the sequence. ISL J and Z require movement.
+
+The default live settings require 240 ms of supporting evidence and allow interruptions up to 150 ms. The eight-class score floor is 0.30. The alphabet model has a separate floor of 0.65, with 0.55 for Y based on the RealSign validation scores. Use `--live-min-support-ms`, `--live-max-gap-ms`, and `--live-min-model-score` to adjust the shared settings. A higher score floor also applies to alphabet votes. Scores are uncalibrated. An unfamiliar pose can still produce a supported label.
+
+Both **All signs** and **Letters only** evaluate the alphabet model on each usable pose when the model is available. A qualifying alphabet-only letter can take precedence over an eight-class **A**, **B**, or **D** vote. For shared letters, a qualifying eight-class vote takes priority, and an alphabet vote must still pass the same hand-count and pose checks plus its own score cutoff. Each frame contributes at most one candidate. Recorded Video Analysis uses the eight-class model.
+
+### Live diagnostics
+
+From the project directory, run the diagnostic mode and save the console output in PowerShell.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-diagnostics 2>&1 | Tee-Object -FilePath .\live-recognition.log
+~~~
+
+In the **Live Recognition** tab, click **Start Camera**, reproduce the issue, then stop the camera. A live trace begins with `live_session`. Each `live_frame` records the hand count, MediaPipe handedness and track IDs, feature status, both model votes when available, the routed model, and the rejection or stabilization reason. Match `time_ms` to `live_display` to see what the UI showed. The log records landmark counts while keeping camera frames and landmark coordinates out of the log.
+
+### Live validation
+
+Start the camera, choose a prompt under **Live validation**, click **Start Trial**, perform the pose or scenario, and click **Stop Trial**. Prompts follow the active vocabulary and each export records that vocabulary. Include holds, no-hands trials, and neutral or out-of-vocabulary poses. **Results & Export** shows the trial log, per-gesture counts and confusion matrix. CSV saves one row per trial. JSON includes the report and accepted events. Export before closing HandSign to keep the session.
+
+The first stabilized event supplies the trial's displayed prediction, hand count and mean raw model score. A supported trial is correct when every accepted event matches the chosen gesture. Trials with multiple accepted labels count as incorrect, and completed static trials with no prediction stay in the accuracy denominator. Negative controls count acceptances of supported labels as false acceptances. Transitions and quick changes report the observed sequence. Interrupted or empty trials are excluded from accuracy. Frame counts report eligible votes, incorrect eligible votes and withheld frames before temporal stabilization.
+
+## Collect static webcam examples
+
+Use this for the planned **C, E, F and G** expansion. Close Live Recognition or click **Stop Camera** before opening the collector. Follow the reference forms and keep all signing fingers and wrists in frame. Use even front lighting and a front-facing camera. In this prompt set C uses one hand and E, F and G use two. [ISLRTC alphabet reference](https://cdnbbsr.s3waas.gov.in/s3f7e2b2b75b04175610e5a00c1e221ebb/uploads/2025/06/202506021220778202.pdf)
+
+Record short sessions under a stable pseudonymous signer ID. Keep the name and consent record privately and pass only its reference. The example values below are placeholders. Use the same signer and consent reference on the second session and change the session ID.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m dataset capture-static --signer P01 --session S01 --consent-ref consent-p01
+.\.venv\Scripts\python.exe -B -m dataset capture-static --signer P01 --session S02 --consent-ref consent-p01
+~~~
+
+1. Form the displayed letter. Press **Space** to freeze the hand pose.
+2. Check the pose against the prompt and reference. Press **Enter** to save or **R** to discard. The tool checks hand count and feature usability when you save.
+3. Lower and reform your hands for each new take. Save three takes of each letter per session. Press **N** to move to the next letter and **Esc** to finish.
+4. Repeat in the second session. Change the distance or lighting slightly. Aim for five usable takes per signer and letter after validation.
+5. Keep the automatically saved PNG and manifest together under `dataset/raw/webcam-static/`. Prepare features and quality reports with the command below. Give subsequent exports a new output name.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m dataset prepare-webcam --output dataset/processed/webcam_static_v1
+~~~
+
+A first two-session rehearsal gives one signer 24 photos. For a first signer-disjoint study, aim for six signers completing both sessions. Record 36 photos per new letter across the six signers, and keep at least 30 usable photos per letter with five from each signer. Review `reports/validation.json` for rejected media and `manifests/splits.json` for signer grouping, near-duplicate links and class coverage. An independent comparison of the previous eight gestures also needs fresh takes from the validation and test signers. To collect them, use the same commands with `--labels 1 2 3 4 5 A B D`.
+
+## Recorded video analysis
+
+From the project directory, launch HandSign's recorded-video screen in PowerShell.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --recorded-video
+~~~
+
+Select **Choose video**, open a local video, and use **Play**, **Pause**, **Replay** or the position slider to preview it. Select **Analyse Video** for the static sign sequence, timestamped events, raw model scores, uncertain intervals and processing summary. **Cancel analysis** stops at a safe point between frames.
+
+AVI, MKV, MOV, MP4 and WebM containers have been tested with sample codecs. Playback depends on the encoded streams. If PySide6 is missing from your virtual environment, install the existing desktop dependency with `.\.venv\Scripts\python.exe -m pip install -c requirements.txt PySide6`.
+
+## Hand tracking preview
+
+HandSign opens webcam index 0 and requests 640 × 480 by default. The OpenCV preview shows up to two hands, each with 21 landmarks, finger connections, a session ID, and a handedness label. The percentage next to Left or Right is MediaPipe's handedness confidence. The status line shows the actual frame dimensions, measured FPS, and visible hand count. Focus the preview and press **Esc**, or close its window, to release the camera. [Project status](PROJECT_STATUS.md)
+
+## Run on Windows 11
+
+Use 64-bit Python 3.12. In PowerShell, create an environment from the project root if `.venv` is missing.
+
+```powershell
+py -3.12 -m venv .venv
+```
+
+In VS Code, select `.venv\Scripts\python.exe` with **Python: Select Interpreter**. Install the Phase 3 dependencies in the virtual environment.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -c requirements.txt opencv-contrib-python numpy mediapipe pytest
+```
+
+Download the model bundle once and then run the preview. [Model download and checksum](model/assets/README.md)
+
+```powershell
+.\.venv\Scripts\python.exe .\main.py
+```
+
+Use the camera index for your device and a resolution it supports. OpenCV may use a different resolution if the camera cannot provide the one requested.
+
+```powershell
+.\.venv\Scripts\python.exe .\main.py --camera-index 0 --width 1280 --height 720
+.\.venv\Scripts\python.exe .\main.py --camera-only
+.\.venv\Scripts\python.exe .\main.py --help
+```
+
+The palm detection, hand presence, and MediaPipe tracking thresholds default to 0.5. Set them with `--min-detection-confidence`, `--min-presence-confidence`, and `--min-tracking-confidence`. Each accepts a value from 0 to 1.
+
+Each tracked hand exposes `hand.observation.landmarks`, a tuple of 21 points ordered by ID. MediaPipe normalizes x and y by the image dimensions and uses wrist-relative depth for z. `HandObservation.normalized_pose()` converts these points to a wrist-centered, scale-normalized pose using the frame's aspect ratio. IDs are local to a preview session.
+
+## Feature debugging
+
+```powershell
+.\.venv\Scripts\python.exe .\main.py --width 1280 --height 720 --debug-features
+```
+
+The optional rows show each hand's state estimates from thumb to little finger, the index and middle PIP joint angles in degrees, and the movement direction on screen. `E` means extended, `F` folded, `P` partially bent, and `?` unavailable. Bend a finger, rotate your palm, and move your hand to see the estimates update. Run the preview without the flag to use the standard tracking view.
+
+For programmatic use, create one `FeatureExtractor` per tracking session and call `extract(tracked_hands, frame_width=width, frame_height=height, timestamp_ms=timestamp)` for each frame, including empty detections. Use monotonic timestamps in milliseconds from the same clock as the tracking stream. The result contains timestamped hand records and an optional two-hand relationship. Original landmarks remain available through each record's `source.observation.landmarks`.
+
+If the camera fails to open, check the index, close other apps using it, and verify **Settings → Privacy & security → Camera → Let desktop apps access your camera**.
+
+## Testing
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+The automated tests exercise the camera and preview with simulated devices, landmark handling with fixture data, and the installed model with a blank image. For a hardware check, use even lighting and start with both hands out of view. Show your right hand, then your left hand, then both. Check that the count, labels, and connections follow your hands. Move them slowly and briefly obscure one hand to observe ID recovery. Press **Esc**, then restart the preview to confirm the camera reopens. If you have a removable webcam, unplug it during capture to check stream error handling.
+
+## Project layout
+
+| Location | Responsibility |
+| --- | --- |
+| `main.py` | Parses camera options, configures logging, and starts the preview. |
+| `config/` | Holds application settings and camera defaults. |
+| `camera/` | Owns live webcam capture and camera resource management. |
+| `video_processing/` | Validates frames, measures FPS, and displays camera frames with optional annotations. |
+| `hand_tracking/` | Runs MediaPipe inference, exposes normalized landmark data, associates observations with IDs, and draws the tracking annotations. |
+| `recognition/` | Classifies signs and represents predictions. |
+| `dataset/` | Holds raw captures, processed data, and dataset guidance. |
+| `model/` | Holds the downloaded Hand Landmarker model, training code, and local model artifacts. |
+| `translation/` | Builds text from predictions and manages sentence state. |
+| `overlay/` | Provides the floating desktop window and its controls. |
+| `utils/` | Holds shared utilities, starting with console logging. |
+| `hand_features/` | Extracts single-hand geometry, two-hand relationships, and timestamped movement features. |
+| `tests/` | Covers camera lifecycle, tracking, landmark geometry, and temporal feature extraction. |

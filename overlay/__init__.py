@@ -1,0 +1,1 @@
+"""Floating desktop overlay."""

@@ -1,0 +1,114 @@
+"""Offline commands for static sign training, evaluation, and video analysis."""
+
+import argparse
+import csv
+import json
+import sys
+from contextlib import redirect_stdout
+from dataclasses import asdict
+from pathlib import Path
+
+from recognition.classifier import StaticClassifier
+from recognition.sign_events import DEFAULT_STABILIZATION, StabilizationOptions
+from recognition.static_features import read_feature_rows
+
+DEFAULT_DATASET = Path("dataset/processed/static_digits")
+DEFAULT_MODEL = Path("model/trained/static_digits")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for action in ("train", "evaluate"):
+        command = commands.add_parser(action)
+        command.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+        command.add_argument("--seed", type=int)
+        command.add_argument("--class", dest="classes", action="append", default=[],
+                             help="Include a particular static label. Repeat to select a vocabulary.")
+        command.add_argument("--min-samples-per-class", type=int,
+                             help="Minimum usable samples per selected class (default: 3).")
+        if action == "train":
+            command.add_argument("--output", type=Path, default=DEFAULT_MODEL)
+    alphabet = commands.add_parser(
+        "train-alphabet", help="Train and evaluate the offline RealSign A-Z baseline.",
+        argument_default=argparse.SUPPRESS,
+    )
+    alphabet.add_argument("--dataset", type=Path, help="RealSign partition manifests (default: realsign_alphabet_v1).")
+    alphabet.add_argument("--archive", type=Path, help="Path to the original RealSign ZIP.")
+    alphabet.add_argument("--cache", type=Path, help="Root of the partition feature caches.")
+    alphabet.add_argument("--output", type=Path, help="New model directory (default: model/trained/static_alphabet_v1).")
+    alphabet.add_argument("--workers", type=int, help="Extraction and forest workers (default: 6).")
+    alphabet.add_argument("--seed", type=int, help="Forest random seed (default: 52).")
+    predict = commands.add_parser("predict")
+    predict.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    predict.add_argument("--features", type=Path, default=DEFAULT_DATASET / "static/features.csv")
+    predict.add_argument("--sample-id", required=True)
+    analyze = commands.add_parser(
+        "analyze-video", help="Emit timestamped frame predictions and stable static signs.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    analyze.add_argument("video", type=Path)
+    analyze.add_argument("--min-support-ms", type=int, default=DEFAULT_STABILIZATION.min_support_ms,
+                         help="Minimum time covered by supporting frames.")
+    analyze.add_argument("--min-support-frames", type=int, default=DEFAULT_STABILIZATION.min_support_frames,
+                         help="Minimum number of supporting frames.")
+    analyze.add_argument("--max-gap-ms", type=int, default=DEFAULT_STABILIZATION.max_gap_ms,
+                         help="Maximum interruption between supporting frames.")
+    analyze.add_argument("--max-frame-span-ms", type=int, default=DEFAULT_STABILIZATION.max_frame_span_ms,
+                         help="Maximum time a single frame can support a label.")
+    analyze.add_argument("--min-support-ratio", type=float, default=DEFAULT_STABILIZATION.min_support_ratio,
+                         help="Minimum fraction of the event covered by supporting frames.")
+    analyze.add_argument("--min-model-score", type=float, default=DEFAULT_STABILIZATION.min_model_score,
+                         help="Minimum raw, uncalibrated model score for a supporting frame.")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "analyze-video":
+            from recognition.video_analysis import analyze_video
+
+            options = StabilizationOptions(
+                min_support_ms=args.min_support_ms,
+                min_support_frames=args.min_support_frames,
+                max_gap_ms=args.max_gap_ms,
+                max_frame_span_ms=args.max_frame_span_ms,
+                min_support_ratio=args.min_support_ratio,
+                min_model_score=args.min_model_score,
+            )
+            analysis = analyze_video(args.video, stabilization=options)
+            json.dump(asdict(analysis), sys.stdout, indent=2, allow_nan=False)
+            print()
+            return 0 if analysis.complete else 1
+        if args.command == "predict":
+            model = StaticClassifier.load(args.model)
+            rows = read_feature_rows(args.features, model.hand_counts, sample_id=args.sample_id)
+            if args.sample_id not in rows:
+                raise ValueError(f"Sample ID is missing from the feature CSV: {args.sample_id}.")
+            result = asdict(model.predict(model.columns, rows[args.sample_id][1]))
+        elif args.command == "train-alphabet":
+            from recognition.alphabet_training import train_alphabet
+
+            options = vars(args).copy()
+            del options["command"]
+            with redirect_stdout(sys.stderr):
+                result = train_alphabet(**options)
+        else:
+            try:
+                from recognition.training import DEFAULT_MIN_SAMPLES, DEFAULT_SEED, evaluate, load_static_dataset, train
+            except ModuleNotFoundError as error:
+                if error.name != "sklearn":
+                    raise
+                raise ValueError("Install the scikit-learn dependency from requirements.txt.") from error
+            minimum = DEFAULT_MIN_SAMPLES if args.min_samples_per_class is None else args.min_samples_per_class
+            data = load_static_dataset(args.dataset, tuple(args.classes), minimum)
+            seed = DEFAULT_SEED if args.seed is None else args.seed
+            if args.command == "train":
+                result = train(data, args.output, seed)
+            else:
+                result = evaluate(data, seed)
+    except (OSError, csv.Error, ValueError, KeyError, TypeError) as error:
+        parser.exit(1, f"{error}\n")
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
