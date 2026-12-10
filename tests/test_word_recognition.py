@@ -14,7 +14,7 @@ from dataset import dynamic_webcam as capture
 from recognition import live_recognition as live
 from recognition.__main__ import main as recognition_cli
 from recognition.word_recognition import (
-    TEMPORAL_WORD_PROFILE, WORDS, WordModel, WordSegmenter, WordTemplate, assess_word_window, word_clips,
+    PHASE_WORD_PROFILE, TEMPORAL_WORD_PROFILE, WORDS, WordModel, WordSegmenter, WordTemplate, assess_word_window, word_clips,
 )
 from recognition.word_training import train_words
 from tests.test_hand_features import make_hand
@@ -142,6 +142,63 @@ def test_temporal_return_requires_an_excursion_and_holds_result_until_release():
     assert word_clips(still, aspect=0.75, profile=TEMPORAL_WORD_PROFILE) == ()
     short = take("HELLO", hand_ms=200)
     assert word_clips(short.frames, aspect=0.75, profile=TEMPORAL_WORD_PROFILE) == ()
+
+
+def test_phase_return_with_changing_hand_count_requires_visible_return():
+    support = make_hand(2, x=0.75, y=0.85)
+    raised = make_hand(y=0.20)
+    lowered = make_hand(y=0.85)
+    frames = []
+    for time_ms in range(0, 1_600, 40):
+        hands = (support,)
+        if 200 <= time_ms < 520:
+            hands += (raised,)
+        elif time_ms >= 840:
+            hands += (lowered,)
+        frames.append(capture.Frame(time_ms, hands))
+    assert word_clips(frames, aspect=0.75, profile=TEMPORAL_WORD_PROFILE) == ()
+    assert word_clips(frames[:21], aspect=0.75, profile=PHASE_WORD_PROFILE) == ()
+    result, = word_clips(frames, aspect=0.75, profile=PHASE_WORD_PROFILE)
+    assert result.end_ms == 1_080 and result.hands == 2
+
+
+def test_lowered_then_clear_boundary_needs_real_blank_frames_and_rearms_once():
+    def hand_at(time_ms):
+        return (make_hand(y=0.28 if time_ms < 360 else 0.78),) if time_ms < 720 else ()
+
+    frames = tuple(capture.Frame(t, hand_at(t)) for t in range(0, 1_200, 40))
+    assert word_clips(frames[:26], aspect=0.75, profile=PHASE_WORD_PROFILE) == ()
+    assert word_clips(frames[:27], aspect=0.75, profile=TEMPORAL_WORD_PROFILE) == ()
+    failed_camera = tuple(replace(f, valid=bool(f.hands)) for f in frames)
+    assert word_clips(failed_camera, aspect=0.75, profile=PHASE_WORD_PROFILE) == ()
+    detector = WordSegmenter(profile=PHASE_WORD_PROFILE)
+    boundaries = []
+    for offset in (0, 1_200):
+        for f in frames:
+            if detector.update(f.timestamp_ms + offset, f.hands, aspect=0.75):
+                boundaries.append((detector.boundary, f.timestamp_ms))
+    assert boundaries == [("lowered_then_clear", 1_040)] * 2
+
+
+@pytest.mark.parametrize("two", (False, True))
+def test_phase_model_preserves_duration_and_never_emits_control_references(tmp_path, two):
+    held, = clips(take("HELLO", two=two))
+    moving, = clips(take("THANK YOU", shape="move", two=two))
+    templates = tuple(WordTemplate(label, sample.hands, sample.features, sample.end_ms - sample.start_ms)
+                      for label, sample in (("HELLO", held), ("THANK YOU", moving)))
+    control = replace(templates[0], label="OTHER")
+    model = WordModel(templates, 1.6, profile=PHASE_WORD_PROFILE, controls=(control,))
+    (tmp_path / "model.json").write_text(json.dumps(model.document()))
+    loaded = WordModel.load(tmp_path)
+    assert loaded.labels == ("HELLO", "THANK YOU")
+    assert loaded.predict(held).label is None and loaded.predict(held).reason == "word_control_match"
+    assert loaded.predict(moving).label == "THANK YOU"
+    if two:
+        assert loaded.predict(replace(moving, features=moving.features[::-1])).label == "THANK YOU"
+    faster = replace(moving, end_ms=moving.start_ms + (moving.end_ms - moving.start_ms) // 2)
+    assert loaded.predict(faster).distance > loaded.predict(moving).distance
+    with pytest.raises(ValueError, match="duration"):
+        WordModel((replace(templates[0], duration_ms=None), templates[1]), 1.6, profile=PHASE_WORD_PROFILE)
 
 
 def test_word_collection_reuses_recorder_and_preserves_multiword_label(tmp_path, monkeypatch):

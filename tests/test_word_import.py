@@ -17,7 +17,8 @@ from dataset.word_import import Sequence, import_words, load_entries, load_revie
 from dataset.word_sources import Annotation, WordVideo, include_annotations, public_videos, read_annotations, source_videos
 from recognition.__main__ import main as recognition_cli
 from recognition import word_training
-from recognition.word_recognition import MAX_WORD_DISTANCE, TEMPORAL_WORD_PROFILE, WordDecision, WordModel
+from recognition.word_audit import compare_word_models
+from recognition.word_recognition import MAX_WORD_DISTANCE, PHASE_WORD_PROFILE, TEMPORAL_WORD_PROFILE, WordDecision, WordModel
 from recognition.word_training import train_online_words
 from tests.test_word_recognition import make_model, take
 
@@ -225,6 +226,30 @@ def test_online_fit_requires_review_by_default_and_uses_real_split_rules(tmp_pat
     ] == [row["take_id"] for row in temporal["testing"]["trials"]]
     assert temporal["testing"]["false_acceptance_rate"] == temporal["testing"]["false_rejection_rate"] == 0
     assert WordModel.load(temporal_output).profile == TEMPORAL_WORD_PROFILE
+    phases_dir = tmp_path / "phases"
+    phase = train_online_words(prepared, phases_dir, labels, publisher_baseline=True, profile=PHASE_WORD_PROFILE,
+                               compare_model=temporal_output)
+    train_ids = {entry.id for entry in load_entries(prepared) if entry.split == "training"}
+    provenance = phase["template_sources"] + phase["control_sources"]
+    assert len(provenance) == len(train_ids) == len({row["take_id"] for row in provenance})
+    assert {row["take_id"] for row in provenance} == train_ids
+    assert [c["label"] for c in phase["control_sources"]] == ["OTHER"]
+    assert recognition_cli(["compare-words", "--dataset", str(prepared), "--models",
+                            str(output), str(temporal_output), str(phases_dir)]) == 0
+    comparison = json.load(StringIO(capsys.readouterr().out))
+    assert len(comparison["held_out_video_sha256"]) == 3
+    assert len(comparison["models"]) == 3
+    for item in comparison["models"]:
+        assert item["first_80_percent"]["fraction"] == 0.8
+        assert item["first_80_percent"]["by_word"]["HELLO"]["checked"] == 1
+        assert item["isolated"]["by_detected_hands"]["1"]["target_clips"] == 2
+        assert item["isolated"]["known_held_out_groups"]["target_clips"] == 0
+        assert item["live_replay"]["with_segment"] == 0
+    altered = json.loads((phases_dir / "evaluation.json").read_text())
+    altered["paired_baseline"]["shared_testing_videos"][0]["sha256"] = "0" * 64
+    (phases_dir / "evaluation.json").write_text(json.dumps(altered))
+    with pytest.raises(ValueError, match="hashes differ"):
+        compare_word_models(prepared, [temporal_output, phases_dir])
     for entry in load_entries(prepared):
         save_review(prepared, entry, "accepted")
     curated = train_online_words(prepared, tmp_path / "curated", labels)
@@ -272,3 +297,34 @@ def test_temporal_validation_cutoffs_include_unknowns_from_live_replay(monkeypat
     streaming[:] = [("exact", "OTHER", prediction("HELLO", 0.0))]
     fitted = word_training._calibrate_temporal(candidate, [])
     assert fitted.disabled_labels == {"HELLO"}
+
+
+def test_phase_calibration_counts_validation_prefixes_and_replay_controls(monkeypatch):
+    from recognition.word_training import Trial, _calibrate_phases
+    from tests.test_word_recognition import clips
+
+    clip, = clips(take("HELLO"))
+    model = WordModel(tuple(replace(t, duration_ms=760) for t in make_model().templates), 1.6,
+                      profile=PHASE_WORD_PROFILE)
+    def trial(label, score):
+        recording = replace(clip, frames=score)
+        return Trial(str(score), label, (recording,), {"window_ms": (clip.start_ms, clip.end_ms)}, (recording,))
+
+    votes = {20: "HELLO", 60: "HELLO", 51: "HELLO", 52: "HELLO",
+             30: "THANK YOU", 70: "THANK YOU", 50: "THANK YOU"}
+    def predict(window):
+        label = votes[window.frames]
+        return WordDecision(label, label, window.frames / 100, None, None, "recognized")
+    monkeypatch.setattr(model, "predict", predict)
+    validation = [trial("HELLO", 20), trial("HELLO", 60), trial("THANK YOU", 30), trial("THANK YOU", 70),
+                  replace(trial("OTHER", 50), clips=())]
+    calibrated = _calibrate_phases(model, validation, [trial("HELLO", 51), trial("HELLO", 52)])
+    assert calibrated.label_limits == {"HELLO": 0.2, "THANK YOU": 0.3}
+
+
+def test_phase_fit_rejects_known_group_crossing_even_if_publisher_assigned_splits(tmp_path):
+    a = _record(tmp_path, "a", "HELLO", split="training", group="session-a")
+    b = _record(tmp_path, "b", "HELLO", split="testing", group="session-a")
+    entries = partition_videos([a, b])
+    with pytest.raises(ValueError, match="recording group crosses"):
+        word_training._check_word_groups(entries)

@@ -84,24 +84,31 @@ def _displacement(reference: tuple[Palm, ...], current: tuple[Palm, ...]) -> flo
 class RestBoundary:
     """Detect a return to the observed initial rest position after a hand excursion."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, track_height: bool = False) -> None:
         self._reference: tuple[Palm, ...] = ()
         self._anchored = False
         self._anchor_since = 0
         self._away_since: int | None = None
         self._departed = False
         self._returned_since: int | None = None
+        self.height = LoweringBoundary() if track_height else None
+        self.boundary = "returned_to_rest"
 
     def pause(self) -> None:
         if not self._anchored:
             self._reference = ()
         self._away_since = self._returned_since = None
+        if self.height is not None:
+            self.height.pause()
 
     def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float) -> bool:
         palms = tuple(_palm(hand, aspect) for hand in hands)
         if not palms or any(scale < MIN_PALM_SCALE for _, scale in palms):
             self.pause()
             return False
+        if self.height is not None and self.height.update(time_ms, palms):
+            self.boundary = "lowered_to_rest"
+            return True
         distance = _displacement(self._reference, palms)
         if not self._anchored:
             if distance is None or distance > 0.70:
@@ -122,6 +129,47 @@ class RestBoundary:
         if self._returned_since is None:
             self._returned_since = time_ms
         return time_ms - self._returned_since >= 280
+
+
+class LoweringBoundary:
+    """Track the highest visible palm even as the other hand enters or leaves."""
+
+    def __init__(self) -> None:
+        self._start: Palm | None = None
+        self._highest_y: float | None = None
+        self._max_hands = 0
+        self._lifted_since: int | None = None
+        self._returned_since: int | None = None
+        self._lifted = False
+        self.lowered = False
+
+    def pause(self) -> None:
+        self._lifted_since = self._returned_since = None
+
+    def update(self, time_ms: int, palms: tuple[Palm, ...]) -> bool:
+        center, scale = min(palms, key=lambda palm: palm[0][1])
+        if self._start is None:
+            self._start = center, scale
+        y = float(center[1])
+        self._highest_y = y if self._highest_y is None else min(self._highest_y, y)
+        self._max_hands = max(self._max_hands, len(palms))
+        anchor, unit = self._start
+        self.lowered = y - self._highest_y >= 2 * unit
+        lift = (anchor[1] - y) / unit
+        if lift >= 4:
+            if self._lifted_since is None:
+                self._lifted_since = time_ms
+            self._lifted |= time_ms - self._lifted_since >= 120
+        else:
+            self._lifted_since = None
+        # A disappearing active hand can leave just the resting support hand in view.
+        # Require the full observed hand count during the return dwell.
+        if not self._lifted or lift > 1 or len(palms) != self._max_hands:
+            self._returned_since = None
+            return False
+        if self._returned_since is None:
+            self._returned_since = time_ms
+        return time_ms - self._returned_since >= 240
 
 
 def pose_and_path_distance(left: np.ndarray, right: np.ndarray) -> float:

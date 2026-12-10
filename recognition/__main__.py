@@ -55,6 +55,9 @@ def main(argv: list[str] | None = None) -> int:
     words.add_argument("--compare-model", type=Path, help="Replay a saved word model on the identical held-out clips.")
     words.add_argument("--output", type=Path, help="New word model directory (default: word_signs_v1).")
     words.add_argument("--labels", nargs="+", type=str.upper, choices=WORDS, help="Words to fit (default: all ten).")
+    compare = commands.add_parser("compare-words", help="Replay fitted public word models on their pinned test videos.")
+    compare.add_argument("--dataset", type=Path, required=True)
+    compare.add_argument("--models", type=Path, nargs="+", required=True)
     predict = commands.add_parser("predict")
     predict.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     predict.add_argument("--features", type=Path, default=DEFAULT_DATASET / "static/features.csv")
@@ -112,6 +115,10 @@ def main(argv: list[str] | None = None) -> int:
             options = vars(args).copy()
             del options["command"]
             result = train_dynamic(**options)
+        elif args.command == "compare-words":
+            from recognition.word_audit import compare_word_models
+
+            result = compare_word_models(args.dataset, args.models)
         elif args.command == "train-words":
             from recognition.word_training import train_online_words, train_words
 

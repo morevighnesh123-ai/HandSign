@@ -2,7 +2,7 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from math import inf, isfinite
 from pathlib import Path
@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 
 from hand_features.geometry import FINGERTIP_IDS
 from hand_tracking.landmarks import TrackedHand
+from recognition.word_phases import describe_phases, phase_distance
 from recognition.word_temporal import (
     MAX_TRACK_GAP_MS, MIN_PALM_SCALE, PALM_POINTS, RecordingFrame, RestBoundary, associate_hands, pose_and_path_distance,
 )
@@ -27,7 +28,8 @@ WORD_PROMPTS = (*WORDS, *WORD_CONTROLS)
 DEFAULT_WORD_MODEL = Path("model/trained/word_signs_v1")
 LEGACY_WORD_PROFILE = "legacy"
 TEMPORAL_WORD_PROFILE = "temporal"
-WORD_PROFILES = (LEGACY_WORD_PROFILE, TEMPORAL_WORD_PROFILE)
+PHASE_WORD_PROFILE = "phases"
+WORD_PROFILES = (LEGACY_WORD_PROFILE, TEMPORAL_WORD_PROFILE, PHASE_WORD_PROFILE)
 RELEASE_MS = 400
 _MAX_GAP_MS = 180
 _MIN_SIGN_MS = 360
@@ -104,7 +106,8 @@ class WordSegmenter:
     def __init__(self, *, profile: str = LEGACY_WORD_PROFILE) -> None:
         if profile not in WORD_PROFILES:
             raise ValueError("Unknown word recognition profile.")
-        self._temporal = profile == TEMPORAL_WORD_PROFILE
+        self._temporal = profile != LEGACY_WORD_PROFILE
+        self._phases = profile == PHASE_WORD_PROFILE
         self.boundary: str | None = None
         self.status = "word_clear_view"
         self._last_time = -1
@@ -115,7 +118,7 @@ class WordSegmenter:
         self._blank_since = -1
         self._blank_frames = 0
         self._rows: list[RecordingFrame] = []
-        self._rest = RestBoundary() if self._temporal else None
+        self._rest = RestBoundary(track_height=self._phases) if self._temporal else None
         self._missing_frames = self._pending_frames = 0
 
     def _reset(self) -> None:
@@ -125,7 +128,7 @@ class WordSegmenter:
         self._blank_since = -1
         self._blank_frames = 0
         self._missing_frames = self._pending_frames = 0
-        self._rest = RestBoundary() if self._temporal else None
+        self._rest = RestBoundary(track_height=self._phases) if self._temporal else None
 
     def _finish(self, aspect: float, *, boundary: str, rearm: bool) -> WordClip | None:
         if not self._rows:
@@ -139,7 +142,7 @@ class WordSegmenter:
         self._reset()
         self._armed = rearm
         self._awaiting_release = not rearm
-        if rearm:
+        if rearm or boundary == "lowered_then_clear":
             self._blank_since, self._blank_frames = blank
         self.boundary = boundary
         self.status = ("word_incomplete" if result.clip is None else
@@ -173,6 +176,11 @@ class WordSegmenter:
             if self._blank_since < 0:
                 self._blank_since = time_ms
             self._blank_frames += 1
+            if (self._rows and self._rest is not None and self._rest.height is not None
+                    and self._rest.height.lowered and self._blank_frames >= 3
+                    and 300 <= time_ms - self._blank_since < RELEASE_MS):
+                return self._finish(aspect, boundary="lowered_then_clear", rearm=False)
+            # A full uninterrupted release still rearms after an earlier event.
             if self._blank_frames < 3 or time_ms - self._blank_since < RELEASE_MS:
                 if self._rows:
                     self.status = "word_releasing"
@@ -196,7 +204,7 @@ class WordSegmenter:
         self._pending_frames = 0
         self.status = "word_collecting"
         if self._rest is not None and self._rest.update(time_ms, hands, aspect):
-            return self._finish(aspect, boundary="returned_to_rest", rearm=False)
+            return self._finish(aspect, boundary=self._rest.boundary, rearm=False)
         return None
 
 
@@ -218,10 +226,10 @@ def assess_word_window(frames: Iterable["Frame"], *, aspect: float, profile: str
         return WordEncoding(None, "low_hand_coverage")
     if rows[-1][0] - rows[0][0] > _MAX_SIGN_MS:
         return WordEncoding(None, "long_window")
-    max_gap = MAX_TRACK_GAP_MS if profile == TEMPORAL_WORD_PROFILE else _MAX_GAP_MS
+    max_gap = _MAX_GAP_MS if profile == LEGACY_WORD_PROFILE else MAX_TRACK_GAP_MS
     if any(right[0] - left[0] > max_gap for left, right in zip(rows, rows[1:])):
         return WordEncoding(None, "tracking_gap")
-    if profile == TEMPORAL_WORD_PROFILE:
+    if profile != LEGACY_WORD_PROFILE:
         return _encode_temporal(rows, aspect, len(window))
     return _encode(rows, aspect)
 
@@ -235,6 +243,7 @@ class WordTemplate:
     label: str
     hands: int
     features: NDArray[np.float64]
+    duration_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,20 +272,29 @@ def _distance(left: NDArray[np.float64], right: NDArray[np.float64]) -> float:
 class WordModel:
     def __init__(self, templates: tuple[WordTemplate, ...], distance_limit: float, *,
                  label_limits: dict[str, float] | None = None, profile: str = LEGACY_WORD_PROFILE,
-                 disabled_labels: Iterable[str] = ()) -> None:
+                 disabled_labels: Iterable[str] = (), controls: tuple[WordTemplate, ...] = ()) -> None:
         labels = {template.label for template in templates}
         if len(labels) < 2 or not labels <= set(WORDS) or not 0 <= distance_limit <= MAX_WORD_DISTANCE:
             raise ValueError("A word model needs at least two word labels and a valid distance limit.")
-        for template in templates:
+        if controls and (profile != PHASE_WORD_PROFILE or any(item.label not in WORD_CONTROLS for item in controls)):
+            raise ValueError("Control references must be withheld prompts in a phase model.")
+        for template in (*templates, *controls):
             data = template.features
             if (template.hands not in (1, 2) or data.shape != (2, _STEPS, _CHANNELS)
                     or not np.isfinite(data).all() or not np.isin(data[..., 0], (0, 1)).all()
                     or (data[:template.hands, :, 0].sum(axis=1) < 4).any() or data[template.hands:].any()):
                 raise ValueError("Invalid word template or hand count.")
         self.templates = templates
+        self.controls = controls
         if profile not in WORD_PROFILES:
             raise ValueError("Unknown word recognition profile.")
         self.profile = profile
+        self._phases = []
+        if profile == PHASE_WORD_PROFILE:
+            for template in (*templates, *controls):
+                if type(template.duration_ms) is not int or not _MIN_SIGN_MS <= template.duration_ms <= _MAX_SIGN_MS:
+                    raise ValueError("A phase template requires an observed complete window duration.")
+                self._phases.append((template, describe_phases(template.features[:template.hands])))
         self.distance_limit = distance_limit
         self.labels = tuple(label for label in WORDS if label in labels)
         self.disabled_labels = frozenset(disabled_labels)
@@ -291,8 +309,14 @@ class WordModel:
     def limit_for(self, label: str | None) -> float:
         return self.label_limits.get(label, self.distance_limit) if label is not None else self.distance_limit
 
-    def predict(self, clip: WordClip) -> WordDecision:
-        distances: dict[str, float] = {}
+    def template_distances(self, clip: WordClip) -> Iterator[tuple[WordTemplate, float]]:
+        """Yield compatible observed references for recognition and leave-group-out ranking."""
+        if self._phases:
+            observed = describe_phases(clip.features[:clip.hands])
+            for template, reference in self._phases:
+                if clip.hands == template.hands:
+                    yield template, phase_distance(observed, reference, clip.end_ms - clip.start_ms, template.duration_ms)
+            return
         compare = pose_and_path_distance if self.profile == TEMPORAL_WORD_PROFILE else _distance
         for template in self.templates:
             if clip.hands != template.hands:
@@ -301,7 +325,13 @@ class WordModel:
             if clip.hands == 2:
                 distance = min(distance, compare(clip.features, template.features[::-1]))
             if isfinite(distance):
-                distances[template.label] = min(distance, distances.get(template.label, inf))
+                yield template, distance
+
+    def predict(self, clip: WordClip) -> WordDecision:
+        distances = {}
+        for template, distance in self.template_distances(clip):
+            distances[template.label] = min(distance, distances.get(template.label, inf))
+        nearest_control = min(distances.pop(label, inf) for label in WORD_CONTROLS)
         ranked = sorted(distances, key=lambda label: (distances[label], label))
         if not ranked:
             return WordDecision(None, None, None, None, None, "incompatible_hand_tracks")
@@ -312,15 +342,23 @@ class WordModel:
             reason = "word_unknown"
         elif other is not None and other - score <= _MARGIN * other:
             reason = "word_ambiguous"
+        elif score >= (1 - _MARGIN) * nearest_control:
+            reason = "word_control_match"
         else:
             reason = "recognized"
         return WordDecision(best if reason == "recognized" else None, best, score, runner, other, reason)
 
     def document(self) -> dict:
-        document = {"version": 1, "task": "isl_words", "distance_limit": self.distance_limit, "templates": [
-            {"label": item.label, "hands": item.hands, "features": item.features.tolist()}
-            for item in self.templates
-        ]}
+        def encode(item: WordTemplate) -> dict:
+            row = {"label": item.label, "hands": item.hands, "features": item.features.tolist()}
+            if self._phases:
+                row["duration_ms"] = item.duration_ms
+            return row
+
+        document = {"version": 1, "task": "isl_words", "distance_limit": self.distance_limit,
+                    "templates": [encode(item) for item in self.templates]}
+        if self.controls:
+            document["controls"] = [encode(item) for item in self.controls]
         if self.label_limits:
             document["label_limits"] = self.label_limits
         if self.profile != LEGACY_WORD_PROFILE:
@@ -334,7 +372,9 @@ class WordModel:
         document = json.loads((path / "model.json").read_text(encoding="utf-8"))
         if document.get("version") != 1 or document.get("task") != "isl_words":
             raise ValueError("Choose a fitted HandSign word model.")
-        templates = tuple(WordTemplate(row["label"], row["hands"], np.asarray(row["features"], dtype=float))
-                          for row in document["templates"])
-        return cls(templates, float(document["distance_limit"]), label_limits=document.get("label_limits"),
-                   profile=document.get("profile", LEGACY_WORD_PROFILE), disabled_labels=document.get("disabled_labels", ()))
+        def decode(row: dict) -> WordTemplate:
+            return WordTemplate(row["label"], row["hands"], np.asarray(row["features"], dtype=float), row.get("duration_ms"))
+
+        return cls(tuple(map(decode, document["templates"])), float(document["distance_limit"]),
+                   label_limits=document.get("label_limits"), profile=document.get("profile", LEGACY_WORD_PROFILE),
+                   disabled_labels=document.get("disabled_labels", ()), controls=tuple(map(decode, document.get("controls", ()))))

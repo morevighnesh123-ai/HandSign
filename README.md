@@ -60,14 +60,24 @@ For a provisional offline comparison before manual review, run the trainer with 
 
 Use `--withheld` to review the 69 clips that failed the original encoder. The queue starts with training HELLO and THANK YOU, then validation, then test. The window shows both encoders' technical results as you mark the boundaries. Verify the form, sign completion, and camera angle in the original video before deciding. `audit-online-words` emits the queue as JSON.
 
-The local temporal candidate uses the same public videos. To run it or reproduce its paired evaluation, use these commands from the project folder. The training command needs a new output directory.
+Launch the fitted v3 candidate from the project folder. Rehearse **THANK YOU** first, then **HELLO**. Sign once and move both hands out of view for half a second before the next word.
 
 ~~~powershell
-& $handSignPython -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v2 --live-diagnostics
-& $handSignPython -B -m recognition train-words --dataset .\dataset\processed\words_online_v1 --publisher-baseline --profile temporal --compare-model .\model\trained\word_signs_online_v1 --output .\model\trained\word_signs_online_v2
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v3 --live-diagnostics
 ~~~
 
-Rehearse HELLO first and try THANK YOU as a second example. The candidate recognized 11/19 held-out isolated signs and 6/19 through the live boundaries. The test set supports an offline comparison. Webcam success is still unmeasured. [Paired evaluation](reports/word_dataset_findings.md#temporal-candidate)
+On the same 19 held-out targets, live replay recognized 3 with v1, 6 with v2 and 11 with v3. HELP was withheld on all three v3 clips and SORRY was recognized once. Webcam reliability remains unmeasured. The comparison command replays saved models and checks each prediction against its original report. [Confusion matrices and recording-group results](reports/word_dataset_findings.md#independent-audit-and-v3)
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m recognition compare-words --dataset .\dataset\processed\words_online_v1 --models .\model\trained\word_signs_online_v1 .\model\trained\word_signs_online_v2 .\model\trained\word_signs_online_v3
+~~~
+
+On a fresh checkout with the data prepared and v1 fitted, build the two subsequent candidates from the same public clips. Each training command writes to a new directory.
+
+~~~powershell
+& $handSignPython -B -m recognition train-words --dataset .\dataset\processed\words_online_v1 --publisher-baseline --profile temporal --compare-model .\model\trained\word_signs_online_v1 --output .\model\trained\word_signs_online_v2
+& $handSignPython -B -m recognition train-words --dataset .\dataset\processed\words_online_v1 --publisher-baseline --profile phases --compare-model .\model\trained\word_signs_online_v2 --output .\model\trained\word_signs_online_v3
+~~~
 
 For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP-or-folder>` for the INCLUDE greeting archives or their extracted directory. Supply `--include-index <folder>` to use local copies of `label_map_include.json`, `include_train.txt`, `include_val.txt`, and `include_test.txt`. To add another licensed source, use `--media` with `--annotations`, `--source`, `--release`, `--license`, and `--source-url`. The annotation CSV requires `video_id,label`. It also accepts `split,signer_id,recording_group,publisher_label`. Train a reviewed version after reviewing those clips. Use a new `--dataset` directory when expanding an import and `--reuse <previous-dataset>` for matching landmarks.
 

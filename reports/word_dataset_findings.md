@@ -101,3 +101,70 @@ Among encodable training videos, removing the video's own template left the orig
 The raw replay makes HELLO the first webcam rehearsal candidate. Rehearse THANK YOU second. HELP failed the replay protocol, and SORRY has one correct replay. Reliability on a webcam remains unverified for all four words.
 
 The local candidate and paired confusion matrices are in `model/trained/word_signs_online_v2/`. The full review queue is `dataset/processed/words_online_v1/withheld_review_queue.json`. All 176 original media SHA-256 values and all 63 INCLUDE split assignments matched the inventory.
+
+## Independent audit and v3
+
+Replaying the saved v1 and v2 models reproduced every saved validation and test decision, candidate score and confusion matrix. The 69 withheld clips had the reported technical causes, and v2 encoded 63 of them. The earlier conclusion about reliance on related recordings also reproduced. Review decisions are still pending for all 176 distinct videos.
+
+### What changed in Word Mode
+
+On validation, v2 produced a live segment on 12/21 target videos. Some complete publisher clips had only 367–401 ms between the last hand observation and the end of the video. The 400 ms release clock started at the first blank frame. In other clips the support hand entered or left while the signing hand rose and returned, breaking the original equal-hand-count rest comparison. Training and validation also contained internal tracking gaps longer than 300 ms.
+
+The v3 `phases` profile uses a 300 ms observed hand-free pause when preceded by a descent of at least two palm lengths. A full release still rearms the detector. It also follows the highest visible palm through a sustained rise and return. That return requires the full observed hand count during its dwell. Replay consumes the original frame stream as it arrives, with no padding or end-of-file event.
+
+Each reference summarizes observed hand shape, fingertip spacing and wrist travel in chronological thirds. The matcher also uses actual window duration and compares both assignments for two hands. The 71 target references each come from a different training video. For 15 HELLO and 13 THANK YOU templates, one causal segment started at the isolated window's onset and covered at least 70% of it. Using this endpoint reduces the difference in trailing rest between training and live recognition. Explicit human review bounds take precedence.
+
+The matcher uses 39 other training videos as rejection references. A control can veto a supported word when the distances are too close. Word cutoffs use validation matches in both protocols, with a penalty for accepting the first 60% of a sign and a ceiling from competing signs and unknown controls. These probes never become training examples. In a development comparison, a duration-based veto discarded several complete THANK YOU clips, so v3 uses duration as a continuous cost. With its final settings v3 recognized 18/21 isolated validation targets and 14/21 through live segmentation. It rejected 11/11 validation controls in both protocols and 20/21 validation prefixes.
+
+### Frozen test comparison
+
+Each column uses the same 19 publisher-labeled targets and 10 unknown controls. All known recording groups and all video hashes are disjoint across partitions. INCLUDE retains its official splits and lacks recording-group IDs. The historical test results were already available before this audit. Candidate selection used training and validation, and the v3 cutoffs were frozen before its test replay.
+
+| Held-out measure | v1 | v2 | v3 |
+| --- | ---: | ---: | ---: |
+| Isolated target accuracy | 7/19 (36.8%) | 11/19 (57.9%) | 11/19 (57.9%) |
+| Live replay target accuracy | 3/19 (15.8%) | 6/19 (31.6%) | 11/19 (57.9%) |
+| Targets yielding a live segment | 3/19 (15.8%) | 10/19 (52.6%) | 14/19 (73.7%) |
+| Target decisions agreeing between protocols | 15/19 | 14/19 | 17/19 |
+| Isolated false rejections | 12/19 | 8/19 | 8/19 |
+| Live replay false rejections | 16/19 | 13/19 | 8/19 |
+| Unknown false accepts, isolated / replay | 0/10 / 0/10 | 0/10 / 0/10 | 0/10 / 0/10 |
+| First-60% probes withheld | 13/19 | 16/19 | 19/19 |
+| First-80% probes withheld, post-fit sensitivity check | 14/19 | 10/19 | 8/19 |
+
+The prefix rows include probes that failed encoding. At 60% there were 12 encodable prefixes for v1 and all 19 for v2 and v3. At 80% the counts were 11, 19 and 19. V3 accepted 11 of those longer prefixes, including six THANK YOU clips. Truncation can remove trailing rest or part of a sign. The sources contain zero independently annotated incomplete-sign controls. A segment means that the detector delivered an encodable window before the video ended. Human confirmation of its boundaries is pending. No clip produced multiple live segments. The events delivered by the live application matched the replay report on all 29 videos for all three models.
+
+**Confusion matrices.** Each cell gives counts in v1 / v2 / v3 order. “Withheld” includes absent segments and classifier rejections. The diagonal divided by the row's video count gives per-word accuracy.
+
+| Protocol | True label (videos) | HELLO | THANK YOU | HELP | SORRY | Withheld |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Isolated | HELLO (6) | 0/3/4 | 0/0/0 | 0/0/0 | 0/0/0 | 6/3/2 |
+| Isolated | THANK YOU (7) | 0/0/0 | 3/5/6 | 0/0/0 | 0/0/0 | 4/2/1 |
+| Isolated | HELP (3) | 0/0/0 | 0/0/0 | 3/2/0 | 0/0/0 | 0/1/3 |
+| Isolated | SORRY (3) | 0/0/0 | 0/0/0 | 0/0/0 | 1/1/1 | 2/2/2 |
+| Isolated | Unknown (10) | 0/0/0 | 0/0/0 | 0/0/0 | 0/0/0 | 10/10/10 |
+| Live replay | HELLO (6) | 0/3/4 | 0/0/0 | 0/0/0 | 0/0/0 | 6/3/2 |
+| Live replay | THANK YOU (7) | 0/0/0 | 2/2/6 | 0/0/0 | 0/0/0 | 5/5/1 |
+| Live replay | HELP (3) | 0/0/0 | 0/0/0 | 0/0/0 | 0/0/0 | 3/3/3 |
+| Live replay | SORRY (3) | 0/0/0 | 0/0/0 | 0/0/0 | 1/1/1 | 2/2/2 |
+| Live replay | Unknown (10) | 0/0/0 | 0/0/0 | 0/0/0 | 0/0/0 | 10/10/10 |
+
+- **HELLO.** All four v3 live successes came from INCLUDE. Both Amrita test clips ranked HELLO first in isolation but exceeded the cutoff, and neither produced a live segment.
+- **THANK YOU.** Live segmentation reached 7/7 test clips, up from 3/7 under v2. Six were accepted in each v3 protocol. Two INCLUDE clips exchanged outcomes when live segmentation changed the endpoint.
+- **HELP.** The v2 isolated regression was a rejection. The missed clip ranked HELP first at 1.542 against a limit of 1.227, with HELLO close behind at 1.588. All three v3 isolated clips also ranked HELP first. Their distances (0.420, 0.528 and 0.721) exceeded the 0.355 validation limit. On validation, admitting the more distant complete HELP example also admitted three target prefixes under the control-veto matcher. Only one held-out HELP clip reached the live matcher.
+- **SORRY.** The same one of three clips succeeded in both v3 protocols. Two live clips yielded a segment. One of those exceeded the cutoff, and a third video produced no segment.
+
+### Recording groups and detected hands
+
+| Measure | v1 | v2 | v3 |
+| --- | ---: | ---: | ---: |
+| Training raw top label, own video excluded | 36/39 | 69/71 | 70/71 |
+| Training raw top label, whole group excluded | 19/39 | 34/71 | 45/71 |
+| Held-out Amrita group, isolated | 7/11 | 5/11 | 4/11 |
+| Held-out Amrita group, live replay | 3/11 | 2/11 | 4/11 |
+| One detected hand, isolated / replay | 1/4 / 1/4 | 1/4 / 1/4 | 1/4 / 1/4 |
+| Two detected hands, isolated / replay | 6/15 / 2/15 | 10/15 / 5/15 | 10/15 / 10/15 |
+
+The first two rows measure ranking before rejection on encodable training targets only. With an unknown group, the audit removes all templates from that source. The independent Amrita test subset contains one unseen filename group with 11 targets and six controls. All six controls were withheld. Group-excluded ranking and live acceptance improved, while isolated accuracy fell on that group. The fixed hand-count strata use the v2 isolated encoder on each held-out video, so a model's missed segment still counts. Signer independence and webcam performance remain unverified.
+
+For a demonstration, rehearse **THANK YOU** first and **HELLO** second. HELP and SORRY need more evidence. Review complete training and validation HELP clips alongside their tracked starts and ends before revising its cutoff. All original media hashes matched the inventory. The reproducible local outputs are `model/trained/word_signs_online_v3/model.json`, `evaluation.json` and `comparison.json`. [Launch and audit commands](../README.md#train-word-mode-from-public-isl-videos)

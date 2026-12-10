@@ -46,8 +46,9 @@ def test_start_stop_restart_and_clear_sequence(window, monkeypatch):
     live = window.live
     assert window.currentWidget() is live
     live.start.click()
-    wait_until(lambda: live.current.text() == "B")
-    assert live.sequence.toPlainText() == "1 → 2 → A → B → B"
+    # The first B can reach the UI before the worker publishes the second one.
+    wait_until(lambda: live.sequence.toPlainText() == "1 → 2 → A → B → B")
+    assert live.current.text() == "B"
     assert "2" in live.metrics.text() and "26.0" in live.metrics.text()
     assert not live.preview.image.isNull()
     assert not live.start.isEnabled()
