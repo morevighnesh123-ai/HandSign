@@ -36,6 +36,7 @@ _UNCERTAIN = {
     "word_clear_view": "Lower both hands to start the next word.",
     "word_ready": "Show one complete sign, then lower both hands.",
     "word_collecting": "Tracking this sign · lower both hands when finished",
+    "word_collecting_end_hold": "Tracking · hold the finish still or move both hands out of view",
     "word_releasing": "Waiting for the hand-free pause…",
     "word_wait_release": "Lower both hands before the next word.",
     "word_incomplete": "Word withheld · incomplete tracking or sign",

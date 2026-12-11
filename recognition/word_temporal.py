@@ -5,6 +5,7 @@ from itertools import permutations
 
 import numpy as np
 
+from hand_features.geometry import FINGERTIP_IDS
 from hand_tracking.landmarks import TrackedHand
 
 
@@ -170,6 +171,69 @@ class LoweringBoundary:
         if self._returned_since is None:
             self._returned_since = time_ms
         return time_ms - self._returned_since >= 240
+
+
+class EndPoseHold:
+    """A small movement between two observed holds, with the same hands in view."""
+
+    def __init__(self) -> None:
+        self._ids = ()
+        self._quiet = self._origin = None
+        self._since = 0
+        self._away_since = None
+        self._moved = False
+        self._finished = False
+
+    def pause(self) -> None:
+        # Preserve the one-proposal limit across interruptions within this sign.
+        self._ids = ()
+        self._quiet = self._origin = None
+        self._away_since = None
+        self._moved = False
+
+    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float) -> bool:
+        if self._finished:
+            return False
+        ordered = sorted(hands, key=lambda h: h.track_id)
+        ids = tuple(h.track_id for h in ordered)
+        sizes = np.array([_palm(h, aspect)[1] for h in ordered])
+        if not ids or np.any(sizes < MIN_PALM_SCALE):
+            self.pause()
+            return False
+        # Require most observed points on one hand to move. A noisy fingertip or
+        # a still support hand alone cannot establish completion.
+        poses = np.array([[(h.observation.landmarks[i].x, aspect * h.observation.landmarks[i].y)
+                           for i in (0, *FINGERTIP_IDS)] for h in ordered])
+        if ids != self._ids:
+            self.pause()
+            self._ids = ids
+
+        def displacement(reference):
+            points, scales = reference
+            return float(np.max(np.median(np.linalg.norm(poses - points, axis=2), axis=1) / scales))
+
+        if self._quiet is None or displacement(self._quiet) > 0.14:
+            self._quiet, self._since = (poses, sizes), time_ms
+        if self._origin is None:
+            if time_ms - self._since >= 240:
+                self._origin = self._quiet
+            return False
+        distance = displacement(self._origin)
+        if distance >= 2.0:
+            # The ordinary return/release detector handles large excursions. A
+            # held position halfway up a greeting is unsafe as an extra endpoint.
+            self._finished = True
+            return False
+        if distance >= 0.35:
+            if self._away_since is None:
+                self._away_since = time_ms
+            if not self._moved and time_ms - self._away_since >= 100:
+                self._moved = True
+                self._quiet, self._since = (poses, sizes), time_ms
+        else:
+            self._away_since = None
+        self._finished = self._moved and time_ms - self._since >= 500
+        return self._finished
 
 
 def pose_and_path_distance(left: np.ndarray, right: np.ndarray) -> float:

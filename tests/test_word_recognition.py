@@ -14,7 +14,8 @@ from dataset import dynamic_webcam as capture
 from recognition import live_recognition as live
 from recognition.__main__ import main as recognition_cli
 from recognition.word_recognition import (
-    PHASE_WORD_PROFILE, TEMPORAL_WORD_PROFILE, WORDS, WordModel, WordSegmenter, WordTemplate, assess_word_window, word_clips,
+    PHASE_WORD_PROFILE, TEMPORAL_WORD_PROFILE, WORDS, WordDecision, WordModel, WordSegmenter, WordTemplate,
+    assess_word_window, word_clips,
 )
 from recognition.word_training import train_words
 from tests.test_hand_features import make_hand
@@ -180,6 +181,73 @@ def test_lowered_then_clear_boundary_needs_real_blank_frames_and_rearms_once():
     assert boundaries == [("lowered_then_clear", 1_040)] * 2
 
 
+def _held_finish(two=False, travel=0.045):
+    frames = []
+    for t in range(0, 1_800, 40):
+        x = .4 + travel * min(1., max(0., (t - 400) / 280))
+        hands = (make_hand(x=x),)
+        if two:
+            hands += (make_hand(2, x=.75),)
+            if t % 80:
+                hands = hands[::-1]
+        frames.append(capture.Frame(t, hands))
+    return frames
+
+
+@pytest.mark.parametrize("two", (False, True))
+def test_small_motion_needs_a_visible_terminal_hold_and_a_real_release_to_repeat(two):
+    frames = _held_finish(two)
+    assert word_clips(frames, aspect=.75, profile=PHASE_WORD_PROFILE) == ()
+    model = Mock(profile=PHASE_WORD_PROFILE, face_context=None)
+    model.predict.return_value = WordDecision("HELP", "HELP", .2, "HELLO", .6, "recognized")
+    stream = live._LiveWords(model, False, end_hold=True)
+    blank = [capture.Frame(t, ()) for t in range(1_800, 2_400, 40)]
+    repeated = [replace(f, timestamp_ms=f.timestamp_ms + 2_400) for f in frames]
+    events = []
+    for frame in frames + blank + repeated:
+        _, event, _, _ = stream.update(frame.timestamp_ms, frame.hands, .75, valid=True)
+        if event:
+            events.append((frame.timestamp_ms, event))
+    assert [event.label for _, event in events] == ["HELP", "HELP"]
+    assert 1_000 < events[0][0] < 1_800 and events[1][0] == events[0][0] + 2_400
+    assert model.predict.call_count == 2
+    assert model.predict.call_args.args[0].hands == len(frames[0].hands)
+
+
+@pytest.mark.parametrize("case", ("still", "mid_motion", "invalid", "identity_change", "missing_hand", "large_motion"))
+def test_end_hold_requires_continuous_completion_evidence(case):
+    frames = _held_finish(two=True, travel={"still": 0., "large_motion": .25}.get(case, .045))
+    if case == "mid_motion":
+        frames = frames[:17]
+    if case == "invalid":
+        frames = [replace(f, valid=False) if f.timestamp_ms == 840 else f for f in frames]
+    if case == "identity_change":
+        frames = [replace(f, hands=tuple(replace(h, track_id=h.track_id + 2) for h in f.hands))
+                  if f.timestamp_ms >= 840 else f for f in frames]
+    if case == "missing_hand":
+        frames = [replace(f, hands=tuple(h for h in f.hands if h.track_id == 2))
+                  if f.timestamp_ms >= 840 else f for f in frames]
+    segmenter = WordSegmenter(profile=PHASE_WORD_PROFILE, end_hold=True)
+    assert not any(segmenter.update(f.timestamp_ms, f.hands, aspect=.75, valid=f.valid) for f in frames)
+
+
+def test_rejected_end_hold_keeps_observations_for_the_normal_release():
+    model = Mock(profile=PHASE_WORD_PROFILE, face_context=None)
+    model.predict.side_effect = [WordDecision(None, "HELP", .6, None, None, "word_unknown"),
+                                 WordDecision("HELP", "HELP", .2, None, None, "recognized")]
+    words = live._LiveWords(model, False, end_hold=True)
+    frames = _held_finish() + [capture.Frame(t, ()) for t in range(1_800, 2_400, 40)]
+    scored = []
+    for f in frames:
+        _, event, status, _ = words.update(f.timestamp_ms, f.hands, .75, valid=True)
+        if words.scored_clip is not None:
+            scored.append((words.scored_clip, status, event))
+    (proposal, status, first), (released, _, accepted) = scored
+    assert first is None and status == "word_unknown"
+    assert accepted.label == "HELP" and released.start_ms == proposal.start_ms == 0
+    assert released.end_ms == 1_760 and proposal.end_ms < released.end_ms
+
+
 @pytest.mark.parametrize("two", (False, True))
 def test_phase_model_preserves_duration_and_never_emits_control_references(tmp_path, two):
     held, = clips(take("HELLO", two=two))
@@ -306,11 +374,14 @@ def test_word_live_camera_skips_all_alphabet_models_and_keeps_one_detector(tmp_p
         assert "train-words" in updates[-1].model_warning
 
 
-def test_main_passes_word_mode_and_model_path(tmp_path, monkeypatch):
+@pytest.mark.parametrize("hold", (False, True))
+def test_main_passes_word_mode_and_model_path(tmp_path, monkeypatch, hold):
     from video_processing import desktop
 
     start = Mock(return_value=0)
     monkeypatch.setattr(desktop, "show_desktop", start)
-    assert main.main(["--live-recognition", "--live-mode", "word", "--live-word-model", str(tmp_path)]) == 0
+    flags = ["--live-word-end-hold"] if hold else []
+    assert main.main(["--live-recognition", "--live-mode", "word", "--live-word-model", str(tmp_path), *flags]) == 0
     settings = start.call_args.kwargs["settings"]
     assert settings.mode is live.LiveMode.WORD and settings.word_model == tmp_path
+    assert settings.word_end_hold is hold

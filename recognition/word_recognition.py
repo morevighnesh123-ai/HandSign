@@ -15,7 +15,8 @@ from hand_features.geometry import FINGERTIP_IDS
 from hand_tracking.landmarks import TrackedHand
 from recognition.word_phases import describe_phases, phase_distance
 from recognition.word_temporal import (
-    MAX_TRACK_GAP_MS, MIN_PALM_SCALE, PALM_POINTS, RecordingFrame, RestBoundary, associate_hands, pose_and_path_distance,
+    MAX_TRACK_GAP_MS, MIN_PALM_SCALE, PALM_POINTS, EndPoseHold, RecordingFrame, RestBoundary,
+    associate_hands, pose_and_path_distance,
 )
 
 if TYPE_CHECKING:
@@ -102,13 +103,17 @@ def _encode_temporal(rows: list[RecordingFrame], aspect: float, frame_count: int
 
 
 class WordSegmenter:
-    """Find isolated signs from observed release and, when enabled, a return to rest."""
+    """Close signs on observed release or return to rest.
 
-    def __init__(self, *, profile: str = LEGACY_WORD_PROFILE) -> None:
+    A held_after_motion window is provisional until the caller confirms its word.
+    """
+
+    def __init__(self, *, profile: str = LEGACY_WORD_PROFILE, end_hold: bool = False) -> None:
         if profile not in WORD_PROFILES:
             raise ValueError("Unknown word recognition profile.")
         self._temporal = profile != LEGACY_WORD_PROFILE
         self._phases = profile == PHASE_WORD_PROFILE
+        self._end_hold = EndPoseHold() if end_hold and self._phases else None
         self.boundary: str | None = None
         self.status = "word_clear_view"
         self._last_time = -1
@@ -130,6 +135,21 @@ class WordSegmenter:
         self._blank_frames = 0
         self._missing_frames = self._pending_frames = 0
         self._rest = RestBoundary(track_height=self._phases) if self._temporal else None
+        if self._end_hold is not None:
+            self._end_hold = EndPoseHold()
+
+    def _encoding(self, aspect: float) -> WordEncoding:
+        if self._temporal:
+            return _encode_temporal(self._rows, aspect, len(self._rows) + self._missing_frames)
+        return _encode(self._rows, aspect)
+
+    def confirm_end_hold(self) -> None:
+        """Latch an accepted hold until a real release. A rejected hold can still finish normally."""
+        if self.boundary != "held_after_motion":
+            raise ValueError("There is no end hold to confirm on this frame.")
+        self._reset()
+        self._awaiting_release = True
+        self.status = "word_wait_release"
 
     def _finish(self, aspect: float, *, boundary: str, rearm: bool) -> WordClip | None:
         if not self._rows:
@@ -137,8 +157,7 @@ class WordSegmenter:
             self._awaiting_release = not rearm
             self.status = "word_ready" if rearm else "word_wait_release"
             return None
-        result = (_encode_temporal(self._rows, aspect, len(self._rows) + self._missing_frames)
-                  if self._temporal else _encode(self._rows, aspect))
+        result = self._encoding(aspect)
         blank = self._blank_since, self._blank_frames
         self._reset()
         self._armed = rearm
@@ -160,6 +179,8 @@ class WordSegmenter:
                 or self._last_valid >= 0 and time_ms - self._last_valid > _MAX_GAP_MS):
             self._reset()
         self._aspect = aspect
+        if self._end_hold is not None and (not valid or not hands):
+            self._end_hold.pause()
         if not valid:
             self.status = "invalid_frame"
             self._blank_since = -1
@@ -203,9 +224,12 @@ class WordSegmenter:
         self._rows.append((time_ms, hands))
         self._missing_frames += self._pending_frames
         self._pending_frames = 0
-        self.status = "word_collecting"
+        self.status = "word_collecting_end_hold" if self._end_hold is not None else "word_collecting"
         if self._rest is not None and self._rest.update(time_ms, hands, aspect):
             return self._finish(aspect, boundary=self._rest.boundary, rearm=False)
+        if self._end_hold is not None and self._end_hold.update(time_ms, hands, aspect):
+            self.boundary = "held_after_motion"
+            return self._encoding(aspect).clip
         return None
 
 

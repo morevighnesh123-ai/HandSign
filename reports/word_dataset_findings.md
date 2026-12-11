@@ -324,3 +324,80 @@ V5 scored **25/69 (36.2%) isolated** and **8/69 (11.6%) live replay** across the
 Nine live-replayed unknowns reached the classifier and it withheld all nine. The HELP gain came from the hand channel on the new Emergency clips, where the live boundary detector found no completed segment. All 40 PES clips produced live segments. Twenty-two were withheld by the control comparison and 18 by the distance limit. The face channel added nine HELLO and one THANK YOU acceptances in isolated test scoring and changed no live test totals. The detector found one usable face on **5,460/8,037** calls overall, including **1,693/1,693** PES calls and **10/2,585** Emergency calls. Low Emergency face coverage therefore leaves HELP evaluation primarily hand-only.
 
 The Emergency result is signer-disjoint for that corpus based on its participant codes. The other group results cannot establish signer independence across the full corpus. These are provisional publisher-label video scores. Real webcam performance is still unmeasured. The isolated gains and improved unknown rejection do not carry over to the live target scores, so v5 remains a separate opt-in candidate. Detailed per-clip outcomes are stored in `model/trained/word_signs_online_v5/evaluation.json`. [Launch and reproduction commands](../README.md#expanded-public-video-evaluation-v5)
+
+## Live Word boundary audit
+
+**Five additional HELP clips reached the text output in replay.** Using the same v5 weights and cutoffs, the opt-in held finish increased correct live events from 5/63 to 10/63 on the protected shared benchmark and from 8/69 to 13/69 on the full expanded test. Every previous live success was retained. No target produced a wrong word or a duplicate event on the expanded test.
+
+### Where the paths diverged
+
+The importer decodes presentation-order frames and runs the hand tracker once per frame. The isolated path encodes the first through last hand observations in each pending publisher clip. The camera path accumulates observations until a physical boundary closes the window. At that point both paths reconnect tracks, resample the hands over 24 steps, measure shape and wrist travel across thirds and score the window against the fitted references. Greeting models can also score hand position relative to the face. The camera delivers an accepted word once to the UI. The audit replayed this camera event path and checked scores, decisions and clip IDs against the saved v4 and v5 reports.
+
+- **Emergency HELP.** On the ten test clips, at least one hand was tracked on all 791 frames, with at most 34 ms between observations. Seven clips had a single persistent ID and three had two IDs. The baseline acquired its initial resting pose on all ten. None produced the required sustained two-palm excursion, four-palm lift, or hand-free release. All ten ended in `word_collecting`. The live matcher received zero windows. The isolated matcher accepted eight, with distances 0.137–0.297 against the fitted HELP cutoff of 0.355. Only one frame had a face anchor across the ten clips.
+- **PES HELLO and THANK YOU.** Every one of the 40 videos reached the baseline matcher through `lowered_to_rest`. The window ended 233–1,233 ms before the last tracked hand, with a median difference of 550 ms. All 5,044 frames had face anchors. All 40 window changes altered the hand features. The resulting scores lost 22 decisions to the control comparison and 18 to the distance limit. Ten HELLO clips that had passed in isolation were among these losses. On those ten, diagnostic substitutions recovered four votes when only the full-window face descriptor was restored, three when only the full-window hand features were restored, and zero when only duration was restored. The substitutions were offline comparisons. The human sign endpoint is still unknown.
+- **Other sources.** The existing live boundary gave the same six windows as isolated scoring on the six segmented Amrita targets. It ended 200–560 ms earlier on the eight INCLUDE targets. The held-finish rule changed no live events in either source.
+
+### Corrected live boundary
+
+The additional boundary measures the wrist and five fingertips in palm-length units. It requires a settled start for 240 ms, a sustained small movement for 100 ms and a stable finish for 500 ms. The median displacement across the six points must reach 0.35 palm lengths on at least one hand. During a hold the median displacement on each hand must stay within 0.14 palm lengths of its hold reference. Changes in visible IDs, missing hands and invalid observations interrupt the evidence. Large excursions use the existing return and release rules. End of video never supplies a finish.
+
+Each sign gets at most one held-finish proposal. The existing matcher applies its hand count, distance, runner-up, control and optional face checks. An accepted proposal latches until a real release. A rejected proposal keeps the accumulated frames available for a conventional completion. On development data this changed HELP from 2/15 to 5/15 and overall live accuracy from 14/29 to 17/29. All 20 validation controls were withheld. The rule was frozen before scoring the corrected candidate on the known test cohort. The local benchmark records the input hashes, per-clip timestamps, hand counts, track IDs and gaps, descriptor comparisons, scores and delivered events. [Reproduction commands](../README.md#expanded-public-video-evaluation-v5)
+
+### Paired test results
+
+The shared cohort has 63 targets and 17 unknown controls. Nine testing rows with a potential link to v4 development data stay outside this comparison. The full v5 test has 69 targets and 20 controls. The split assignments and publisher labels are the original pins from the v5 evaluation.
+
+| Shared cohort | V4 | V5 | V5 + held finish |
+| --- | ---: | ---: | ---: |
+| Isolated correct | 18/63 (28.6%) | 24/63 (38.1%) | 24/63 (38.1%) |
+| Live correct | 9/63 (14.3%) | 5/63 (7.9%) | 10/63 (15.9%) |
+| Targets with a live segment | 48/63 | 48/63 | 53/63 |
+| Isolated / live outcome agreement, including joint rejections | 54/63 | 44/63 | 49/63 |
+| Unknowns withheld, isolated / live | 14/17 · 17/17 | 17/17 · 17/17 | 17/17 · 17/17 |
+| First-60% prefixes withheld, isolated / live | 63/63 · 63/63 | 61/63 · 63/63 | 61/63 · 63/63 |
+
+Each confusion-matrix cell below lists counts in **v4 / v5 / v5 with held finish** order. Withheld includes clips that supplied zero segments. Each row's diagonal divided by its clip count gives per-word accuracy.
+
+| Shared protocol and true label | HELLO | THANK YOU | HELP | SORRY | Withheld |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Isolated HELLO (23) | 13/11/11 | 0 | 0 | 0 | 10/12/12 |
+| Isolated THANK YOU (24) | 0 | 4/4/4 | 0 | 0 | 20/20/20 |
+| Isolated HELP (13) | 0 | 0 | 0/8/8 | 0 | 13/5/5 |
+| Isolated SORRY (3) | 0 | 0 | 0 | 1/1/1 | 2/2/2 |
+| Isolated unknown (17) | 3/0/0 | 0 | 0 | 0 | 14/17/17 |
+| Live HELLO (23) | 5/1/1 | 0 | 0 | 0 | 18/22/22 |
+| Live THANK YOU (24) | 0 | 3/3/3 | 0 | 0 | 21/21/21 |
+| Live HELP (13) | 0 | 0 | 0/0/5 | 0 | 13/13/8 |
+| Live SORRY (3) | 0 | 0 | 0 | 1/1/1 | 2/2/2 |
+| Live unknown (17) | 0 | 0 | 0 | 0 | 17/17/17 |
+
+| Full expanded test | Isolated, both | Original v5 live | V5 + held finish live |
+| --- | ---: | ---: | ---: |
+| HELLO | 11/26 | 3/26 | 3/26 |
+| THANK YOU | 5/27 | 4/27 | 4/27 |
+| HELP | 8/13 | 0/13 | 5/13 |
+| SORRY | 1/3 | 1/3 | 1/3 |
+| All targets correct | 25/69 (36.2%) | 8/69 (11.6%) | 13/69 (18.8%) |
+| All targets with a segment | 69/69 | 54/69 | 59/69 |
+| One retained hand | 6/11 | 1/11 | 4/11 |
+| Two retained hands | 19/58 | 7/58 | 9/58 |
+| Known recording groups, seven held-out groups | 22/61 | 4/61 | 9/61 |
+| Emergency HELP, five held-out participants | 8/10 | 0/10 | 5/10 |
+| Unknown controls withheld | 20/20 | 20/20 | 20/20 |
+| First-60% probes withheld | 67/69 | 69/69 | 69/69 |
+
+All full-test errors were withholdings. Isolated and live target outcomes now agree on 51/69 clips, up from 46/69. The five added HELP events span three held-out participants. Their scores ranged from 0.141 to 0.327 and the events arrived 2.00–2.47 seconds into their recordings. The other five Emergency clips yielded no new segment. All three Amrita HELP clips ranked HELP first in isolation, with distances of 0.420, 0.528 and 0.721 above the 0.355 cutoff. One reached the live matcher and scored 0.721. Only Emergency has verified participant-level separation.
+
+Ten of the 20 unknown controls reached the corrected live matcher and all ten were rejected. The isolated prefix probe still accepted two HELP prefixes. The causal prefix probe counts any live event delivered through the first 60% of the actual sign window, including the original leading frames. All 69 causal replays withheld. This dataset has no independently annotated incomplete-sign takes. Turning off face context in the corrected path gave 15/69 isolated and 13/69 live, compared with 25/69 and 13/69 with face context. The five new HELP events used hand evidence alone.
+
+### Timing and next check
+
+The raw-media audit decoded all 89 originals and checked their SHA-256, dimensions, frame counts and source presentation clocks. Fresh tracking matched every cached hand count, track ID, hand landmark observation and face anchor on 8,591 frames. Fresh and cached inputs gave the same delivered words. An 87-frame development video also passed through the complete camera worker with its recorded clock and produced one stable HELP event at 2,366 ms. Timing below includes decoding, both CPU detectors and the camera word update. Each comparison shares the same decoded observations. Model startup, screen drawing and webcam capture are outside the measurement.
+
+| Offline processing | Mean ms/frame | Median ms/frame | p95 ms/frame | Processing FPS |
+| --- | ---: | ---: | ---: | ---: |
+| V4 | 37.26 | 35.22 | 53.92 | 26.84 |
+| V5 | 37.39 | 35.33 | 54.02 | 26.75 |
+| V5 + held finish | 37.36 | 35.39 | 53.92 | 26.77 |
+
+All 295 active clips await human review. Test the opt-in held finish on the webcam with complete HELP signs, still poses, interrupted movements and unrelated signs. Record the accepted event and boundary for each attempt. For the remaining greeting gap, review PES examples alongside their live and isolated endpoints before changing the greeting matcher. Use fresh validation material for any subsequent boundary selection. [Webcam launch and benchmark commands](../README.md#expanded-public-video-evaluation-v5)

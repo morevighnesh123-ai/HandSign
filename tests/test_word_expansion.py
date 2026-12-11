@@ -163,3 +163,29 @@ def test_installed_v5_matches_live_replay_and_loads_with_v4():
         if event:
             results.append(event.label)
     assert results == trial["accepted_events"]
+
+
+def test_held_finish_recovers_real_development_help_without_early_or_control_events():
+    if not all(p.is_file() for p in (OUTPUT / "model.json", DATASET / "inventory.json", FACE_CACHE / "summary.json")):
+        pytest.skip("Prepared Emergency recordings and the fitted v5 model are optional.")
+    model = WordModel.load(OUTPUT)
+    recovered = 0
+    for entry in load_entries(DATASET):
+        if entry.excluded or entry.split != "validation" or entry.video.source != "emergency_isl":
+            continue
+        seq = load_sequence(DATASET, entry)
+        anchors = load_faces(FACE_CACHE, entry, seq)
+        start, end = seq.suggested_window()
+        stream = _LiveWords(model, False, end_hold=True)
+        events = []
+        for f in seq.frames:
+            _, event, _, _ = stream.update(f.timestamp_ms, f.hands, seq.height / seq.width,
+                                          valid=f.valid, face=anchors[f.timestamp_ms])
+            if event:
+                events.append(event)
+                assert f.timestamp_ms > start + (end - start) * .6
+                assert entry.label == event.label == "HELP"
+                assert stream._segmenter.boundary == "held_after_motion"
+        assert len(events) <= 1
+        recovered += bool(events)
+    assert recovered > 0

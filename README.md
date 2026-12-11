@@ -120,6 +120,22 @@ Fitting requires accepted reviews by default. The reported v5 experiment explici
 .\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v5 --live-diagnostics
 ~~~
 
+To try the corrected live boundary with the fitted v5 model, run this command from the project root.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v5 --live-word-end-hold --live-diagnostics
+~~~
+
+Click **Start Camera**. For HELP, let the starting pose settle briefly, perform the complete sign, and hold the finish still for at least half a second. Keep the signing hands in view. Move both hands out of view for half a second before repeating. An accepted held finish adds the word once and logs `held_after_motion`. Try a still pose, a cut-short movement and an unrelated sign as controls. The held finish recovered five of the thirteen held-out HELP clips in replay. Webcam performance still needs testing. [Boundary audit and comparison](reports/word_dataset_findings.md#live-word-boundary-audit)
+
+To reproduce the comparison locally, use the two fitted models and the expanded public-video caches. The optional `--verify-media` pass also reads the original videos and times fresh hand and face tracking. Each command writes a new local JSON file.
+
+~~~powershell
+$wordAuditRun = Get-Date -Format yyyyMMdd-HHmmss
+.\.venv\Scripts\python.exe -B -m recognition.word_boundary_audit --split validation --output ".\.cache\word_end_hold\validation-$wordAuditRun.json"
+.\.venv\Scripts\python.exe -B -m recognition.word_boundary_audit --split testing --verify-media --output ".\.cache\word_end_hold\testing-$wordAuditRun.json"
+~~~
+
 For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP-or-folder>` for the INCLUDE greeting archives or their extracted directory. Supply `--include-index <folder>` to use local copies of `label_map_include.json`, `include_train.txt`, `include_val.txt`, and `include_test.txt`. To add another licensed source, use `--media` with `--annotations`, `--source`, `--release`, `--license`, and `--source-url`. The annotation CSV requires `video_id,label`. It also accepts `split,signer_id,recording_group,publisher_label`. Train a reviewed version after reviewing those clips. Use a new `--dataset` directory when expanding an import and `--reuse <previous-dataset>` for matching landmarks.
 
 In **Word Mode**, wait for the camera to be ready, sign one word, then move both hands out of view. The camera uses that gap to release the gesture. Each accepted word appears once in the sequence and appends to **Text output**. Stop the camera before switching to **Alphabet Mode**. Public-clip scores describe offline performance. Test the same words and unrelated movements on the webcam to measure live performance.

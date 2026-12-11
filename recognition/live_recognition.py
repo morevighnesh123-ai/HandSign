@@ -39,7 +39,7 @@ from recognition.video_analysis import (
     MODEL_PATH, AnalysisError, FramePrediction, load_static_sign_model, observe_classified_frame,
 )
 from recognition.word_face import face_descriptor, hand_face_position
-from recognition.word_recognition import DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordModel, WordSegmenter
+from recognition.word_recognition import DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordClip, WordModel, WordSegmenter
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
 
@@ -79,6 +79,7 @@ class LiveCameraSettings:
     dynamic_model: Path | None = None
     mode: LiveMode = LiveMode.ALPHABET
     word_model: Path = DEFAULT_WORD_MODEL
+    word_end_hold: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,10 +190,12 @@ class _LiveMotion:
 
 
 class _LiveWords:
-    def __init__(self, model: WordModel | None, diagnostics: bool) -> None:
+    def __init__(self, model: WordModel | None, diagnostics: bool, *, end_hold: bool = False) -> None:
         self.model = model
         self.diagnostics = diagnostics
-        self._segmenter = WordSegmenter(profile=model.profile if model is not None else LEGACY_WORD_PROFILE)
+        self._segmenter = WordSegmenter(profile=model.profile if model is not None else LEGACY_WORD_PROFILE,
+                                        end_hold=end_hold)
+        self.scored_clip: WordClip | None = None
         self._word: SignEvent | None = None
         self._distance: float | None = None
         self._status = "word_ready"
@@ -202,6 +205,7 @@ class _LiveWords:
     def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float, *, valid: bool,
                face: FaceAnchors | None = None
                ) -> tuple[SignEvent | None, SignEvent | None, str, float | None]:
+        self.scored_clip = None
         if self.model is None:
             return None, None, "word_model_missing", None
         if self.model.face_context is not None:
@@ -215,6 +219,7 @@ class _LiveWords:
         if clip is not None:
             if self.model.face_context is not None:
                 clip = replace(clip, face=face_descriptor(self._positions, clip.start_ms, clip.end_ms))
+            self.scored_clip = clip
             decision = self.model.predict(clip)
             self._distance = decision.distance
             self._status = "stable" if decision.label is not None else decision.reason
@@ -229,6 +234,8 @@ class _LiveWords:
                     **asdict(decision)},
                     separators=(",", ":")))
             if decision.label is not None:
+                if self._segmenter.boundary == "held_after_motion":
+                    self._segmenter.confirm_end_hold()
                 duration = clip.end_ms - clip.start_ms
                 accepted = SignEvent(decision.label, clip.start_ms, clip.end_ms, duration,
                                      clip.frames, duration, None, clip.hands)
@@ -312,7 +319,7 @@ def run_live_camera(
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             word_model = None
             warning = f"Word model unavailable at {settings.word_model}. Run train-words using the public video steps in README.md. {error}"
-        words = _LiveWords(word_model, settings.diagnostics)
+        words = _LiveWords(word_model, settings.diagnostics, end_hold=settings.word_end_hold)
         supported_labels = word_model.labels if word_model is not None else ()
     else:
         try:
@@ -343,6 +350,7 @@ def run_live_camera(
             "detector_mode": "VIDEO", "input_mirrored_by_app": False,
             "alphabet_loaded": alphabet is not None, "dynamic_loaded": dynamic is not None,
             "word_loaded": words is not None and words.model is not None, "model_warning": warning,
+            "word_end_hold_requested": settings.word_end_hold,
             "minimum_vote_margin": MIN_VOTE_MARGIN, "stabilization": asdict(settings.stabilization),
         }, separators=(",", ":")))
 
