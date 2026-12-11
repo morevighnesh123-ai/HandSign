@@ -140,6 +140,27 @@ For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP
 
 In **Word Mode**, wait for the camera to be ready, sign one word, then move both hands out of view. The camera uses that gap to release the gesture. Each accepted word appears once in the sequence and appends to **Text output**. Stop the camera before switching to **Alphabet Mode**. Public-clip scores describe offline performance. Test the same words and unrelated movements on the webcam to measure live performance.
 
+#### Diagnose a Word Mode webcam attempt
+
+The optional pose diagnostic measures where the hands move relative to the shoulders. It uses the existing v5 decision and held finish. Install the pinned pose bundle if this is a fresh checkout. [Pose asset](model/assets/README.md#optional-pose-landmarks-for-word-mode-diagnostics) · [Public-video results](reports/word_dataset_findings.md#body-relative-word-measurements)
+
+~~~powershell
+Set-Location 'C:\Users\morev\HandSign'
+$wordLogDir = New-Item -ItemType Directory -Force -Path '.\.cache\word_webcam'
+$wordLog = Join-Path $wordLogDir.FullName ("v5-body-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+.\.venv\Scripts\python.exe -u -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v5 --live-word-end-hold --live-word-body-diagnostics 2>&1 | Tee-Object -FilePath $wordLog
+~~~
+
+Click **Start Camera**. Try three complete attempts each of HELLO, HELP, THANK YOU and SORRY in that order. Between attempts, clear both hands from view for at least half a second. Note each attempt's clock time, intended word and displayed word or silence. An unrelated movement and a cut-short sign provide controls. The command saves each diagnostic attempt in the text log. Each `live_word_frame` record includes the raw hand IDs, availability of face and shoulder measurements, segmentation state, encoding result, accepted event and displayed word. A `live_word` record gives the classifier candidate, distance, limit and rejection reason for a scored segment. An absent scored segment calls for checking the boundary before changing the matcher.
+
+To reproduce the public-video measurement, generate the local pose cache once. Skip the first command when the cache already exists. The second reads the pinned hand, face and pose caches and writes per-clip measurements to JSON. Its optional `--time-replay` pass decodes the same 89 test videos and compares v5 with the diagnostics on and off.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m dataset.word_bodies
+$bodyRun = Get-Date -Format yyyyMMdd-HHmmss
+.\.venv\Scripts\python.exe -B -m recognition.word_body_audit --time-replay --output ".\.cache\word_body_audit\run-$bodyRun.json"
+~~~
+
 ## Record and recognize J and Z
 
 Close HandSign's camera before recording. Use a pseudonymous signer ID and the reference to your private consent note. The examples use `p01` and `self-p01` as placeholders. Use a fresh session ID for each sitting.

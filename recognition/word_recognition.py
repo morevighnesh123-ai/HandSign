@@ -115,6 +115,8 @@ class WordSegmenter:
         self._phases = profile == PHASE_WORD_PROFILE
         self._end_hold = EndPoseHold() if end_hold and self._phases else None
         self.boundary: str | None = None
+        self.encoding_reason: str | None = None
+        self.reset_reason: str | None = None
         self.status = "word_clear_view"
         self._last_time = -1
         self._last_valid = -1
@@ -139,9 +141,10 @@ class WordSegmenter:
             self._end_hold = EndPoseHold()
 
     def _encoding(self, aspect: float) -> WordEncoding:
-        if self._temporal:
-            return _encode_temporal(self._rows, aspect, len(self._rows) + self._missing_frames)
-        return _encode(self._rows, aspect)
+        result = (_encode_temporal(self._rows, aspect, len(self._rows) + self._missing_frames)
+                  if self._temporal else _encode(self._rows, aspect))
+        self.encoding_reason = result.reason
+        return result
 
     def confirm_end_hold(self) -> None:
         """Latch an accepted hold until a real release. A rejected hold can still finish normally."""
@@ -174,9 +177,11 @@ class WordSegmenter:
         if time_ms <= self._last_time or not isfinite(aspect) or aspect <= 0:
             raise ValueError("Word recognition requires increasing timestamps and a positive frame aspect.")
         self.boundary = None
+        self.encoding_reason = self.reset_reason = None
         self._last_time = time_ms
         if (self._aspect is not None and aspect != self._aspect
                 or self._last_valid >= 0 and time_ms - self._last_valid > _MAX_GAP_MS):
+            self.reset_reason = "frame_size_changed" if aspect != self._aspect else "camera_gap"
             self._reset()
         self._aspect = aspect
         if self._end_hold is not None and (not valid or not hands):
@@ -218,6 +223,7 @@ class WordSegmenter:
             return None
         max_gap = MAX_TRACK_GAP_MS if self._temporal else _MAX_GAP_MS
         if self._rows and (time_ms - self._rows[-1][0] > max_gap or time_ms - self._rows[0][0] > _MAX_SIGN_MS):
+            self.reset_reason = "tracking_gap" if time_ms - self._rows[-1][0] > max_gap else "long_window"
             self._reset()
             self.status = "word_incomplete"
             return None

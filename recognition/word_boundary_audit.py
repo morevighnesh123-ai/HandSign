@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from copy import copy
 from dataclasses import replace
 from pathlib import Path
@@ -15,10 +16,12 @@ from dataset.manifest import file_digest
 from dataset.media import frame_stream
 from dataset.word_faces import check_cache, load_faces
 from dataset.word_import import load_entries, load_review, load_sequence
+from hand_tracking.body import POSE_MODEL, POSE_SHA256, BodyTracker
 from hand_tracking.detector import HandDetector
 from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256, FaceTracker
 from recognition.live_recognition import _LiveWords
 from recognition.word_audit import _verify_replay
+from recognition.word_body import LiveBodyTrace
 from recognition.word_expanded_training import BASELINE, DATASET, FACE_CACHE, OUTPUT, _hand_strata, _protocols
 from recognition.word_face_training import face_trials, probe_outcomes
 from recognition.word_phases import describe_phases, phase_distance
@@ -31,11 +34,15 @@ def _timing(nanoseconds):
             "p95_ms": float(np.percentile(ms, 95)), "processing_fps": float(1_000 / ms.mean())}
 
 
-def _media_check(records, models):
+def _media_check(records, models, *, body_stream=None):
     """Decode the originals once. Both boundary modes see the very same fresh observations."""
     inventory = json.loads((DATASET / "inventory.json").read_text(encoding="utf-8"))
     if file_digest(HAND_MODEL_PATH) != inventory["hand_model_sha256"] or file_digest(FACE_MODEL) != FACE_MODEL_SHA256:
         raise ValueError("The installed detectors differ from the pinned extractors.")
+    if body_stream is not None and (
+        body_stream not in models or "corrected" not in models or file_digest(POSE_MODEL) != POSE_SHA256
+    ):
+        raise ValueError("The body comparison requires the pinned pose detector and a named comparison stream.")
     counts, timings, events = Counter(), defaultdict(list), {}
     for entry, _ in records:
         if file_digest(entry.video.path) != entry.video.sha256:
@@ -44,9 +51,11 @@ def _media_check(records, models):
         anchors = load_faces(FACE_CACHE, entry, seq)
         clock = json.loads((DATASET / "sequences" / f"{entry.id}.json").read_text(encoding="utf-8"))["presentation_clock"]
         dec = frame_stream(entry.video.path)
-        streams = {k: _LiveWords(m, False, end_hold=(k == "corrected")) for k, m in models.items()}
+        streams = {k: _LiveWords(m, False, end_hold=(k == "corrected" or k == body_stream)) for k, m in models.items()}
         events[entry.id] = {k: [] for k in streams}
-        with HandDetector(HAND_MODEL_PATH) as tracker, FaceTracker() as face:
+        trace = LiveBodyTrace() if body_stream is not None else None
+        with (HandDetector(HAND_MODEL_PATH) as tracker, FaceTracker() as face,
+              BodyTracker() if body_stream is not None else nullcontext() as pose):
             try:
                 for cached, pts in zip(seq.frames, clock, strict=True):
                     begin = perf_counter_ns()
@@ -63,13 +72,20 @@ def _media_check(records, models):
                     counts["track_id_mismatches"] += tuple(h.track_id for h in hands) != tuple(h.track_id for h in cached.hands)
                     counts["hand_observation_mismatches"] += hands != cached.hands or not cached.valid
                     counts["face_observation_mismatches"] += anchor != anchors[frame.timestamp_ms]
+                    results = {}
                     for name, words in streams.items():
                         begin = perf_counter_ns()
-                        _, event, _, _ = words.update(frame.timestamp_ms, hands, seq.height / seq.width,
-                                                      valid=True, face=anchor)
+                        result = words.update(frame.timestamp_ms, hands, seq.height / seq.width, valid=True, face=anchor)
+                        if name == body_stream:
+                            body = pose.observe(frame.bgr, frame.timestamp_ms)
+                            trace.update(frame.timestamp_ms, hands, body, seq.height / seq.width, words.scored_clip)
                         timings[name].append(shared_ns + perf_counter_ns() - begin)
+                        results[name] = result
+                        event = result[1]
                         if event:
                             events[entry.id][name].append(event.label)
+                    if body_stream is not None:
+                        counts["body_decision_mismatches"] += results["corrected"] != results[body_stream]
                 if next(dec, None) is not None:
                     raise ValueError(f"The video gained frames at {entry.id}.")
             finally:

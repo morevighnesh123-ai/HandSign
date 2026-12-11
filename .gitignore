@@ -28,6 +28,7 @@ dataset/processed/
 model/trained/dynamic_jz*/
 model/trained/word_signs*/
 model/assets/face_landmarker.task
+model/assets/pose_landmarker_lite.task
 
 # Generated caches
 .cache/

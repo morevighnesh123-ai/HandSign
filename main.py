@@ -57,6 +57,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--live-word-model", type=Path, help="Word model directory used in Word Mode.")
     parser.add_argument("--live-word-end-hold", action="store_true",
                         help="Enable a held finish after small movements in phase-based Word Mode.")
+    parser.add_argument("--live-word-body-diagnostics", action="store_true",
+                        help="Measure shoulder-relative hand movement and log Word Mode diagnostics.")
     parser.add_argument(
         "--camera-index", type=int, default=CAMERA_INDEX,
         help="Camera index (default: %(default)s)",
@@ -95,6 +97,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--live-mode word and --live-word-model require --live-recognition.")
     if args.live_word_end_hold and not args.live_recognition:
         parser.error("--live-word-end-hold requires --live-recognition.")
+    if args.live_word_body_diagnostics and (not args.live_recognition or args.live_mode != "word"):
+        parser.error("--live-word-body-diagnostics requires --live-recognition --live-mode word.")
     if args.live_recognition:
         if args.camera_only or args.debug_features:
             parser.error("--live-recognition is a separate mode from --camera-only and --debug-features.")
@@ -114,15 +118,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             Webcam(args.camera_index, width=args.width, height=args.height)
         except ValueError as error:
             parser.error(str(error))
-        if args.live_diagnostics:
+        diagnostics = args.live_diagnostics or args.live_word_body_diagnostics
+        if diagnostics:
             configure_logging(level=LOG_LEVEL, stream=sys.stdout)
         return show_desktop(start_live=True, settings=LiveCameraSettings(
             index=args.camera_index, width=args.width, height=args.height, hand_model=args.hand_model,
             min_detection=args.min_detection_confidence, min_presence=args.min_presence_confidence,
             min_tracking=args.min_tracking_confidence, stabilization=stabilization,
-            diagnostics=args.live_diagnostics, dynamic_model=args.live_dynamic_model,
+            diagnostics=diagnostics, dynamic_model=args.live_dynamic_model,
             mode=LiveMode(args.live_mode), word_model=args.live_word_model or DEFAULT_WORD_MODEL,
             word_end_hold=args.live_word_end_hold,
+            word_body_diagnostics=args.live_word_body_diagnostics,
         ))
     if args.recorded_video:
         if args.camera_only or args.debug_features:

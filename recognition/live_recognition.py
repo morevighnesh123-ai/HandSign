@@ -25,6 +25,7 @@ from dataset.media import OfflineFrame
 from dataset.manifest import file_digest
 from hand_features import FeatureExtractor
 from hand_tracking.detector import HandDetector, HandTrackingError
+from hand_tracking.body import POSE_MODEL, POSE_SHA256, BodyTracker
 from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256, FaceAnchors, FaceTracker
 from hand_tracking.landmarks import TrackedHand
 from hand_tracking.visualization import draw_hands
@@ -39,6 +40,7 @@ from recognition.video_analysis import (
     MODEL_PATH, AnalysisError, FramePrediction, load_static_sign_model, observe_classified_frame,
 )
 from recognition.word_face import face_descriptor, hand_face_position
+from recognition.word_body import LiveBodyTrace
 from recognition.word_recognition import DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordClip, WordModel, WordSegmenter
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
@@ -80,6 +82,7 @@ class LiveCameraSettings:
     mode: LiveMode = LiveMode.ALPHABET
     word_model: Path = DEFAULT_WORD_MODEL
     word_end_hold: bool = False
+    word_body_diagnostics: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,7 +353,9 @@ def run_live_camera(
             "detector_mode": "VIDEO", "input_mirrored_by_app": False,
             "alphabet_loaded": alphabet is not None, "dynamic_loaded": dynamic is not None,
             "word_loaded": words is not None and words.model is not None, "model_warning": warning,
+            "word_model": str(settings.word_model) if words is not None else None,
             "word_end_hold_requested": settings.word_end_hold,
+            "word_body_diagnostics": settings.word_body_diagnostics,
             "minimum_vote_margin": MIN_VOTE_MARGIN, "stabilization": asdict(settings.stabilization),
         }, separators=(",", ":")))
 
@@ -366,7 +371,7 @@ def run_live_camera(
         settings.hand_model, min_detection_confidence=settings.min_detection,
         min_presence_confidence=settings.min_presence, min_tracking_confidence=settings.min_tracking,
     ) as detector, ExitStack() as resources:
-        face_tracker = None
+        face_tracker = body_tracker = body_trace = None
         if words is not None and words.model is not None and words.model.face_context is not None:
             try:
                 if not FACE_MODEL.is_file() or file_digest(FACE_MODEL) != FACE_MODEL_SHA256:
@@ -375,6 +380,16 @@ def run_live_camera(
             except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as error:
                 warning = f"Face tracking unavailable. Using the hand-only word model. {error}"
                 _LOG.warning("%s", warning)
+        if words is not None and words.model is not None and settings.word_body_diagnostics:
+            try:
+                if not POSE_MODEL.is_file() or file_digest(POSE_MODEL) != POSE_SHA256:
+                    raise ValueError("Install the pinned pose asset in model/assets/README.md.")
+                body_tracker = resources.enter_context(BodyTracker())
+                body_trace = LiveBodyTrace()
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as error:
+                message = f"Shoulder diagnostics unavailable. {error}"
+                warning = f"{warning} {message}" if warning else message
+                _LOG.warning("%s", message)
         while not stop.is_set():
             image = camera.read()
             if stop.is_set():
@@ -397,6 +412,24 @@ def run_live_camera(
                 detected_hands = len(hands) if valid else None
                 face = face_tracker.observe(image, timestamp_ms) if face_tracker is not None else None
                 current, accepted, status, motion_distance = words.update(timestamp_ms, hands, aspect, valid=valid, face=face)
+                body_hands, body_summary = (), None
+                if body_tracker is not None:
+                    reference = body_tracker.observe(image, timestamp_ms)
+                    body_hands, body_summary = body_trace.update(timestamp_ms, hands, reference, aspect, words.scored_clip)
+                if settings.diagnostics:
+                    segmenter = words._segmenter
+                    _LOG.info("live_word_frame %s", json.dumps({
+                        "time_ms": timestamp_ms, "frame_gap_ms": gap_ms, "valid_frame": valid,
+                        "track_ids": [h.track_id for h in hands], "detected_hands": detected_hands,
+                        "face_anchor": face is not None, "segment_state": segmenter.status,
+                        "boundary": segmenter.boundary, "reset_reason": segmenter.reset_reason,
+                        "encoding": segmenter.encoding_reason, "scored": words.scored_clip is not None,
+                        "word_status": status, "displayed": current.label if current else None,
+                        "accepted": accepted.label if accepted else None,
+                        "body_status": (body_tracker.status if body_tracker is not None else
+                                        "unavailable" if settings.word_body_diagnostics else "off"),
+                        "body_hands": [asdict(h) for h in body_hands], "body_window": body_summary,
+                    }, separators=(",", ":"), allow_nan=False))
             else:
                 trace = LiveFrameTrace() if settings.diagnostics else None
                 prediction, hands, error = observe_classified_frame(

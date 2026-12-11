@@ -401,3 +401,66 @@ The raw-media audit decoded all 89 originals and checked their SHA-256, dimensio
 | V5 + held finish | 37.36 | 35.39 | 53.92 | 26.77 |
 
 All 295 active clips await human review. Test the opt-in held finish on the webcam with complete HELP signs, still poses, interrupted movements and unrelated signs. Record the accepted event and boundary for each attempt. For the remaining greeting gap, review PES examples alongside their live and isolated endpoints before changing the greeting matcher. Use fresh validation material for any subsequent boundary selection. [Webcam launch and benchmark commands](../README.md#expanded-public-video-evaluation-v5)
+
+## Body-relative word measurements
+
+The developer's webcam test with v5 and the held finish produced HELLO, approximately one HELP per ten attempts, and no THANK YOU or SORRY. There is no saved trace from those attempts. The public videos below identify specific failure stages to check on the webcam. The three older webcam logs predate v5.
+
+### Where v5 loses the public signs
+
+The camera and replay use the same word segmenter. V1 represents hand trajectories relative to median wrist position and palm size. V2 adds hand reassociation, visibility masks and separate shape and motion costs. V3 compares phases and detects a return toward rest. V4 adds eye-span-normalized fingertip and palm positions and fingertip distances to the nose, mouth and chin. V5 uses expanded references and validation-selected limits. Face evidence can resolve the two greetings. The opt-in held finish changes when the live matcher can score a segment. None of these inputs locates the hands relative to the torso.
+
+| Frozen test target | Isolated correct | Held-finish replay correct | What happened to the other attempts in replay |
+| --- | ---: | ---: | --- |
+| HELLO | 11/26 | 3/26 | Two clips ended without a scored segment. HELLO ranked first on all 24 scored clips. A competing control withheld 15, and six exceeded the distance limit. |
+| THANK YOU | 5/27 | 4/27 | All 27 produced a segment. All 20 PES clips ranked HELLO first and were withheld, 13 by distance and seven by a control. Three INCLUDE clips ranked THANK YOU first and exceeded the limit. |
+| HELP | 8/13 | 5/13 | Five Emergency clips ended while the segmenter was collecting and two Amrita clips ended during release. One Amrita segment ranked HELP first at distance 0.721 against a 0.355 limit. |
+| SORRY | 1/3 | 1/3 | One ended during release. The other scored SORRY first at 0.227 against a 0.162 limit. |
+
+No wrong word reached the display on these 69 targets. The full-test totals were 25/69 isolated and 13/69 live. V5 and the diagnostic path both withheld all 20 unknown controls and delivered zero events through the first 60% of the 69 target windows. The isolated prefix test previously accepted two partial HELP clips. [Held-finish benchmark](#live-word-boundary-audit)
+
+### Which measurements were available
+
+The prototype samples Pose Landmarker Lite every 200 ms. It uses both visible shoulders to establish origin, scale and roll in the image plane. Positive vertical coordinates point down. Two reliable hips allow an **estimated** upper-chest point a third of the way from the shoulders toward the hip midpoint. A missed sample, ambiguous person or unreliable shoulder pair clears the reference. The most recent successful sample can be reused for less than 200 ms. Physical contact and movement toward the camera cannot be determined from these 2-D measurements.
+
+Each hand gets wrist and palm coordinates and distances. A window records palm displacement between the first and final thirds, excursion, observed time near the chest, and winding on a continuous path with observable radius. A terminal position requires consecutive observations in the final sixth of the window, capped at 180 ms. Two-hand separation requires both hands together at the end. A usable track needs observed intervals covering at least 65% of the window and observations in every third. Missing hands, missing shoulders, raw ID changes and gaps over 180 ms break timing and winding evidence. The active track is the eligible hand with the larger excursion.
+
+The camera logs raw detector IDs. Window summaries use the same hand reassociation as v5 and list the contributing raw IDs. This distinction mattered on INCLUDE. Grouping by raw IDs alone yielded zero shoulder trajectories on its four test THANK YOU clips. Reassociation recovered all four. On the four test HELLO clips, median 10th-percentile palm height was 1.75 spans **below** the shoulders using raw IDs and 0.53 spans **above** after reassociation. A continuously visible support hand can otherwise dominate the measurement.
+
+The extraction matched the original video hashes and hand clocks on all **295 active clips and 23,906 frames**. Hands were observed on 19,687 frames (82.4%), face anchors were available on 16,262 (68.0%), shoulders on 17,180 (71.9%), and an upper-chest estimate on 9,984 (41.8%). A hand and shoulders coincided on 13,099 frames (54.8%). On the remaining 6,726 frames without usable shoulders, the tracker reported no pose on 3,351, unreliable shoulders on 2,957 and multiple people on 418. Frame coverage includes references held between pose calls.
+
+| Target windows by original split | Videos | Usable v5 hand encoding | Face descriptor available | Shoulder trajectory available |
+| --- | ---: | ---: | ---: | ---: |
+| Training | 91 | 87 | 60 | 61 |
+| Validation | 29 | 28 | 19 | 18 |
+| Testing | 69 | 69 | 59 | 57 |
+
+| Test word | Shoulder trajectory | Chest dwell measurable | Active-hand endpoint | Two-hand endpoint | Median palm height in shoulder spans¹ | Median fingertip-to-chin distance in eye spans¹ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HELLO | 25/26 | 25/26 | 25/26 | 23/26 | −0.73 | 1.78 |
+| THANK YOU | 26/27 | 24/27 | 25/27 | 24/27 | −0.10 | 0.33 |
+| HELP | 3/13 | 0/13 | 3/13 | 1/13 | +0.54 | 1.92 |
+| SORRY | 3/3 | 0/3 | 3/3 | 0/3 | +0.18 | 1.61 |
+
+¹ Median across eligible clips of each window's 10th-percentile measurement. The palm comes from the more mobile retained hand. The existing face descriptor uses the fingertips of the hand nearest the nose. Of the test clips with one encoded hand, 3/11 yielded a shoulder trajectory. Of the clips with two encoded hands, 54/58 yielded at least one trajectory, 50 retained both and 48 had simultaneous endpoints.
+
+### What the four words support
+
+**THANK YOU and SORRY.** Amrita alone contains both labels. THANK YOU reached higher relative to the shoulders in all 154 training pairs (14 × 11 clips), all nine validation pairs (3 × 3), and all six measurable test pairs (2 × 3). V5's existing chin distance ordered the same pairs and all nine available test pairs when using face evidence alone. These are repeated comparisons of a few clips. Amrita has no verified clip-level signer IDs. There is evidence of a spatial difference and no demonstrated extra discrimination from shoulders on this comparison.
+
+The time of closest approach also varied by release. For THANK YOU, median fingertip-to-chin distances in the first, middle and final thirds were 0.84, 0.88 and 3.45 eye spans in Amrita training. INCLUDE training gave 8.60, 1.16 and 7.68. PES testing gave 7.87, 0.44 and 8.38. A single starting-pose rule would be sensitive to where a publisher clip begins. Chest dwell was measurable in only two of 11 training SORRY clips and zero of six validation and test clips. One of the two training SORRY trajectories eligible for winding made a near-closed turn. Controls also produced turns. A circular-motion requirement lacks support here.
+
+**HELP.** A shoulder-relative excursion of 0.52–0.97 spans and a terminal palm position were measurable in all three Amrita test clips. Only one yielded a joint two-hand endpoint. Emergency is the only source with verified participant separation. Shoulder trajectories were available on 5/30 training HELP clips, 0/10 validation clips and 0/10 test clips from five held-out participants. In their 791 test signing-window frames only 99 had a usable shoulder pair. The rest had no pose (268), unreliable shoulders (284), or multiple detected people (140). V5 still recognized five of those ten live. Requiring torso evidence would lose working HELP events.
+
+**HELLO.** The diagnostic preserved all three accepted test replays. The maintainer's successful webcam observations and the PES rejections illustrate why the source holdout cannot establish webcam performance. All 295 publisher-labelled clips are pending human review. Regional equivalence, genuine sign completion, label errors and the developer's signing variant remain unverified.
+
+### Runtime and next step
+
+Fresh paired replay used the same 89 originals and 8,591 source timestamps for both paths. Hand counts, track IDs, hand landmarks and face anchors matched their pinned caches. V5 produced identical per-frame decisions, displayed events, accepted events and distances with or without the body diagnostic. The pose sample itself took 29.51 ms median and 41.98 ms p95 over 4,188 calls in the corpus extraction.
+
+| CPU replay with held finish | Mean ms/frame | Median ms/frame | p95 ms/frame | Processing FPS |
+| --- | ---: | ---: | ---: | ---: |
+| V5 | 42.68 | 40.53 | 61.83 | 23.43 |
+| V5 plus torso measurement | 48.16 | 40.86 | 86.15 | 20.76 |
+
+These timings include decoding, hand and face detection, word decisions and the optional pose work. Webcam capture, UI rendering, text logging and startup are outside the measurement. Keep shoulders available as an opt-in diagnostic. Before fitting another model, log timestamped attempts of the four words, then compare a failed attempt and a successful HELLO with the publisher reference and the live boundary. A missing boundary and a scored rejection call for different fixes. [Webcam diagnostic and reproduction commands](../README.md#diagnose-a-word-mode-webcam-attempt)

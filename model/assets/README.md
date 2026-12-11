@@ -19,3 +19,12 @@ The face-aware greeting model uses Google's CPU Face Landmarker float16 v1. The 
 Invoke-WebRequest -Uri 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task' -OutFile .\model\assets\face_landmarker.task
 Get-FileHash .\model\assets\face_landmarker.task -Algorithm SHA256
 ```
+
+## Optional pose landmarks for Word Mode diagnostics
+
+The torso measurement uses Google's Pose Landmarker Lite float16 v1 on CPU. The verified bundle is 5,777,746 bytes with SHA-256 `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a`. The live diagnostic checks the digest at startup. If the bundle is missing or different, the window shows a warning and continues with its selected word model. [MediaPipe Pose Landmarker for Python](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python)
+
+```powershell
+Invoke-WebRequest -Uri 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task' -OutFile .\model\assets\pose_landmarker_lite.task
+Get-FileHash .\model\assets\pose_landmarker_lite.task -Algorithm SHA256
+```
