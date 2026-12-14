@@ -34,15 +34,29 @@ class TextOutput(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.editor = QPlainTextEdit()
-        self.editor.setAccessibleName("Text output")
-        self.editor.setPlaceholderText("Accepted letters appear here. You can also type or edit.")
-        self.editor.setMinimumHeight(80)
+        self.editor.setObjectName("sentenceEditor")
+        self.editor.setAccessibleName("Sentence builder")
+        self.editor.setPlaceholderText(
+            "Accepted letters and words appear here. Edit text, add punctuation, and press Speak."
+        )
+        self.editor.setTabChangesFocus(True)
+        self.editor.setMinimumHeight(110)
         self.space = QPushButton("Space")
+        self.space.setAccessibleName("Insert space at cursor")
+        self.space.setToolTip("Insert a space at the current cursor position")
         self.backspace = QPushButton("Backspace")
-        self.clear = QPushButton("Clear Text")
+        self.backspace.setAccessibleName("Backspace")
+        self.backspace.setToolTip("Delete selected text or the character before the cursor")
+        self.clear = QPushButton("Clear")
+        self.clear.setAccessibleName("Clear sentence")
+        self.clear.setToolTip("Clear the entire sentence")
         self.speak_button = QPushButton("Speak")
         self.speak_button.setObjectName("speakText")
-        self.stop_button = QPushButton("Stop Speech")
+        self.speak_button.setAccessibleName("Speak sentence")
+        self.speak_button.setToolTip("Speak the current sentence using offline Windows speech")
+        self.stop_button = QPushButton("Stop Speaking")
+        self.stop_button.setAccessibleName("Stop speaking")
+        self.stop_button.setToolTip("Stop ongoing speech immediately")
         self.status = _label(name="detail")
         self._speech = None
         self._speaking = False
@@ -65,15 +79,15 @@ class TextOutput(QWidget):
         actions.addWidget(self.clear)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(_label("Text output", "sectionTitle"))
+        layout.addWidget(_label("Sentence builder", "sectionTitle"))
         layout.addWidget(self.editor, 1)
         layout.addLayout(editing)
         layout.addLayout(actions)
         layout.addWidget(self.status)
 
-        self.space.clicked.connect(lambda: self._edit_end(" "))
-        self.backspace.clicked.connect(lambda: self._edit_end(None))
-        self.clear.clicked.connect(self.editor.clear)
+        self.space.clicked.connect(self.insert_space)
+        self.backspace.clicked.connect(self.backspace_at_cursor)
+        self.clear.clicked.connect(self.clear_text)
         self.speak_button.clicked.connect(self.speak)
         self.stop_button.clicked.connect(self.stop_speech)
         self.editor.textChanged.connect(self._update_controls)
@@ -85,11 +99,33 @@ class TextOutput(QWidget):
             self._edit_end(letters)
 
     def append_words(self, labels: Iterable[str]) -> None:
-        words = " ".join(labels)
+        words = " ".join(part for label in labels if (part := label.strip()))
         if words:
             draft = self.editor.toPlainText()
             separator = " " if draft and not draft[-1].isspace() else ""
             self._edit_end(separator + words)
+
+    def insert_space(self) -> None:
+        """Insert a space at the current editor cursor or replace the selection."""
+        cursor = self.editor.textCursor()
+        cursor.insertText(" ")
+        self.editor.setTextCursor(cursor)
+        self.editor.setFocus()
+
+    def backspace_at_cursor(self) -> None:
+        """Delete the selected text or the character immediately before the cursor."""
+        cursor = self.editor.textCursor()
+        if cursor.hasSelection():
+            cursor.removeSelectedText()
+        else:
+            cursor.deletePreviousChar()
+        self.editor.setTextCursor(cursor)
+        self.editor.setFocus()
+
+    def clear_text(self) -> None:
+        """Clear the accumulated sentence and return focus to the editor."""
+        self.editor.clear()
+        self.editor.setFocus()
 
     def _edit_end(self, text: str | None) -> None:
         previous = self.editor.textCursor()
@@ -106,9 +142,13 @@ class TextOutput(QWidget):
             cursor.setPosition(min(anchor, end))
             cursor.setPosition(min(position, end), QTextCursor.MoveMode.KeepAnchor)
         self.editor.setTextCursor(cursor)
+        if follow:
+            self.editor.ensureCursorVisible()
 
     def _update_controls(self) -> None:
         text = self.editor.toPlainText()
+        if text.strip() and self.status.text() == "Enter text to speak.":
+            self.status.setText("")
         self.backspace.setEnabled(bool(text))
         self.clear.setEnabled(bool(text))
         self.speak_button.setEnabled(bool(text.strip()) and not self._speaking)
@@ -135,11 +175,16 @@ class TextOutput(QWidget):
             self.status.setText("Speaking…")
             self._update_controls()
             self._speech.say(text)
-        except RuntimeError as error:
+        except (RuntimeError, OSError, ValueError) as error:
             self._speech_failed(None, str(error))
 
     def stop_speech(self) -> None:
         if not self._speaking or self._stopping:
+            return
+        if self._speech is None:
+            self._speaking = self._stopping = False
+            self.status.setText("Speech stopped.")
+            self._update_controls()
             return
         self._stopping = True
         self.status.setText("Stopping speech…")
@@ -147,7 +192,7 @@ class TextOutput(QWidget):
         try:
             self._speech.stop(QTextToSpeech.BoundaryHint.Immediate)
             self._speech_state(self._speech.state())
-        except RuntimeError as error:
+        except (RuntimeError, OSError, ValueError) as error:
             self._speech_failed(None, str(error))
 
     def _speech_state(self, state) -> None:

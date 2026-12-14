@@ -328,3 +328,62 @@ def test_model_fallback_warning_and_prompts_follow_available_labels(window, monk
     assert "Number" in page.gesture_details.text() and "Raw model score 0.800" in page.gesture_details.text()
     page.stop.click()
     wait_until(lambda: not page.busy)
+
+
+def test_sentence_persists_across_alphabet_and_word_mode_switching_without_duplicates_during_speech(
+    window, monkeypatch,
+):
+    from video_processing import text_output as text_output_mod
+    from tests.test_text_output import SpeechStub
+
+    speech = SpeechStub()
+    monkeypatch.setattr(text_output_mod, "_windows_speech", lambda _: speech)
+    session_modes = []
+    publish_word = Event()
+
+    def run(settings, stop, publish):
+        session_modes.append(settings.mode)
+        image = np.full((48, 64, 3), 85, dtype=np.uint8)
+        if settings.mode is live_window.LiveMode.ALPHABET:
+            for offset, letter in enumerate(("H", "E", "L", "L", "O")):
+                ev = SignEvent(letter, offset * 500, offset * 500 + 260, 260, 7, 260, 0.94, 1)
+                publish(LiveUpdate(image, ev.end_ms, 1, letter, ev, "stable", 28.0, 9.0, current_model_score=0.94))
+                # Duplicate frame update for the exact same stabilized event must not re-append.
+                publish(LiveUpdate(image, ev.end_ms + 40, 1, letter, ev, "stable", 28.0, 9.0, current_model_score=0.94))
+        else:
+            ev1 = SignEvent("GOOD MORNING", 200, 1_100, 900, 18, 900, None, 2)
+            publish(LiveUpdate(image, 1_120, 2, ev1.label, ev1, "stable", 29.0, 11.0, confidence=0.88))
+            # Continuous duplicate publish of GOOD MORNING must not append twice.
+            publish(LiveUpdate(image, 1_160, 0, ev1.label, ev1, "stable", 29.0, 11.0, confidence=0.88))
+            if publish_word.wait(3):
+                ev2 = SignEvent("THANK YOU", 2_000, 2_950, 950, 19, 950, None, 2)
+                publish(LiveUpdate(image, 2_980, 2, ev2.label, ev2, "stable", 29.5, 10.0, confidence=0.91))
+        stop.wait(3)
+
+    monkeypatch.setattr(live_window, "run_live_camera", run)
+    page = window.live
+
+    # 1. Alphabet Mode accumulates H-E-L-L-O with no spaces between letters.
+    page.start.click()
+    wait_until(lambda: page.text_output.editor.toPlainText() == "HELLO")
+    page.stop.click()
+    wait_until(lambda: not page.busy)
+
+    # 2. Switch to Word Mode without clearing: previous sentence stays intact and appends words cleanly.
+    page.mode_selector.setCurrentIndex(page.mode_selector.findData("word"))
+    page.start.click()
+    wait_until(lambda: page.text_output.editor.toPlainText() == "HELLO GOOD MORNING")
+
+    # 3. Trigger async TTS while camera stream is active and verify new word still arrives without blocking UI.
+    page.text_output.speak_button.click()
+    assert not page.text_output.speak_button.isEnabled() and page.text_output.stop_button.isEnabled()
+    publish_word.set()
+    wait_until(lambda: page.text_output.editor.toPlainText() == "HELLO GOOD MORNING THANK YOU")
+
+    # 4. Stop speech and close cleanly.
+    page.text_output.stop_button.click()
+    speech.finish()
+    assert not page.text_output.stop_button.isEnabled() and page.text_output.speak_button.isEnabled()
+    assert session_modes == [live_window.LiveMode.ALPHABET, live_window.LiveMode.WORD]
+    page.stop.click()
+    wait_until(lambda: not page.busy)

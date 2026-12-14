@@ -150,3 +150,92 @@ def test_empty_text_and_unavailable_voice_have_clear_feedback(output, monkeypatc
     assert attempts == [True]
     assert output.status.text() == "Speech failed. No offline Windows voice is available."
     assert output.speak_button.isEnabled() and not output.stop_button.isEnabled()
+
+
+def test_word_accumulation_punctuation_cursor_controls_and_keyboard_navigation(output):
+    output.append_words(("HELLO", "GOOD MORNING", "THANK YOU"))
+    assert output.editor.toPlainText() == "HELLO GOOD MORNING THANK YOU"
+
+    # Space button inserts at the current cursor position rather than jumping to the end.
+    cursor = output.editor.textCursor()
+    cursor.setPosition(5)
+    output.editor.setTextCursor(cursor)
+    output.space.click()
+    assert output.editor.toPlainText() == "HELLO  GOOD MORNING THANK YOU"
+
+    # Backspace button removes the selected slice when text is highlighted.
+    cursor = output.editor.textCursor()
+    cursor.setPosition(7)
+    cursor.setPosition(12, QTextCursor.MoveMode.KeepAnchor)
+    output.editor.setTextCursor(cursor)
+    output.backspace.click()
+    assert output.editor.toPlainText() == "HELLO  MORNING THANK YOU"
+
+    # Backspace button without a selection deletes the single character before the cursor.
+    cursor = output.editor.textCursor()
+    cursor.setPosition(7)
+    output.editor.setTextCursor(cursor)
+    output.backspace.click()
+    assert output.editor.toPlainText() == "HELLO MORNING THANK YOU"
+
+    # Users can transform recognized words into formatted, punctuated prose manually.
+    output.editor.setPlainText("Hello, good morning. Thank you")
+    period = next(item for item in output.findChildren(QPushButton) if item.accessibleName() == "Insert period")
+    period.click()
+    assert output.editor.toPlainText() == "Hello, good morning. Thank you."
+
+    # Tab moves focus to interactive controls and Space activates them via keyboard.
+    assert output.editor.tabChangesFocus()
+    output.clear.setFocus()
+    QTest.keyClick(output.clear, Qt.Key.Key_Space)
+    assert output.editor.toPlainText() == ""
+
+
+def test_append_words_avoids_double_spaces_and_ignores_blanks(output):
+    output.append_words((" ", "", "HELLO"))
+    assert output.editor.toPlainText() == "HELLO"
+    output.space.click()
+    output.append_words(("WELCOME",))
+    assert output.editor.toPlainText() == "HELLO WELCOME"
+    long_words = tuple(f"WORD{i}" for i in range(60))
+    output.append_words(long_words)
+    assert output.editor.toPlainText().endswith("WORD59")
+
+
+@pytest.mark.skipif(
+    QTextToSpeech is None or not any(e in ("winrt", "sapi") for e in QTextToSpeech.availableEngines()),
+    reason="Offline Windows speech engine unavailable",
+)
+def test_real_windows_offline_tts_speaks_stops_and_leaves_ui_responsive(output, app):
+    import time
+
+    output.editor.setPlainText("Hello, good morning. Thank you.")
+    output.speak_button.click()
+    assert output.status.text() == "Speaking…"
+    assert output.stop_button.isEnabled()
+
+    # Manual editing stays active and responsive while offline speech plays asynchronously.
+    QTest.keyClicks(output.editor, " Extra")
+    assert "Extra" in output.editor.toPlainText()
+
+    output.stop_button.click()
+    deadline = time.monotonic() + 3.0
+    while output._speaking and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    assert not output._speaking
+    assert output.speak_button.isEnabled() and not output.stop_button.isEnabled()
+
+
+def test_tts_unexpected_exception_does_not_crash_ui(output, monkeypatch):
+    def broken_speak(_text):
+        raise OSError("Device lost during playback")
+
+    speech = SpeechStub()
+    speech.say = broken_speak
+    monkeypatch.setattr(text_output, "_windows_speech", lambda _: speech)
+    output.editor.setPlainText("Help please.")
+    output.speak_button.click()
+    assert "Speech failed." in output.status.text()
+    assert not output._speaking
+    assert output.editor.toPlainText() == "Help please."

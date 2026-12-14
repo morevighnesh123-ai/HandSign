@@ -38,6 +38,11 @@ QPushButton#analyse:hover:enabled, QPushButton#startCamera:hover:enabled, QPushB
 }
 QProgressBar { border: 1px solid #b9cfca; border-radius: 4px; text-align: center; background: #e7f1ee; }
 QProgressBar::chunk { background: #55ab99; }
+QPlainTextEdit#sentenceEditor {
+    background: #fbfdfc; border: 1px solid #b9cfca; border-radius: 6px; padding: 6px 8px;
+    font-size: 15px;
+}
+QPlainTextEdit#sentenceEditor:focus { border: 1.5px solid #12685d; }
 QTableWidget { border: 1px solid #d4e0de; gridline-color: #e4ecea; }
 QHeaderView::section { background: #edf4f2; border: 0; padding: 5px; font-weight: 600; }
 """

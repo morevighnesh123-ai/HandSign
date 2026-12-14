@@ -268,6 +268,8 @@ class LiveRecognitionWindow(QWidget):
         self.stop.setEnabled(True)
         self.timer.start()
         worker.start()
+        if not self.text_output.editor.textCursor().hasSelection():
+            self.text_output.editor.moveCursor(QTextCursor.MoveOperation.End)
         self.text_output.editor.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def stop_camera(self) -> None:

@@ -36,11 +36,12 @@ The first stabilized event supplies the trial's displayed prediction, hand count
 
 ## Compose words and speak
 
-In **Live Recognition**, choose **Letters only** and click **Start Camera**. Accepted letters append to **Text output**. Use **Space** and **Backspace** in the editor, or click their buttons to edit the end of the draft. Type directly to correct any part of a sentence. The punctuation buttons add a period, comma, question mark, or exclamation mark at the end.
+In **Live Recognition**, the **Sentence builder** lets you build, edit, and speak full sentences without leaving the live window:
 
-To enter a double letter, release the pose until the current gesture clears, then sign it again. The draft stays in the window when you stop the camera or visit Recorded Video Analysis. **Clear Text** clears the draft. **Clear Sequence** clears the recognition history separately.
-
-Click **Speak** to read the draft aloud with an installed Windows voice. Click **Stop Speech** to interrupt it. You can continue editing or signing while speech plays. To try speech with the camera off, type "Hello world", add a period, and click **Speak**.
+- **Alphabet Mode (`Letters only` or `All signs`):** Accepted letters append character by character with zero spaces between letters (for example `H → E → L → L → O` builds `HELLO`; release a pose briefly before repeating double letters). Use the **Space** button or keyboard spacebar to separate words.
+- **Word Mode (`--live-mode word` or Mode selector):** Confirmed words append as whole words with automatic word separation (for example `HELLO`, `GOOD MORNING`, `THANK YOU` -> `HELLO GOOD MORNING THANK YOU`), and duplicate continuous holds are ignored until you release both hands.
+- **Manual editing & punctuation:** Click anywhere in the draft to type, revise capitalization, or select text. **Space** inserts a space at the current cursor/selection, **Backspace** removes selected text or the character before the cursor, punctuation buttons (`.`, `,`, `?`, `!`) append at the end without injecting unwanted automatic punctuation, **Clear** empties the draft without interrupting recognition, and **Clear Sequence** clears the top sign history separately.
+- **Offline speech (`winrt` / `sapi`):** Click **Speak** to read the current edited sentence aloud using Windows built-in offline voices (no internet, API keys, or extra TTS packages required) while recognition and manual editing stay responsive. Click **Stop Speaking** to halt playback immediately. Empty text and unavailable-voice errors report clearly without crashing. The draft stays intact when stopping the camera, switching modes, or switching tabs.
 
 ## Train Word Mode from public ISL videos
 
@@ -168,7 +169,7 @@ Offline evaluation on the 89 held-out public testing clips (`word_signs_body_v2/
 
 For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP-or-folder>` for the INCLUDE greeting archives or their extracted directory. Supply `--include-index <folder>` to use local copies of `label_map_include.json`, `include_train.txt`, `include_val.txt`, and `include_test.txt`. To add another licensed source, use `--media` with `--annotations`, `--source`, `--release`, `--license`, and `--source-url`. The annotation CSV requires `video_id,label`. It also accepts `split,signer_id,recording_group,publisher_label`. Train a reviewed version after reviewing those clips. Use a new `--dataset` directory when expanding an import and `--reuse <previous-dataset>` for matching landmarks.
 
-In **Word Mode**, wait for the camera to be ready, sign one word, then move both hands out of view. The camera uses that gap to release the gesture. Each accepted word appears once in the sequence and appends to **Text output**. Stop the camera before switching to **Alphabet Mode**. Public-clip scores describe offline performance. Test the same words and unrelated movements on the webcam to measure live performance.
+In **Word Mode**, wait for the camera to be ready, sign one word, then move both hands out of view. The camera uses that gap to release the gesture. Each accepted word appears once in the sequence and appends cleanly to **Sentence builder**. Stop the camera before switching to **Alphabet Mode**. Public-clip scores describe offline performance. Test the same words and unrelated movements on the webcam to measure live performance.
 
 #### Diagnose a Word Mode webcam attempt
 
