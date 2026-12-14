@@ -252,6 +252,15 @@ class LiveSignStabilizer:
         active = self._tracker.active
         return active.event() if active is not None else None
 
+    @property
+    def stabilization_status(self) -> str:
+        """Describe whether stabilization is holding an active event, building support, or idle."""
+        if self._tracker.active is not None:
+            return "active_hold"
+        if self._tracker.pending:
+            return "building"
+        return "idle"
+
     def support_counts(self, label: str) -> tuple[int, int, int]:
         """Return the supporting frames, support duration, and total candidate span."""
         candidate = self._tracker.active

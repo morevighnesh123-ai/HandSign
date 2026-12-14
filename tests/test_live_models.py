@@ -166,7 +166,7 @@ def test_y_has_its_own_validation_based_score_floor():
     assert result.rejection == "low_model_score"
 
 
-@pytest.mark.parametrize(("label", "score"), [("M", 0.60), ("S", 0.50)])
+@pytest.mark.parametrize(("label", "score"), [("M", 0.60), ("S", 0.50), ("W", 0.55)])
 def test_letters_only_uses_targeted_cutoff_and_keeps_the_vote_margin(label, score):
     hands = (shaped_hand(straight=()),)
     legacy = forest_vote("D", "B", 0.95)

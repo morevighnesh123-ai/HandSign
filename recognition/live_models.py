@@ -15,8 +15,8 @@ OVERLAPPING_LETTERS = frozenset({"A", "B", "D"})
 # The general floor retains just one correct Y vote in RealSign validation.
 ALPHABET_MIN_MODEL_SCORE = 0.65
 ALPHABET_SCORE_FLOORS = {"Y": 0.55}
-# These floors recovered M and S poses in the validation and test caches with the existing vote margin.
-LETTERS_ONLY_SCORE_FLOORS = {"M": 0.60, "S": 0.50}
+# These floors recovered M, S, and W poses in RealSign validation with the existing vote margin and zero false accepts.
+LETTERS_ONLY_SCORE_FLOORS = {"M": 0.60, "S": 0.50, "W": 0.55}
 
 
 class LiveVocabulary(StrEnum):

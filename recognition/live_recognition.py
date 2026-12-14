@@ -162,6 +162,7 @@ class _LiveMotion:
         self.segmenter = MotionSegmenter()
         self.note = _MOTION_NOTES["waiting_for_motion"]
         self.distance: float | None = None
+        self.last_decision: object | None = None
         self._pending: list[SignEvent] = []
         self._motion_event: SignEvent | None = None
         self._feedback_until = -1
@@ -175,6 +176,7 @@ class _LiveMotion:
         event = None
         if motion is not None:
             decision = self.model.predict(motion)
+            self.last_decision = decision
             outcome = f"J/Z accepted {decision.label}" if decision.label else f"J/Z withheld · {decision.reason.replace('_', ' ')}"
             distance = f" · distance {decision.distance:.3f}" if decision.distance is not None else ""
             self.note = outcome + distance
@@ -417,15 +419,26 @@ def _log_frame(
     gap_ms: int | None, error: AnalysisError | None,
     evidence_rejection: str | None, update: LiveUpdate | None = None,
     support: tuple[int, int, int] | None = None,
+    vocabulary: str | None = None,
+    stabilization_status: str = "idle",
+    dynamic_status: dict | None = None,
 ) -> None:
     detected = "unknown" if row.detected_hands is None else "yes" if row.detected_hands else "no"
     display_candidate = update.current_label if update is not None else None
     accepted = update.accepted if update is not None else None
     waiting = evidence_rejection is None and row.predicted_label != display_candidate
+    tracking_status = (
+        f"error:{error.code}" if error is not None
+        else f"hands:{len(hands)}" if row.detected_hands
+        else ("invalid_frame" if row.detected_hands is None else "no_hands")
+    )
     _LOG.info("live_frame %s", json.dumps({
+        "mode": "alphabet",
+        "vocabulary": vocabulary,
         "frame": row.frame_index,
         "time_ms": row.timestamp_ms,
         "frame_gap_ms": gap_ms,
+        "tracking_status": tracking_status,
         "hand_detected": detected,
         "detected_hands": row.detected_hands,
         "tracked_hands": [
@@ -449,11 +462,13 @@ def _log_frame(
         "routing_status": row.status,
         "routed_label": row.predicted_label,
         "routed_model": trace.routed_model,
+        "stabilization_status": stabilization_status,
         "rejection_reason": evidence_rejection or ("insufficient_stable_support" if waiting else None),
         "support": dict(zip(("frames", "ms", "span_ms"), support, strict=True)) if support is not None else None,
         "display_candidate": display_candidate,
         "display_state": update.display_state if update is not None else None,
         "accepted_event": asdict(accepted) if accepted is not None else None,
+        "dynamic_status": dynamic_status,
         "motion_note": update.motion_note if update is not None else None,
         "sequence_additions": update.sequence_additions if update is not None else None,
     }, separators=(",", ":")))
@@ -631,12 +646,15 @@ def run_live_camera(
                     if settings.diagnostics:
                         segmenter = words._segmenter
                         _LOG.info("live_word_frame %s", json.dumps({
+                            "mode": "word",
                             "time_ms": timestamp_ms, "frame_gap_ms": gap_ms, "valid_frame": valid,
+                            "tracking_status": tracking_summary,
                             "track_ids": [h.track_id for h in hands], "detected_hands": detected_hands,
                             "face_anchor": face is not None, "face_status": f_status, "face_held": f_held,
                             "pose_status": p_status, "pose_held": p_held,
                             "anchors": word_diag["anchors"],
                             "segment_state": segmenter.status, "boundary": segmenter.boundary,
+                            "stabilization_status": segmenter.status,
                             "reset_reason": segmenter.reset_reason, "encoding": segmenter.encoding_reason,
                             "scored": words.scored_clip is not None,
                             "features_status": words.last_features_status,
@@ -663,13 +681,18 @@ def run_live_camera(
                     if settings.diagnostics:
                         segmenter = words._segmenter
                         _LOG.info("live_word_frame %s", json.dumps({
+                            "mode": "word",
                             "time_ms": timestamp_ms, "frame_gap_ms": gap_ms, "valid_frame": valid,
+                            "tracking_status": tracking_summary,
                             "track_ids": [h.track_id for h in hands], "detected_hands": detected_hands,
                             "face_anchor": face is not None, "segment_state": segmenter.status,
+                            "stabilization_status": segmenter.status,
                             "boundary": segmenter.boundary, "reset_reason": segmenter.reset_reason,
                             "encoding": segmenter.encoding_reason, "scored": words.scored_clip is not None,
                             "word_status": status, "displayed": current.label if current else None,
                             "accepted": accepted.label if accepted else None,
+                            "predicted_word": words.last_predicted_word,
+                            "rejection_reason": words.last_rejection_reason,
                             "body_status": (body_tracker.status if body_tracker is not None else
                                             "unavailable" if settings.word_body_diagnostics else "off"),
                             "body_hands": [asdict(h) for h in body_hands], "body_window": body_summary,
@@ -683,7 +706,9 @@ def run_live_camera(
                 if error is not None and error.fatal:
                     if trace is not None:
                         _log_frame(prediction, trace, hands, gap_ms=gap_ms, error=error,
-                                   evidence_rejection=prediction.status)
+                                   evidence_rejection=prediction.status,
+                                   vocabulary=settings.vocabulary.value,
+                                   stabilization_status=stabilizer.stabilization_status)
                     raise HandTrackingError(error.message)
                 accepted = stabilizer.update(prediction)
                 current = accepted or stabilizer.current_event
@@ -727,8 +752,18 @@ def run_live_camera(
                 rejection = frame_evidence_rejection(prediction, settings.stabilization, hand_counts=counts)
                 support = (stabilizer.support_counts(prediction.predicted_label)
                            if rejection is None and prediction.predicted_label is not None else None)
+                dyn_status = (
+                    {
+                        "enabled": True,
+                        "segment_status": dynamic.segmenter.status,
+                        "note": dynamic.note,
+                        "last_decision": asdict(dynamic.last_decision) if dynamic.last_decision is not None else None,
+                    }
+                    if dynamic is not None else {"enabled": False}
+                )
                 _log_frame(prediction, trace, hands, gap_ms=gap_ms, error=error, evidence_rejection=rejection,
-                           update=update, support=support)
+                           update=update, support=support, vocabulary=settings.vocabulary.value,
+                           stabilization_status=stabilizer.stabilization_status, dynamic_status=dyn_status)
             frame_index += 1
             if failures:
                 stop.wait(0.05)

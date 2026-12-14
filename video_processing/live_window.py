@@ -164,6 +164,8 @@ class LiveRecognitionWindow(QWidget):
         self.motion_hint = ("J/Z motion is available in Letters only and All signs." if settings.dynamic_model else
                             "J and Z require a trained motion model.")
         self.motion_status = _label(self.motion_hint, "detail")
+        self.diagnostics_summary = _label("", "detail")
+        self.diagnostics_summary.setVisible(settings.diagnostics)
         self.sequence = QPlainTextEdit()
         self.sequence.setReadOnly(True)
         self.sequence.setAccessibleName("Recognized sequence")
@@ -191,6 +193,7 @@ class LiveRecognitionWindow(QWidget):
         right.addLayout(sequence_header)
         right.addWidget(self.sequence)
         right.addWidget(self.motion_status)
+        right.addWidget(self.diagnostics_summary)
         right.addWidget(self.text_output, 1)
         right.addWidget(self.validation)
 
@@ -367,9 +370,34 @@ class LiveRecognitionWindow(QWidget):
                     reason_text += f" ({cand} {conf:.2f})"
             self.recognition_status.setText(reason_text)
         if worker.settings.diagnostics:
+            self.diagnostics_summary.setVisible(True)
+            sentence_event = {
+                "action": ("appended_words" if word_mode else "appended_letters") if accepted else "none",
+                "items": accepted,
+                "sentence_length": len(self.text_output.editor.toPlainText()),
+            }
+            diag_raw = (
+                (update.word_diagnostics.get("candidate") if update.word_diagnostics else None)
+                if word_mode else label
+            )
+            diag_conf = (
+                f"{update.confidence:.2f}" if (word_mode and update.confidence is not None)
+                else f"{score:.3f}" if score is not None else "—"
+            )
+            diag_rej = (
+                update.word_diagnostics.get("rejection_reason")
+                if (word_mode and update.word_diagnostics)
+                else (None if display_state in ("stable", "holding") else update.status)
+            )
+            self.diagnostics_summary.setText(
+                f"Diag [{worker.settings.mode.value}] · raw={diag_raw or '—'} ({diag_conf}) · "
+                f"state={display_state} · rej={diag_rej or 'none'} · "
+                f"sentence={sentence_event['items'] or '—'}"
+            )
             _LOG.info("live_display %s", json.dumps({
                 "time_ms": update.timestamp_ms, "final_displayed_prediction": label, "mode": worker.settings.mode.value,
                 "status": update.status, "display_state": display_state, "sequence_added": accepted,
+                "sentence_output_event": sentence_event,
             }, separators=(",", ":")))
 
     def _show_error(self, message: str) -> None:
@@ -393,6 +421,10 @@ class LiveRecognitionWindow(QWidget):
         self.gesture_details.setText("Gesture type —  ·  Raw model score —")
         self._select_vocabulary()
         self.metrics.setText("Detected hands: —    ·    Processing FPS: —")
+        if not self.settings.diagnostics:
+            self.diagnostics_summary.setVisible(False)
+        else:
+            self.diagnostics_summary.setText("")
         if not self._has_error:
             self.connection.setText("Camera off")
             self.recognition_status.setText("Start the camera to recognize a sign.")

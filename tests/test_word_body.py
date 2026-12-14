@@ -193,6 +193,9 @@ def test_word_camera_keeps_hello_and_logs_each_stage(tmp_path, monkeypatch, capl
             if r.message.startswith("live_word_frame ")]
     assert len(logs) == len(frames)
     event, = [r for r in logs if r["scored"]]
+    assert event["mode"] == "word"
+    assert event["tracking_status"] is not None
+    assert event["stabilization_status"] == event["segment_state"]
     assert event["displayed"] == event["accepted"] == "HELLO" and event["encoding"] == "usable"
     assert event["body_status"] == ("shoulders_only" if expected else "unavailable" if enabled else "off")
     assert (event["body_window"] is not None) == expected

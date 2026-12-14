@@ -218,6 +218,8 @@ def test_live_diagnostics_logs_applied_display_updates(window, monkeypatch, capl
         (250, None, "blank"), (500, "V", "stable"), (550, "V", "holding"),
     ]
     assert logged[1]["sequence_added"] == ["V"]
+    assert logged[1]["sentence_output_event"] == {"action": "appended_letters", "items": ["V"], "sentence_length": 1}
+    assert page.diagnostics_summary.isVisible() and "Diag [alphabet]" in page.diagnostics_summary.text()
     assert logged[-1]["status"] == "no_hands" and logged[-1]["sequence_added"] == []
 
 
@@ -385,5 +387,7 @@ def test_sentence_persists_across_alphabet_and_word_mode_switching_without_dupli
     speech.finish()
     assert not page.text_output.stop_button.isEnabled() and page.text_output.speak_button.isEnabled()
     assert session_modes == [live_window.LiveMode.ALPHABET, live_window.LiveMode.WORD]
+    assert not page.diagnostics_summary.isVisible()
     page.stop.click()
     wait_until(lambda: not page.busy)
+    assert not page.timer.isActive()

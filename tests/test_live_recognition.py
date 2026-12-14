@@ -290,8 +290,13 @@ def test_live_diagnostics_separate_routing_and_stabilization(
         assert final["routed_label"] is None and final["routed_model"] is None and final["support"] is None
         assert event_records == []
     else:
+        assert initial["mode"] == "alphabet" and initial["vocabulary"] == mode.value
+        assert initial["tracking_status"] == "hands:1"
+        assert initial["stabilization_status"] in ("building", "idle")
+        assert initial["dynamic_status"] == {"enabled": False}
         assert initial["rejection_reason"] == "insufficient_stable_support"
         assert final["rejection_reason"] is None and final["display_candidate"] == "V"
+        assert final["stabilization_status"] == "active_hold"
         assert final["routed_model"] == "alphabet"
         assert final["support"]["frames"] >= 3 and final["support"]["ms"] >= 240
         event, = event_records
