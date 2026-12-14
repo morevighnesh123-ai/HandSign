@@ -9,7 +9,9 @@ from recognition.__main__ import main
 from recognition.alphabet_data import CLASSES, PARTITIONS, ArchiveSample, FeaturePartition, RealSignData
 from recognition.classifier import StaticClassifier
 from recognition.live_models import LiveVocabulary, vocabulary_hand_counts
-from recognition.live_recognition import ALPHABET_MODEL_PATH, load_alphabet_model
+from recognition.live_recognition import (
+    ALPHABET_MODEL_PATH, LEGACY_ALPHABET_MODEL_PATH, V2_ALPHABET_MODEL_PATH, load_alphabet_model,
+)
 from recognition.sign_events import DYNAMIC_LETTERS, LiveSignStabilizer, SignEvent
 from recognition.static_features import TWO_HAND_COLUMNS
 
@@ -171,6 +173,97 @@ def test_fitted_alphabet_model_covers_all_26_letters_and_jz_gating(tmp_path):
             t_ms += 1_000
         out.append_letters(emitted)
         assert out.editor.toPlainText() == "".join(c for c in CLASSES if c not in DYNAMIC_LETTERS)
+    finally:
+        out.deleteLater()
+        qapp.processEvents()
+
+
+def test_train_alphabet_v2_uses_mirroring_and_preserves_split_separation(feature_caches, tmp_path):
+    cache, batches, calls = feature_caches
+    output = tmp_path / "static_alphabet_v2"
+    assert main([
+        "train-alphabet", "--v2", "--output", str(output),
+        "--cache", str(cache), "--extra-static", str(tmp_path / "missing_extra"), "--workers", "1",
+    ]) == 0
+    assert calls == ["training", "validation", "testing"]
+    report = json.loads((output / "evaluation.json").read_text(encoding="utf-8"))
+    assert report["model_version"] == "static_alphabet_v2"
+    assert report["validation"]["accuracy"] == pytest.approx(1.0)
+    assert report["validation"]["macro_f1"] == pytest.approx(1.0)
+    assert report["testing"]["accuracy"] == pytest.approx(1.0)
+
+    loaded = StaticClassifier.load(output)
+    assert loaded.classes == CLASSES
+    sample = batches["testing"].geometry[:1]
+    mirrored = alphabet_training._mirror_single_hand_features(sample)
+    assert mirrored.shape == sample.shape
+    fx_i = TWO_HAND_COLUMNS.index("hand0.orientation.forward.0")
+    assert mirrored[0, fx_i] == pytest.approx(-float(sample[0, fx_i]))
+
+
+def test_alphabet_stabilization_repetition_switching_gap_unknown_and_rollback(tmp_path, monkeypatch):
+    import os
+    from PySide6.QtWidgets import QApplication
+    from recognition.video_analysis import FramePrediction
+    from video_processing import desktop
+    from video_processing.text_output import TextOutput
+    import main as app_main
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    qapp = QApplication.instance() or QApplication([])
+
+    # Verify CLI rollback to v1 via --live-alphabet-model.
+    seen = []
+    monkeypatch.setattr(desktop, "show_desktop", lambda *, start_live, settings: seen.append(settings) or 0)
+    assert app_main.main(["--live-recognition", "--live-alphabet-model", str(LEGACY_ALPHABET_MODEL_PATH)]) == 0
+    assert seen[0].alphabet_model == LEGACY_ALPHABET_MODEL_PATH
+
+    if (V2_ALPHABET_MODEL_PATH / "model.json").is_file():
+        assert ALPHABET_MODEL_PATH == V2_ALPHABET_MODEL_PATH
+
+    letters_map = vocabulary_hand_counts(LiveVocabulary.LETTERS, alphabet_ready=True)
+    stabilizer = LiveSignStabilizer(hand_counts=letters_map)
+    out = TextOutput()
+    emitted = []
+
+    def push(idx, t_ms, label, status="predicted", hands=1, score=0.92, margin=0.30):
+        ev = stabilizer.update(FramePrediction(idx, t_ms, None, None, "ms", None, hands, status, label, label, score, margin))
+        if ev is not None:
+            emitted.append(ev.label)
+            out.append_letters([ev.label])
+
+    try:
+        # 1) Hold 'A', verify brief 80ms tracking loss preserves hold without duplicate emission.
+        for i in range(4):
+            push(i, i * 100, "A", hands=2)
+        assert emitted == ["A"]
+        assert stabilizer.update(FramePrediction(4, 380, None, None, "ms", None, 0, "no_hands", None, None, None, None)) is None
+        push(5, 440, "A", hands=2)
+        assert emitted == ["A"]  # duplicate prevented during continued hold
+
+        # 2) Clear (> max_gap_ms), then repeat 'A' and switch to 'B'.
+        assert stabilizer.update(FramePrediction(6, 700, None, None, "ms", None, 0, "no_hands", None, None, None, None)) is None
+        for i in range(4):
+            push(7 + i, 800 + i * 100, "A", hands=2)
+        assert emitted == ["A", "A"]
+
+        # 3) Unknown / low-score pose must not emit.
+        assert stabilizer.update(FramePrediction(11, 1_400, None, None, "ms", None, 0, "no_hands", None, None, None, None)) is None
+        for i in range(5):
+            push(12 + i, 1_500 + i * 100, "K", status="low_model_score", hands=2, score=0.40)
+        assert emitted == ["A", "A"]
+
+        # 4) Switch to 'B', then test TextOutput editing actions.
+        for i in range(4):
+            push(17 + i, 2_100 + i * 100, "B", hands=2)
+        assert out.editor.toPlainText() == "AAB"
+        out.space.click()
+        out.backspace.click()
+        assert out.editor.toPlainText() == "AAB"
+        out.backspace.click()
+        assert out.editor.toPlainText() == "AA"
+        out.clear.click()
+        assert out.editor.toPlainText() == ""
     finally:
         out.deleteLater()
         qapp.processEvents()

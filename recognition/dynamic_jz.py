@@ -190,24 +190,39 @@ class MotionDecision:
     reason: str
 
 
+def _template_distance(expected: NDArray[np.float64], observed: NDArray[np.float64]) -> float:
+    error = (expected - observed) ** 2
+    return float(np.sqrt(error.mean()) + 0.30 * np.sqrt(error[-1].mean()))
+
+
 class DynamicModel:
-    def __init__(self, templates: tuple[Template, ...], max_distance: float) -> None:
+    def __init__(
+        self,
+        templates: tuple[Template, ...],
+        max_distance: float,
+        *,
+        other_templates: tuple[Template, ...] = (),
+        other_margin: float = 0.0,
+    ) -> None:
         if not 0 <= max_distance <= MAX_TEMPLATE_DISTANCE or {item.label for item in templates} != set(LETTERS):
             raise ValueError("The dynamic model needs J and Z templates and a valid distance limit.")
-        for item in templates:
+        if other_margin < 0:
+            raise ValueError("Invalid negative control distance margin.")
+        for item in (*templates, *other_templates):
             if (item.hand_count not in (1, 2) or item.trajectory.shape != (_STEPS, _FEATURES)
                     or not np.isfinite(item.trajectory).all()):
                 raise ValueError("Invalid dynamic trajectory template.")
         self.templates = templates
         self.max_distance = max_distance
+        self.other_templates = other_templates
+        self.other_margin = other_margin
 
     def predict(self, motion: Motion) -> MotionDecision:
         distances: dict[str, float] = {}
         for item in self.templates:
             if item.hand_count != motion.hand_count:
                 continue
-            error = (item.trajectory - motion.trajectory) ** 2
-            distance = float(np.sqrt(error.mean()) + 0.30 * np.sqrt(error[-1].mean()))
+            distance = _template_distance(item.trajectory, motion.trajectory)
             distances[item.label] = min(distance, distances.get(item.label, distance))
         ranked = sorted(distances, key=lambda label: (distances[label], label))
         if not ranked:
@@ -216,24 +231,47 @@ class DynamicModel:
         second = ranked[1] if len(ranked) > 1 else None
         distance = distances[best]
         runner = distances.get(second) if second is not None else None
+        other_dist = min(
+            (_template_distance(item.trajectory, motion.trajectory)
+             for item in self.other_templates if item.hand_count == motion.hand_count),
+            default=None,
+        )
         if runner is not None and runner - distance <= _RELATIVE_MARGIN * runner:
             reason = "ambiguous_trajectory"
         elif distance > self.max_distance:
             reason = "trajectory_too_far"
+        elif other_dist is not None and distance + self.other_margin >= other_dist:
+            reason = "unrelated_motion"
         else:
             reason = "recognized"
         return MotionDecision(best if reason == "recognized" else None, best, distance, second, runner, reason)
 
     def document(self) -> dict:
-        return {"version": 1, "max_distance": self.max_distance, "templates": [
+        doc = {"version": 1, "max_distance": self.max_distance, "templates": [
             {"label": item.label, "hand_count": item.hand_count, "trajectory": item.trajectory.tolist()}
             for item in self.templates
         ]}
+        if self.other_templates:
+            doc["other_margin"] = self.other_margin
+            doc["other_templates"] = [
+                {"label": item.label, "hand_count": item.hand_count, "trajectory": item.trajectory.tolist()}
+                for item in self.other_templates
+            ]
+        return doc
 
     @classmethod
     def load(cls, directory: Path) -> "DynamicModel":
         payload = json.loads((directory / "model.json").read_text(encoding="utf-8"))
         if payload.get("version") != 1:
             raise ValueError("Unsupported dynamic model version.")
-        return cls(tuple(Template(row["label"], row["hand_count"], np.array(row["trajectory"], dtype=float))
-                         for row in payload["templates"]), float(payload["max_distance"]))
+        other = tuple(
+            Template(row["label"], row["hand_count"], np.array(row["trajectory"], dtype=float))
+            for row in payload.get("other_templates", ())
+        )
+        return cls(
+            tuple(Template(row["label"], row["hand_count"], np.array(row["trajectory"], dtype=float))
+                  for row in payload["templates"]),
+            float(payload["max_distance"]),
+            other_templates=other,
+            other_margin=float(payload.get("other_margin", 0.0)),
+        )

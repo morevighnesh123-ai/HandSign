@@ -8,9 +8,9 @@ HandSign is an AI-powered real-time sign language recognition and translation sy
 .\.venv\Scripts\python.exe -B .\main.py --live-recognition
 ~~~
 
-In **Live Recognition**, choose a **Vocabulary** and click **Start Camera**. **All signs** runs both models for digits **1–5** and the supported static letters. When both a digit and a letter pass their checks, HandSign withholds the result. For similar poses such as **2** and **V**, click **Stop Camera**, select **Numbers only** or **Letters only**, and start again.
+In **Live Recognition**, choose a **Vocabulary** and click **Start Camera**. **All signs** runs both models for digits **1–5** and the supported static letters (`model/trained/static_alphabet_v2` by default when present, with `static_alphabet_v1` fallback/rollback). When both a digit and a letter pass their checks, HandSign withholds the result. For similar poses such as **2** and **V**, click **Stop Camera**, select **Numbers only** or **Letters only**, and start again.
 
-Hold a static pose steady until it appears in the recognized sequence. Release it before repeating it. The screen shows the accepted gesture, its type, its mean raw model score, and the detected hand count. J and Z require a fitted motion model. Raw J and Z votes from the still-image model remain available in diagnostics. [Collect and enable motion recognition](#record-and-recognize-j-and-z)
+Hold a static pose steady until it appears in the recognized sequence. Release it before repeating it. The screen shows the accepted gesture, its type, its mean raw model score, and the detected hand count. Dynamic **J** and **Z** automatically load `model/trained/dynamic_jz_v1` when trained, while raw static J and Z votes are gated to `requires_motion` so still poses never emit J or Z prematurely. Roll back the static alphabet model at any time with `--live-alphabet-model .\model\trained\static_alphabet_v1` or override dynamic J/Z with `--live-dynamic-model`. [Alphabet & J/Z reliability findings](reports/live_alphabet_debug_findings.md#alphabet-v2-and-dynamic-jz-reliability-upgrade) · [Collect and enable motion recognition](#record-and-recognize-j-and-z)
 
 The default live settings require 240 ms of supporting evidence and allow interruptions up to 150 ms. While a confirmed gesture is retained across an interruption, the status shows **Holding last stable sign**. A fresh, continuous hold can qualify after earlier sporadic votes. The eight-class score floor is 0.30. The alphabet model uses 0.65, with 0.55 for Y. **Letters only** uses 0.60 for M and 0.50 for S based on RealSign validation and test replays, with the same vote-margin check. Use `--live-min-support-ms`, `--live-max-gap-ms`, and `--live-min-model-score` to adjust the shared settings. A higher score floor also applies to alphabet votes. Scores are uncalibrated. An unfamiliar pose can still produce a supported label.
 
@@ -225,11 +225,14 @@ The recorder saves landmarks and timestamps under `dataset/raw/webcam-dynamic/`.
 & $handSignPython -B -m dataset review-dynamic --signer p01 --session train01 --delete TAKE_ID
 ~~~
 
-Fit the trajectory templates and save the validation and held-out test results. If you already have a fitted version, use `--output model/trained/dynamic_jz_v2` for a new run.
+Fit the trajectory templates (`train-dynamic` for webcam sessions, or `train-dynamic --public` for signer-disjoint `ISLAN` `CC-BY-4.0` + ISL `OTHER` controls) and retrain or compare static alphabet models (`train-alphabet --v2`). When `model/trained/dynamic_jz_v1` exists, `--live-recognition` enables J/Z motion recognition automatically. If you already have a fitted version, use `--output model/trained/dynamic_jz_v2` for a new run.
 
 ~~~powershell
-& $handSignPython -B -m recognition train-dynamic
-& $handSignPython -B .\main.py --live-recognition --live-dynamic-model .\model\trained\dynamic_jz_v1 --live-diagnostics
+& $handSignPython -B -m recognition train-dynamic --public
+& $handSignPython -B -m recognition train-alphabet --v2
+& $handSignPython -B .\main.py --live-recognition --live-diagnostics
+# Rollback static alphabet to v1 if needed:
+& $handSignPython -B .\main.py --live-recognition --live-alphabet-model .\model\trained\static_alphabet_v1 --live-diagnostics
 ~~~
 
 In Live Recognition, choose **Letters only**, start the camera and try **A → J → Z → B**. Release your hands between gestures. For J and Z, pause at the end until the letter appears once. Then try an incomplete gesture and an unrelated movement. The motion distance is lower for closer template matches. The `live_motion` log gives the closest letter, runner-up when available, distance limit and decision. Live Validation in the desktop continues to measure static signs. Use the saved `evaluation.json` for J/Z trial results.

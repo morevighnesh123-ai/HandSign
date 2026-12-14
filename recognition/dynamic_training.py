@@ -9,8 +9,20 @@ from sklearn.metrics import classification_report, confusion_matrix
 
 from dataset.dynamic_webcam import DEFAULT_RAW, partition_takes, segments
 from dataset.manifest import file_digest
-from recognition.dynamic_jz import DEFAULT_MODEL, LETTERS, MAX_TEMPLATE_DISTANCE, DynamicModel, MotionDecision, Template
+from dataset.word_import import DEFAULT_WORD_DATASET, load_sequence
+from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
+from recognition.dynamic_jz import DEFAULT_MODEL, LETTERS, MAX_TEMPLATE_DISTANCE, DynamicModel, Motion, MotionDecision, MotionSegmenter, Template
 from utils.artifacts import staged_output
+
+DEFAULT_WORD_EXPANDED = Path("dataset/processed/words_online_expanded_v1")
+DEFAULT_ISLAN_DYNAMIC = Path("dataset/processed/alphabet_dynamic")
+_PUBLIC_SPLITS = {
+    "training": frozenset({"islan-v1-Signer_1", "islan-v1-Signer_2", "islan-v1-Signer_6"}),
+    "validation": frozenset({"islan-v1-Signer_3"}),
+    "testing": frozenset({"islan-v1-Signer_4", "islan-v1-Signer_5"}),
+}
+# Sideways portrait phone recordings in ISLAN Multi-Signers J where the torso is horizontal in frame_stream.
+_UPRIGHT_ROTATE_90_CW_J = frozenset({"islan-v1-Signer_1", "islan-v1-Signer_3", "islan-v1-Signer_4"})
 
 def _predict_trial(decisions: tuple[MotionDecision, ...], cutoff: float) -> tuple[str, list[str]]:
     events = [item.label for item in decisions if item.label is not None and item.distance <= cutoff]
@@ -41,6 +53,194 @@ def _choose_limit(trials, labels=LETTERS, upper: float = MAX_TEMPLATE_DISTANCE) 
         raise ValueError("No validation distance limit recognizes every selected label while withholding the OTHER clips. "
                          "Collect varied complete training takes and check the validation recordings.")
     return -max(eligible)[2]
+
+
+def _extract_islan_segments(sample: dict, landmarks_path: Path, *, mirror: bool = False, fraction: float = 1.0) -> tuple[Motion, ...]:
+    rows = [json.loads(line) for line in landmarks_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = rows[:max(2, int(len(rows) * fraction))]
+    width, height = rows[0]["frame_size"]
+    rotate_cw = sample["label"] == "J" and sample["signer_id"] in _UPRIGHT_ROTATE_90_CW_J
+    aspect = (width / height) if rotate_cw else (height / width)
+    segmenter = MotionSegmenter()
+    found: list[Motion] = []
+    last_ts = -1
+    for row in rows:
+        ts = int(row["timestamp_ms"])
+        if ts <= last_ts:
+            continue
+        last_ts = ts
+        hands = []
+        for slot in row["slots"]:
+            if slot is None:
+                continue
+            pts = []
+            for p in slot["landmarks"]:
+                x, y, z = float(p[1]), float(p[2]), float(p[3])
+                if rotate_cw:
+                    # 270° CCW == 90° CW in normalized image coordinates.
+                    x, y = 1.0 - y, x
+                if mirror:
+                    x = 1.0 - x
+                pts.append(Landmark(int(p[0]), x, y, z))
+            hands.append(TrackedHand(
+                slot["track_id"],
+                HandObservation(tuple(pts), slot["handedness"], float(slot["handedness_confidence"])),
+            ))
+        motion = segmenter.update(ts, tuple(hands), aspect=aspect)
+        if motion is not None:
+            found.append(motion)
+    return tuple(found)
+
+
+def _segment_word_sequence(entry, dataset: Path) -> tuple[Motion, ...]:
+    seq = load_sequence(dataset, entry)
+    if seq.error or seq.width <= 0:
+        return ()
+    segmenter = MotionSegmenter()
+    found: list[Motion] = []
+    last_ts = -1
+    aspect = seq.height / seq.width
+    for frame in seq.frames:
+        ts = int(frame.timestamp_ms)
+        if ts <= last_ts:
+            continue
+        last_ts = ts
+        motion = segmenter.update(ts, frame.hands, aspect=aspect)
+        if motion is not None:
+            found.append(motion)
+    return tuple(found)
+
+
+def train_public_dynamic(
+    *,
+    islan_dir: Path = DEFAULT_ISLAN_DYNAMIC,
+    word_dataset: Path = DEFAULT_WORD_EXPANDED,
+    word_parent: Path = DEFAULT_WORD_DATASET,
+    output: Path = DEFAULT_MODEL,
+    validation_only: bool = False,
+) -> dict:
+    """Fit signer-disjoint ISLAN J/Z templates with non-alphabet ISL negative motion controls."""
+    if not validation_only and (output.exists() or output.is_symlink()):
+        raise FileExistsError(f"Choose a new output directory: {output}.")
+    from recognition.word_expanded_training import _partitions
+
+    samples = [
+        json.loads(line)
+        for line in (islan_dir / "samples.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    word_parts, *_ = _partitions(word_dataset, word_parent, True)
+
+    templates: list[Template] = []
+    other_templates: list[Template] = []
+    sources: list[dict] = []
+    discarded: list[dict] = []
+    for s in samples:
+        if s["signer_id"] not in _PUBLIC_SPLITS["training"] or not s.get("landmarks"):
+            continue
+        lm_path = islan_dir / "technical" / s["landmarks"]
+        segs = _extract_islan_segments(s, lm_path, mirror=False)
+        if not segs:
+            discarded.append({"sample_id": s["sample_id"], "label": s["label"], "signer_id": s["signer_id"]})
+            continue
+        best = max(segs, key=lambda m: m.frames)
+        templates.append(Template(s["label"], best.hand_count, best.trajectory))
+        sources.append({
+            "sample_id": s["sample_id"], "label": s["label"], "signer_id": s["signer_id"],
+            "license": s.get("license", "CC-BY-4.0"), "sha256": s["sha256"],
+        })
+        mirrored = _extract_islan_segments(s, lm_path, mirror=True)
+        if mirrored:
+            best_m = max(mirrored, key=lambda m: m.frames)
+            templates.append(Template(s["label"], best_m.hand_count, best_m.trajectory))
+
+    for entry, _ in word_parts["training"]:
+        segs = _segment_word_sequence(entry, word_dataset)
+        if segs:
+            best_o = max(segs, key=lambda m: m.frames)
+            other_templates.append(Template("OTHER", best_o.hand_count, best_o.trajectory))
+
+    counts = Counter(t.label for t in templates)
+    if any(counts[lbl] < 3 for lbl in LETTERS):
+        raise ValueError(f"Insufficient dynamic J/Z templates in {islan_dir}: {dict(counts)}.")
+
+    other_margin = 0.06
+    candidate = DynamicModel(
+        tuple(templates), MAX_TEMPLATE_DISTANCE,
+        other_templates=tuple(other_templates), other_margin=other_margin,
+    )
+
+    def build_eval_records(split: str):
+        recs = []
+        split_signers = _PUBLIC_SPLITS[split]
+        for s in samples:
+            if s["signer_id"] not in split_signers or not s.get("landmarks"):
+                continue
+            lm_path = islan_dir / "technical" / s["landmarks"]
+            segs = _extract_islan_segments(s, lm_path, mirror=False)
+            recs.append((s["sample_id"], s["label"], segs))
+            partial = _extract_islan_segments(s, lm_path, mirror=False, fraction=0.55)
+            recs.append((f"{s['sample_id']}_prefix55", "OTHER", partial))
+        for entry, _ in word_parts[split]:
+            segs = _segment_word_sequence(entry, word_dataset)
+            if segs:
+                recs.append((entry.id, "OTHER", (max(segs, key=lambda m: m.frames),)))
+        return recs
+
+    val_recs = build_eval_records("validation")
+    val_trials = [(tid, lbl, tuple(candidate.predict(m) for m in segs)) for tid, lbl, segs in val_recs]
+    cutoff = _choose_limit(val_trials, upper=MAX_TEMPLATE_DISTANCE)
+    model = DynamicModel(
+        candidate.templates, cutoff,
+        other_templates=candidate.other_templates, other_margin=other_margin,
+    )
+    val_metrics = _metrics([(tid, lbl, tuple(model.predict(m) for m in segs)) for tid, lbl, segs in val_recs], cutoff)
+    if validation_only:
+        return {"validation": val_metrics, "distance_limit": cutoff, "other_margin": other_margin, "training_templates": dict(counts)}
+
+    test_recs = build_eval_records("testing")
+    test_trials = [(tid, lbl, tuple(model.predict(m) for m in segs)) for tid, lbl, segs in test_recs]
+    test_metrics = _metrics(test_trials, cutoff)
+    all_islan_eval = []
+    for s in samples:
+        if not s.get("landmarks"):
+            continue
+        segs = _extract_islan_segments(s, islan_dir / "technical" / s["landmarks"])
+        decs = tuple(model.predict(m) for m in segs)
+        pred, evs = _predict_trial(decs, cutoff)
+        all_islan_eval.append({
+            "sample_id": s["sample_id"], "signer_id": s["signer_id"], "label": s["label"],
+            "outcome": pred, "accepted_events": evs, "segments": len(segs),
+            "split": next(sp for sp, grp in _PUBLIC_SPLITS.items() if s["signer_id"] in grp),
+        })
+
+    report = {
+        "method": "nearest motion template with upright alignment and ISL OTHER control veto",
+        "sources": {
+            "targets": "ISLAN v1 (CC-BY-4.0, Elakkiya & Rajalakshmi, DOI 10.17632/rc349j45m5.1)",
+            "other_controls": "INCLUDE (CC-BY-4.0), Amrita SLR (CC-BY-4.0), Emergency ISL (CC-BY-4.0), PES (MIT)",
+        },
+        "distance_limit": cutoff,
+        "other_margin": other_margin,
+        "training_templates": dict(counts),
+        "other_control_templates": len(other_templates),
+        "discarded_training_takes": discarded,
+        "template_sources": sources,
+        "splits": {k: sorted(v) for k, v in _PUBLIC_SPLITS.items()},
+        "signer_disjoint_splits": True,
+        "validation": val_metrics,
+        "testing": test_metrics,
+        "all_islan_clips": all_islan_eval,
+        "known_limitations": [
+            "Training uses 3 ISLAN signers (mirrored for handedness), validation uses 1 signer (Signer_3), and testing uses 2 held-out signers (Signer_4 J, Signer_5 Z).",
+            "ISLAN Signer_4 z4 was excluded upstream for missing/static hands and Signer_5 J5 did not complete a 300ms trailing pause within clip bounds.",
+            "In ISLAN, J uses two hands (static L-base + tracing finger) while Z uses one hand (air-drawn trace).",
+        ],
+    }
+    with staged_output(output) as stage:
+        (stage / "model.json").write_text(json.dumps(model.document(), separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
+        (stage / "evaluation.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return report
 
 
 def _metrics(trials, cutoff: float, labels=LETTERS) -> dict:

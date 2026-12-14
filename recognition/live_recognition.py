@@ -50,7 +50,18 @@ from recognition.word_recognition import (
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
 
-ALPHABET_MODEL_PATH = MODEL_PATH.with_name("static_alphabet_v1")
+LEGACY_ALPHABET_MODEL_PATH = MODEL_PATH.with_name("static_alphabet_v1")
+V2_ALPHABET_MODEL_PATH = MODEL_PATH.with_name("static_alphabet_v2")
+
+
+def default_alphabet_model() -> Path:
+    """Return static_alphabet_v2 when trained, falling back to static_alphabet_v1."""
+    if (V2_ALPHABET_MODEL_PATH / "model.json").is_file():
+        return V2_ALPHABET_MODEL_PATH
+    return LEGACY_ALPHABET_MODEL_PATH
+
+
+ALPHABET_MODEL_PATH = default_alphabet_model()
 _LOG = logging.getLogger(__name__)
 _MOTION_NOTES = {
     "waiting_for_motion": "J/Z ready · hold the start pose, move once, then pause",
@@ -83,6 +94,7 @@ class LiveCameraSettings:
     stabilization: StabilizationOptions = DEFAULT_STABILIZATION
     vocabulary: LiveVocabulary = LiveVocabulary.ALL
     diagnostics: bool = False
+    alphabet_model: Path | None = None
     dynamic_model: Path | None = None
     mode: LiveMode = LiveMode.ALPHABET
     word_model: Path = DEFAULT_WORD_MODEL
@@ -453,7 +465,7 @@ def run_live_camera(
     """Process frames sequentially and hand each update to the caller."""
     if stop.is_set():
         return
-    alphabet = warning = dynamic = words = None
+    alphabet = warning = dynamic = words = alphabet_path = None
     if settings.mode is LiveMode.WORD:
         try:
             word_model = WordModel.load(settings.word_model)
@@ -468,10 +480,11 @@ def run_live_camera(
         except (OSError, ValueError) as error:
             raise ValueError(f"Could not load the eight-class model at {MODEL_PATH}. {error}") from error
         if settings.vocabulary is not LiveVocabulary.NUMBERS:
+            alphabet_path = settings.alphabet_model or ALPHABET_MODEL_PATH
             try:
-                alphabet = load_alphabet_model(ALPHABET_MODEL_PATH)
+                alphabet = load_alphabet_model(alphabet_path)
             except (OSError, ValueError) as error:
-                warning = f"Alphabet model unavailable at {ALPHABET_MODEL_PATH}. Using the eight-class model. {error}"
+                warning = f"Alphabet model unavailable at {alphabet_path}. Using the eight-class model. {error}"
             if settings.dynamic_model is not None:
                 try:
                     dynamic = _LiveMotion(DynamicModel.load(settings.dynamic_model), settings.diagnostics)
@@ -490,6 +503,8 @@ def run_live_camera(
             "camera_index": settings.index, "vocabulary": settings.vocabulary.value, "mode": settings.mode.value,
             "detector_mode": "VIDEO", "input_mirrored_by_app": False,
             "alphabet_loaded": alphabet is not None, "dynamic_loaded": dynamic is not None,
+            "alphabet_model": str(alphabet_path) if alphabet_path is not None else None,
+            "dynamic_model": str(settings.dynamic_model) if settings.dynamic_model is not None else None,
             "word_loaded": words is not None and words.model is not None, "model_warning": warning,
             "word_model": str(settings.word_model) if words is not None else None,
             "word_body_aware": bool(words is not None and words.is_body_aware),

@@ -50,8 +50,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="Minimum raw, uncalibrated score for live recognition evidence.")
     parser.add_argument("--live-diagnostics", action="store_true",
                         help="Log live recognition, display, and validation to standard output.")
+    parser.add_argument(
+        "--live-alphabet-model", type=Path,
+        help="Override static alphabet model directory (defaults to static_alphabet_v2 with v1 rollback).",
+    )
     parser.add_argument("--live-dynamic-model", type=Path,
-                        help="Enable J/Z motion recognition with this trained model directory.")
+                        help="Override J/Z motion recognition model directory (defaults to trained dynamic_jz_v1).")
     parser.add_argument("--live-mode", choices=("alphabet", "word"), default="alphabet",
                         help="Initial mode in the Live Recognition window.")
     parser.add_argument(
@@ -108,6 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.camera_only or args.debug_features:
             parser.error("--live-recognition is a separate mode from --camera-only and --debug-features.")
         try:
+            from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL
             from recognition.live_recognition import LiveCameraSettings, LiveMode
             from recognition.word_body_model import default_body_word_model
             from recognition.word_recognition import DEFAULT_WORD_MODEL
@@ -132,11 +137,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             body_default if (body_default / "model.json").is_file()
             else DEFAULT_WORD_MODEL
         )
+        default_dynamic_model = (
+            DEFAULT_DYNAMIC_MODEL if (DEFAULT_DYNAMIC_MODEL / "model.json").is_file()
+            else None
+        )
         return show_desktop(start_live=True, settings=LiveCameraSettings(
             index=args.camera_index, width=args.width, height=args.height, hand_model=args.hand_model,
             min_detection=args.min_detection_confidence, min_presence=args.min_presence_confidence,
             min_tracking=args.min_tracking_confidence, stabilization=stabilization,
-            diagnostics=diagnostics, dynamic_model=args.live_dynamic_model,
+            diagnostics=diagnostics, alphabet_model=args.live_alphabet_model,
+            dynamic_model=args.live_dynamic_model or default_dynamic_model,
             mode=LiveMode(args.live_mode), word_model=args.live_word_model or default_word_model,
             word_end_hold=args.live_word_end_hold,
             word_body_diagnostics=args.live_word_body_diagnostics,

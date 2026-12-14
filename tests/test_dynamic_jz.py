@@ -244,3 +244,80 @@ def test_live_mode_accepts_the_motion_model_argument(monkeypatch, tmp_path):
     monkeypatch.setattr(desktop, "show_desktop", lambda *, start_live, settings: seen.append(settings) or 0)
     assert main.main(["--live-recognition", "--live-dynamic-model", str(tmp_path)]) == 0
     assert seen[0].dynamic_model == tmp_path
+
+
+def test_live_mode_defaults_to_trained_dynamic_model_when_available(monkeypatch, tmp_path):
+    seen = []
+    from recognition import dynamic_jz
+    from video_processing import desktop
+
+    fake_dyn = tmp_path / "dynamic_jz_v1"
+    fake_dyn.mkdir()
+    (fake_dyn / "model.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(dynamic_jz, "DEFAULT_MODEL", fake_dyn)
+    monkeypatch.setattr(desktop, "show_desktop", lambda *, start_live, settings: seen.append(settings) or 0)
+    assert main.main(["--live-recognition"]) == 0
+    assert seen[0].dynamic_model == fake_dyn
+
+
+def test_other_control_templates_veto_unrelated_motion(tmp_path):
+    base = _model(max_distance=0.70)
+    z_seg, = capture.segments(_take("Z"))
+    # Construct a confounding motion closer than 0.70 to J that should still be vetoed by an OTHER control template.
+    j_seg, = capture.segments(_take("J"))
+    confounder_traj = 0.85 * j_seg.trajectory + 0.15 * z_seg.trajectory
+    from recognition.dynamic_jz import Motion
+
+    confounder = Motion(j_seg.start_ms, j_seg.end_ms, j_seg.frames, j_seg.hand_count, confounder_traj)
+    assert base.predict(confounder).label == "J"
+
+    controlled = DynamicModel(
+        base.templates,
+        base.max_distance,
+        other_templates=(Template("OTHER", confounder.hand_count, confounder.trajectory),),
+        other_margin=0.06,
+    )
+    assert controlled.predict(z_seg).label == "Z"
+    unrelated = controlled.predict(confounder)
+    assert unrelated.label is None and unrelated.reason == "unrelated_motion"
+
+    model_dir = tmp_path / "dyn_ctrl"
+    model_dir.mkdir()
+    (model_dir / "model.json").write_text(json.dumps(controlled.document()), encoding="utf-8")
+    reloaded = DynamicModel.load(model_dir)
+    assert len(reloaded.other_templates) == 1 and reloaded.other_margin == pytest.approx(0.06)
+    assert reloaded.predict(confounder).reason == "unrelated_motion"
+
+
+def test_dynamic_jz_switching_duplicate_suppression_and_text_output():
+    import os
+    from PySide6.QtWidgets import QApplication
+    from video_processing.text_output import TextOutput
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    qapp = QApplication.instance() or QApplication([])
+    model = _model()
+    motion_rec = live._LiveMotion(model, diagnostics=False)
+    output = TextOutput()
+    try:
+        t_offset = 0
+        emitted_labels = []
+        for label in ("J", "Z", "OTHER", "J"):
+            take = _take(label)
+            for frame in take.frames:
+                cur, emitted = motion_rec.update(t_offset + frame.timestamp_ms, frame.hands, 0.75, None, None)
+                if cur is not None:
+                    assert cur.label in ("J", "Z")
+                for event in emitted:
+                    emitted_labels.append(event.label)
+                    output.append_letters([event.label])
+            t_offset += take.frames[-1].timestamp_ms + 700
+        assert emitted_labels == ["J", "Z", "J"]
+        assert output.editor.toPlainText() == "JZJ"
+        output.backspace.click()
+        assert output.editor.toPlainText() == "JZ"
+        output.clear.click()
+        assert output.editor.toPlainText() == ""
+    finally:
+        output.deleteLater()
+        qapp.processEvents()

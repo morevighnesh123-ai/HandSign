@@ -49,3 +49,18 @@ Use Live Validation to record labeled static holds, releases and no-hand control
 ## Verification after implementation
 
 The full suite passed 315 tests, including 12 new slot-order and gap-continuation cases. Replaying the archived votes with the implemented tracker reproduced the in-memory experiment. The saved eight-class model matched all 134 labels in the existing static feature cache. All six artifacts from the two model directories matched their pre-change hashes, and all three RealSign feature caches and partition files matched their stored checksums. Fresh labeled webcam measurements are pending.
+
+## Alphabet v2 and Dynamic J/Z Reliability Upgrade
+
+### Static alphabet upgrade (`model/trained/static_alphabet_v2`)
+
+- **Model & Training Changes:** Upgraded to a 352-tree ExtraTrees ensemble (`n_estimators=(160, 96, 96)`, `min_samples_leaf=1`, `class_weight="balanced"`, compatible with `StaticClassifier.load` at `0.998 ms` per-frame CPU inference). Training combines `RealSign` (`CC0-1.0`, `17,448` cached images) with data-driven horizontal mirroring of pure single-hand classes (`C, I, L, O, T, U, V`) plus `362` accepted external `CC-BY-4.0` training rows (`347` Multimodal, `15` ISLAN; zero validation/testing hash overlap). `static_alphabet_v1` remains preserved intact for rollback (`--live-alphabet-model .\model\trained\static_alphabet_v1`).
+- **Held-out Testing Comparison (`4,593` usable RealSign testing images):** Overall accuracy improved from **`95.32%` (`v1`) to `97.71%` (`v2`, `+2.39%`)**, with Macro F1 **`0.9765`** (`validation: 92.00% -> 94.13%`, Macro F1 `0.9386`).
+  - Targeted weak letters: **`I`: `71.3% -> 100.0%`** (`+28.7%`, `I->Y` misses `50 -> 0`), **`Q`: `76.6% -> 95.7%`** (`+19.0%`, `Q->N` misses `37 -> 0`), **`S`: `82.1% -> 88.7%`** (`+6.6%`, `S->Q` misses `24 -> 0`), **`W`: `81.0% -> 87.2%`** (`+6.1%`), **`E`: `88.9% -> 93.7%`** (`+4.8%`).
+  - Remaining notable trade-off / confusions: `V` shifted `98.7% -> 90.7%` (13 rows confused with `F`), `S` confused with `C` (14) and `O` (3), `W` with `M` (14) and `O` (8), `M` with `N` (12).
+
+### Dynamic J and Z (`model/trained/dynamic_jz_v1`)
+
+- **Model & Sources:** Fitted locally from signer-disjoint `ISLAN v1` trajectories (`CC-BY-4.0`, DOI `10.17632/rc349j45m5.1`) with upright alignment for phone-portrait `J` recordings plus `33` training `OTHER` templates from the Word Mode public corpus (`INCLUDE`, `Amrita`, `Emergency ISL` `CC-BY-4.0`; `PES` `MIT`) and `other_margin = 0.06` (`distance_limit = 0.6225`). `main.py --live-recognition` loads `model/trained/dynamic_jz_v1` automatically when present, while `classify_live_pose` keeps raw static `J` and `Z` votes gated on `requires_motion`.
+- **Offline Signer-Disjoint Results:** **10/10 (100%)** on validation (`J: 1/1`, `Z: 1/1`, `OTHER: 8/8`, `0` false accepts) and **52/54 (96.30%)** overall on held-out testing (`Signer_4 J -> J` at `0.3531`, `Signer_5 Z -> Z` at `0.5332`, `Signer_5 J5` unsegmented due to clip ending without the required `300 ms` trailing pause -> `OTHER`, `0/2` incomplete prefix false accepts, `1/48` Word `OTHER` false accept; `0.195–0.226 ms` per completed segment).
+- **Known Limitations & Physical Webcam Status:** Physical webcam live recognition of `A–Z`, dynamic `J/Z`, and Word Mode across real camera lighting, camera angles, and handedness variations has **not** yet been tested on a hardware camera in this session and remains pending user webcam rehearsal. `word_signs_body_v2` was audited (`93.42%` isolated / `82.89%` causal live replay, `0/13` `OTHER` false accepts, zero cross-word confusion, `30.64 CPU FPS`) and preserved unchanged.
