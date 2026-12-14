@@ -8,6 +8,9 @@ from recognition import alphabet_training
 from recognition.__main__ import main
 from recognition.alphabet_data import CLASSES, PARTITIONS, ArchiveSample, FeaturePartition, RealSignData
 from recognition.classifier import StaticClassifier
+from recognition.live_models import LiveVocabulary, vocabulary_hand_counts
+from recognition.live_recognition import ALPHABET_MODEL_PATH, load_alphabet_model
+from recognition.sign_events import DYNAMIC_LETTERS, LiveSignStabilizer, SignEvent
 from recognition.static_features import TWO_HAND_COLUMNS
 
 
@@ -112,3 +115,62 @@ def test_inconsistent_cached_hand_count_is_rejected(feature_caches):
     validation.geometry[0, -1] = 1
     with pytest.raises(ValueError, match="Invalid geometry or detected hand counts"):
         alphabet_training._usable_rows(validation, "validation")
+
+
+def test_fitted_alphabet_model_covers_all_26_letters_and_jz_gating(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    import os
+    from video_processing.text_output import TextOutput
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    qapp = QApplication.instance() or QApplication([])
+
+    assert len(CLASSES) == 26
+    assert "".join(CLASSES) == "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    assert DYNAMIC_LETTERS == frozenset({"J", "Z"})
+    letters_map = vocabulary_hand_counts(LiveVocabulary.LETTERS, alphabet_ready=True)
+    assert set(letters_map) | DYNAMIC_LETTERS == set(CLASSES)
+
+    if not (ALPHABET_MODEL_PATH / "model.json").is_file():
+        pytest.skip("Fitted alphabet artifact is optional.")
+    model = load_alphabet_model(ALPHABET_MODEL_PATH)
+    assert model is not None
+    assert model.classes == CLASSES
+    report = json.loads((ALPHABET_MODEL_PATH / "evaluation.json").read_text(encoding="utf-8"))
+    assert report["testing"]["accuracy"] >= 0.90
+    per_letter = report["testing"]["classification_report"]
+    for letter in CLASSES:
+        assert per_letter[letter]["support"] > 0
+        assert per_letter[letter]["recall"] > 0.70
+
+    # Verify all 24 static letters stabilize and append cleanly into TextOutput, while J/Z are gated off.
+    from recognition.video_analysis import FramePrediction
+    out = TextOutput()
+    try:
+        t_ms = 0
+        emitted = []
+        for letter in (c for c in CLASSES if c not in DYNAMIC_LETTERS):
+            stabilizer = LiveSignStabilizer(hand_counts=letters_map)
+            for step in range(4):
+                frame_pred = FramePrediction(
+                    step, t_ms + step * 150, None, None, "ms", None,
+                    letters_map[letter][0], "predicted", letter, letter, 0.99, 0.90,
+                )
+                ev = stabilizer.update(frame_pred)
+                if ev is not None:
+                    emitted.append(ev.label)
+            t_ms += 1_000
+        for dyn in sorted(DYNAMIC_LETTERS):
+            stabilizer = LiveSignStabilizer(hand_counts=letters_map)
+            for step in range(4):
+                frame_pred = FramePrediction(
+                    step, t_ms + step * 150, None, None, "ms", None,
+                    1, "requires_motion", dyn, dyn, 0.99, 0.90,
+                )
+                assert stabilizer.update(frame_pred) is None
+            t_ms += 1_000
+        out.append_letters(emitted)
+        assert out.editor.toPlainText() == "".join(c for c in CLASSES if c not in DYNAMIC_LETTERS)
+    finally:
+        out.deleteLater()
+        qapp.processEvents()

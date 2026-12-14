@@ -497,3 +497,41 @@ No testing clips were used for training, threshold calibration, or hyperparamete
 - **Participant-disjoint `emergency_isl` (5 held-out participants):** 6/10 target isolated, 7/10 target live replay, 0/10 control false accepts.
 - **Incomplete-sign 60% prefix rejection (69 test clips):** **63/69 (91.3%) withheld** in causal live replay (`THANK YOU`: 5, `HELP`: 1; many `amrita` 60% prefix windows contain full sign strokes before long trailing rest poses).
 - **End-to-end test-media CPU benchmark (89 clips / 8,591 frames):** **19.82 FPS**, **50.46 ms mean** / **44.42 ms median** / **91.50 ms p95** per frame (hand 34.21 ms mean, amortized face 5.01 ms mean across 2,870 calls, amortized pose 10.21 ms mean across 2,246 calls).
+
+## Expanded Body-Aware Word Model (`word_signs_body_v2`)
+
+### Vocabulary audit, licenses, and split integrity
+
+Target expansion audited **GOOD MORNING**, **YES**, **NO**, **PLEASE**, and **WELCOME** across the local/public verified ISL sources (`INCLUDE`, `Amrita`, `Emergency ISL`, `PES`, `ISLAN`, `Multimodal`, `RealSign`) without fabricating data or labels:
+
+- **GOOD MORNING (added):** Promoted from cached `include/goodmorning` (`INCLUDE` `Greetings/51. Good Morning`, `CC-BY-4.0`) — **15 active holistic-tracked clips** (`10` training, `1` validation, `4` testing; `6` `related_split_conflict` takes excluded; 100% hand/face/body frame coverage).
+- **WELCOME (added):** Promoted from cached `amrita/welcome` (`Amrita` `41.welcome`, `CC-BY-4.0`) — **20 active holistic-tracked clips** (`14` training, `3` validation, `3` testing across disjoint filename groups; 100% hand/face/body frame coverage).
+- **YES, NO, PLEASE (unavailable — documented limitation):** Absent from all checked public/local verified ISL sources (`INCLUDE` 263 labels only has `Greetings/56. Pleased`, which is not `PLEASE`; `Amrita` external Mendeley download returns HTTP 403 here). Excluded rather than fabricated.
+- **Unknown (`OTHER`) controls remaining:** **71 active clips** (`42` training, `16` validation, `13` testing across `amrita/good` and `emergency_isl/call`).
+
+### Fixing `THANK YOU` vs `HELP` confusion and scalable v2 pipeline
+
+- Validation stress analysis showed `word_signs_body_v1` triggered false two-hand pairing on desktop resting off-hands and relied on camera-angle-sensitive lateral nose/torso offsets (`tip_x_abs_nose_t1/t2`, `torso_disp_abs_x`), fingertip foreshortening (`dwell_face_upper`), waist-to-chin lead-in (`chin_approach_rise`), and return-ratio `straightness`.
+- `word_signs_body_v2` refines idle off-hand suppression in `active_hand_count`, uses cleaned mirror-invariant `v2` schemas (`HAND_ACTIVE_V2_FEATURES`, `HAND_PAIR_V2_FEATURES`, `FACE_V2_FEATURES`, `BODY_V2_FEATURES`) with `C=0.5`, `(1.0, 0.9, 1.1, 1.1)` selected solely on validation, and generalizes `BodyAwareWordModel` (`vector_for(...)` schema routing + cross-modality disagreement guard) and `word_body_training.py` (`--words`, `--promote`, config-driven target sets) so adding future verified words requires no pipeline rewrite.
+
+### Held-out testing evaluation (`word_signs_body_v2` vs `body_v1` and `v5`)
+
+No held-out testing clip was used during training, feature selection, or threshold calibration.
+
+| Word (89 testing clips) | `body_v2` Isolated | `body_v2` Live Replay | Shared-starter `body_v1` Iso / Live (69 tgt + 13 ctrl) |
+| --- | ---: | ---: | ---: |
+| **HELLO** | **26/26 (100.0%)** | **23/26 (88.5%)** | 25/26 (96.2%) / 22/26 (84.6%) |
+| **THANK YOU** | **27/27 (100.0%)** | **24/27 (88.9%)** | 27/27 (100.0%) / 26/27 (96.3%) |
+| **HELP** | **9/13 (69.2%)** | **7/13 (53.8%)** | 8/13 (61.5%) / 7/13 (53.8%) |
+| **SORRY** | **3/3 (100.0%)** | **2/3 (66.7%)** | 3/3 (100.0%) / 2/3 (66.7%) |
+| **GOOD MORNING** | **3/4 (75.0%)** | **4/4 (100.0%)** | — |
+| **WELCOME** | **3/3 (100.0%)** | **3/3 (100.0%)** | — |
+| **All targets** | **71/76 (93.4%)** | **63/76 (82.9%)** | 63/69 (91.3%) / 57/69 (82.6%) |
+| **Overall (incl. 13 `OTHER`)** | **84/89 (94.4%)** | **76/89 (85.4%)** | 76/82 (92.7%) / 70/82 (85.4%) |
+| **Unknown (`OTHER`) false accepts** | **0/13 (0.0%)** | **0/13 (0.0%)** | 0/13 (0.0%) / 0/13 (0.0%) |
+
+- **Paired shared-starter comparison (exact 82 clips):** `body_v2` scored **78/82 (95.1% overall, 65/69 = 94.2% target)** isolated and **69/82 (84.1% overall, 56/69 = 81.2% target)** live replay vs `body_v1` (**76/82 = 92.7%**, **70/82 = 85.4%**) and hand-only `v5` (**25/69 = 36.2%** isolated, **8/69 = 11.6%** live replay).
+- **Confusion matrices:** **Zero** cross-word misclassifications across all 6 words and `OTHER` in both isolated and live replay evaluation (`0` `THANK YOU` <-> `HELP` confusions; all non-accepted targets were withheld cleanly).
+- **60% incomplete-sign prefix rejection (76 test clips):** **57/76 (75.0%) withheld** in causal live replay (`THANK YOU`: 12, `HELLO`: 6, `HELP`: 1; `GOOD MORNING`/`WELCOME`/`SORRY`: 0) and `31/76 (40.8%)` withheld in isolated evaluation (note: many long `pes_greetings`/`include` videos finish the core signing stroke before the 60% timestamp).
+- **End-to-end test-media CPU benchmark (89 clips / 8,591 frames):** **30.64 FPS**, **32.64 ms mean** / **29.33 ms median** / **59.36 ms p95** per frame (hand 22.06 ms mean, amortized face 3.40 ms mean, amortized pose 6.64 ms mean).
+- **Known limitations:** Small validation/test support for `GOOD MORNING` (1 val / 4 test), `WELCOME` (3 val / 3 test), and `SORRY` (3 val / 3 test); absence of verified `YES`/`NO`/`PLEASE` public clips; hardware webcam accuracy across varied rooms/angles remains unmeasured offline and should be verified in Live Recognition.

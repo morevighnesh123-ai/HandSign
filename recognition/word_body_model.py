@@ -11,16 +11,24 @@ from numpy.typing import NDArray
 from recognition.word_body_features import (
     BODY_FEATURE_NAMES, FACE_FEATURE_NAMES, HAND_FEATURE_NAMES, BodyAwareFeatures,
 )
-from recognition.word_recognition import WORDS
+from recognition.word_recognition import WORD_CONTROLS
 
 BODY_MODEL_TASK = "isl_words_body"
 BODY_MODEL_VERSION = 2
 BODY_AWARE_WORD_PROFILE = "body_aware"
 DEFAULT_BODY_WORD_MODEL = Path("model/trained/word_signs_body_v1")
+DEFAULT_BODY_V2_MODEL = Path("model/trained/word_signs_body_v2")
+
+
+def default_body_word_model() -> Path:
+    """Return the preferred fitted body-aware Word Mode directory for live launch."""
+    if (DEFAULT_BODY_V2_MODEL / "model.json").is_file():
+        return DEFAULT_BODY_V2_MODEL
+    return DEFAULT_BODY_WORD_MODEL
+
 
 HAND_ACTIVE_FEATURES = HAND_FEATURE_NAMES[:18]
 HAND_PAIR_FEATURES = HAND_FEATURE_NAMES[18:]
-MODEL_CLASSES = (*("HELLO", "THANK YOU", "HELP", "SORRY"), "OTHER")
 
 
 def _log_softmax(logits: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -138,8 +146,9 @@ class BodyAwareWordModel:
         min_duration_ms: int = 360,
         min_excursion_palm: float = 0.18,
     ) -> None:
-        if len(labels) < 2 or not set(labels) <= set(WORDS):
-            raise ValueError("Body-aware word model requires at least two valid ISL word labels.")
+        if (len(labels) < 2 or len(set(labels)) != len(labels)
+                or any(not str(lbl).strip() or lbl in WORD_CONTROLS for lbl in labels)):
+            raise ValueError("Body-aware word model requires at least two unique non-control word labels.")
         self.labels = tuple(labels)
         self.profile = BODY_AWARE_WORD_PROFILE
         self.face_context = None
@@ -180,18 +189,28 @@ class BodyAwareWordModel:
             )
 
         classes = self.all_classes
+        hand_vec = features.vector_for(self.hand_active_expert.feature_names)
+        if hand_vec is None:
+            return BodyWordDecision(
+                None, None, None, None, None, "word_incomplete", "hands",
+                confidence=0.0, modalities_used=features.modalities_used,
+            )
         active_experts: list[tuple[str, ChannelExpert, NDArray[np.float64]]] = [
-            ("hands", self.hand_active_expert, features.hand_vector[:len(HAND_ACTIVE_FEATURES)]),
+            ("hands", self.hand_active_expert, hand_vec),
         ]
         if (self.hand_pair_expert is not None and features.active_hand_count == 2
                 and features.two_hand_coverage >= 0.35):
-            active_experts.append(
-                ("hand_pair", self.hand_pair_expert, features.hand_vector[len(HAND_ACTIVE_FEATURES):]),
-            )
-        if self.face_expert is not None and features.face_vector is not None:
-            active_experts.append(("face", self.face_expert, features.face_vector))
-        if self.body_expert is not None and features.body_vector is not None:
-            active_experts.append(("body", self.body_expert, features.body_vector))
+            pair_vec = features.vector_for(self.hand_pair_expert.feature_names)
+            if pair_vec is not None:
+                active_experts.append(("hand_pair", self.hand_pair_expert, pair_vec))
+        if self.face_expert is not None:
+            face_vec = features.vector_for(self.face_expert.feature_names)
+            if face_vec is not None:
+                active_experts.append(("face", self.face_expert, face_vec))
+        if self.body_expert is not None:
+            body_vec = features.vector_for(self.body_expert.feature_names)
+            if body_vec is not None:
+                active_experts.append(("body", self.body_expert, body_vec))
 
         fused_logits = np.zeros(len(classes), dtype=float)
         total_weight = 0.0
@@ -237,17 +256,25 @@ class BodyAwareWordModel:
         conf_floor = self.min_confidence.get(best, self.default_min_confidence)
         ood_ceil = self.max_ood.get(best, self.default_max_ood)
 
-        # Modality consistency guard: reject greeting flips when face strongly opposes hands,
-        # or reject when body/face strongly votes OTHER.
+        # Generalized modality consistency guard across any expanded vocabulary:
+        # withhold when face/body strongly votes OTHER, when face strongly favors a conflicting word,
+        # or when face and body agree on a conflicting word against hands.
         disagreement = False
-        if "face" in channel_probs and best in ("HELLO", "THANK YOU"):
-            other_greeting = "THANK YOU" if best == "HELLO" else "HELLO"
-            if channel_probs["face"].get(other_greeting, 0.0) > 0.65 and channel_probs["face"].get(best, 0.0) < 0.15:
+        if "face" in channel_probs:
+            top_face = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0))
+            if top_face != best and channel_probs["face"].get(top_face, 0.0) > 0.68 and channel_probs["face"].get(best, 0.0) < 0.12:
                 disagreement = True
-        if "face" in channel_probs and channel_probs["face"].get("OTHER", 0.0) > 0.80 and channel_probs["face"].get(best, 0.0) < 0.08:
-            disagreement = True
+            if channel_probs["face"].get("OTHER", 0.0) > 0.80 and channel_probs["face"].get(best, 0.0) < 0.08:
+                disagreement = True
         if "body" in channel_probs and channel_probs["body"].get("OTHER", 0.0) > 0.80 and channel_probs["body"].get(best, 0.0) < 0.08:
             disagreement = True
+        if "face" in channel_probs and "body" in channel_probs:
+            top_f = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0))
+            top_b = max(self.labels, key=lambda c: channel_probs["body"].get(c, 0.0))
+            if (top_f == top_b and top_f != best
+                    and channel_probs["face"].get(top_f, 0.0) > 0.55 and channel_probs["body"].get(top_b, 0.0) > 0.55
+                    and channel_probs["face"].get(best, 0.0) < 0.15 and channel_probs["body"].get(best, 0.0) < 0.15):
+                disagreement = True
 
         if disagreement:
             reason = "word_modality_disagreement"

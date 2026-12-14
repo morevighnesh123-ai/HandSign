@@ -17,13 +17,14 @@ from dataset.manifest import file_digest
 from dataset.media import frame_stream
 from dataset.word_holistic import HOLISTIC_CACHE, check_holistic_cache, load_holistic
 from dataset.word_import import DEFAULT_WORD_DATASET, load_entries, load_sequence
-from dataset.word_sources import STARTER_WORDS
+from dataset.word_sources import BODY_V2_WORDS, DEFAULT_PROMOTIONS, STARTER_WORDS
 from hand_tracking.holistic import HolisticTracker
 from recognition.word_body_features import (
-    BODY_FEATURE_NAMES, FACE_FEATURE_NAMES, HAND_FEATURE_NAMES, BodyAwareFeatures, extract_body_aware_features,
+    BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES, HAND_FEATURE_NAMES,
+    BodyAwareFeatures, HAND_ACTIVE_V2_FEATURES, HAND_PAIR_V2_FEATURES, extract_body_aware_features,
 )
 from recognition.word_body_model import (
-    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_WORD_MODEL, HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES,
+    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_WORD_MODEL, HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES,
     BodyAwareWordModel, BodyWordDecision, ChannelExpert,
 )
 from recognition.word_expanded_training import DATASET as EXPANDED_DATASET, OUTPUT as V5_MODEL, _partitions
@@ -54,36 +55,53 @@ def _sequence_rows(entry, dataset: Path, holistic_cache: Path):
     return seq, rows, aspect, stats
 
 
-def _extract_trial(entry, review, dataset: Path, holistic_cache: Path, *, include_replay: bool = True):
+def _resolved_label(entry, label_promotions: dict[tuple[str, str], str] | None, target_words: tuple[str, ...]) -> str:
+    promoted = (label_promotions or {}).get((entry.video.source, entry.video.annotation.publisher_label))
+    raw_label = promoted if promoted is not None else entry.label
+    if raw_label in target_words:
+        return raw_label
+    return "OTHER"
+
+
+def _extract_trial(
+    entry,
+    review,
+    dataset: Path,
+    holistic_cache: Path,
+    *,
+    include_replay: bool = True,
+    target_words: tuple[str, ...] = STARTER_WORDS,
+    label_promotions: dict[tuple[str, str], str] | None = None,
+):
     seq, rows, aspect, frame_stats = _sequence_rows(entry, dataset, holistic_cache)
     window = tuple(review["window_ms"]) if review else seq.suggested_window()
+    resolved = _resolved_label(entry, label_promotions, target_words)
     iso_feat = (
         extract_body_aware_features(rows, aspect=aspect, start_ms=window[0], end_ms=window[1])
         if window is not None and not seq.error and seq.width > 0 else None
     )
     prefix_feat = None
-    if window is not None and entry.label in _TARGET_WORDS and not seq.error and seq.width > 0:
+    if window is not None and resolved in target_words and not seq.error and seq.width > 0:
         p_end = window[0] + (window[1] - window[0]) * 60 // 100
         prefix_feat = extract_body_aware_features(rows, aspect=aspect, start_ms=window[0], end_ms=p_end)
 
     live_feats = []
-    live_bounds = []
     if include_replay and not seq.error and seq.width > 0:
         segmenter = WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=True)
-        for ts, hands, face, body, valid in rows:
+        for ts, hands, _face, _body, valid in rows:
             clip = segmenter.update(ts, hands, aspect=aspect, valid=valid)
             if clip is not None:
                 feat = extract_body_aware_features(rows, aspect=aspect, start_ms=clip.start_ms, end_ms=clip.end_ms)
                 live_feats.append((segmenter.boundary, ts, clip, feat))
-                live_bounds.append((segmenter.boundary, ts, clip.start_ms, clip.end_ms))
 
     return {
         "id": entry.id,
         "sha256": entry.video.sha256,
         "source": entry.video.source,
+        "publisher_label": entry.video.annotation.publisher_label,
         "split": entry.split,
-        "label": "OTHER" if entry.label in WORD_CONTROLS else entry.label,
-        "intended_prompt": entry.label,
+        "label": resolved,
+        "intended_prompt": resolved if resolved in target_words else entry.video.annotation.publisher_label,
         "signer_id": entry.video.annotation.signer_id,
         "recording_group": entry.video.annotation.recording_group,
         "review_status": review["decision"] if review else "pending",
@@ -106,11 +124,20 @@ def _cached_features(trial: dict, start_ms: int, end_ms: int) -> BodyAwareFeatur
     return cache[key]
 
 
-def _fit_expert(name: str, feature_names: tuple[str, ...], X: np.ndarray, y: np.ndarray,
-                *, c_reg: float = 1.0, weight: float = 1.0) -> ChannelExpert:
+def _fit_expert(
+    name: str,
+    feature_names: tuple[str, ...],
+    X: np.ndarray,
+    y: np.ndarray,
+    *,
+    target_words: tuple[str, ...] = STARTER_WORDS,
+    c_reg: float = 1.0,
+    weight: float = 1.0,
+) -> ChannelExpert:
     scaler = StandardScaler()
     Z = np.clip(scaler.fit_transform(X), -8.0, 8.0)
-    classes = tuple(c for c in _ALL_CLASSES if c in set(y.tolist()))
+    all_classes = (*target_words, "OTHER")
+    classes = tuple(c for c in all_classes if c in set(y.tolist()))
     class_indices = np.array([classes.index(label) for label in y], dtype=int)
     clf = LogisticRegression(
         C=c_reg,
@@ -125,7 +152,7 @@ def _fit_expert(name: str, feature_names: tuple[str, ...], X: np.ndarray, y: np.
         coef = np.vstack([-coef[0], coef[0]])
         intercept = np.array([-intercept[0], intercept[0]], dtype=float)
     prototypes = {
-        label: Z[y == label] for label in _TARGET_WORDS if np.any(y == label)
+        label: Z[y == label] for label in target_words if np.any(y == label)
     }
     return ChannelExpert(
         name=name,
@@ -140,59 +167,77 @@ def _fit_expert(name: str, feature_names: tuple[str, ...], X: np.ndarray, y: np.
     )
 
 
+def _schemas_for_feature_set(feature_set: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    if feature_set == "v1":
+        return HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES, FACE_FEATURE_NAMES, BODY_FEATURE_NAMES
+    if feature_set == "v2":
+        return HAND_ACTIVE_V2_FEATURES, HAND_PAIR_V2_FEATURES, FACE_V2_FEATURES, BODY_V2_FEATURES
+    raise ValueError(f"Unsupported body feature set: {feature_set}.")
+
+
 def _fit_candidate(
     train_trials: list[dict],
     *,
+    target_words: tuple[str, ...] = STARTER_WORDS,
+    feature_set: str = "v2",
     c_reg: float,
     weights: tuple[float, float, float, float],
     word_margin: float = 0.12,
     other_margin: float = 0.08,
 ) -> BodyAwareWordModel:
     w_hand, w_pair, w_face, w_body = weights
+    ha_cols, hp_cols, fa_cols, bo_cols = _schemas_for_feature_set(feature_set)
 
-    active_rows = [(t["isolated_features"].hand_vector[:len(HAND_ACTIVE_FEATURES)], t["label"])
-                   for t in train_trials if t["isolated_features"] is not None]
-    X_ha = np.stack([r[0] for r in active_rows])
-    y_ha = np.asarray([r[1] for r in active_rows])
-    hand_active = _fit_expert("hands", HAND_ACTIVE_FEATURES, X_ha, y_ha, c_reg=c_reg, weight=w_hand)
+    active_rows = []
+    pair_rows = []
+    face_rows = []
+    body_rows = []
+    for t in train_trials:
+        feat = t["isolated_features"]
+        if feat is None:
+            continue
+        label = t["label"]
+        if (hv := feat.vector_for(ha_cols)) is not None:
+            active_rows.append((hv, label))
+        if feat.active_hand_count == 2 and feat.two_hand_coverage >= 0.35:
+            if (pv := feat.vector_for(hp_cols)) is not None:
+                pair_rows.append((pv, label))
+        if (fv := feat.vector_for(fa_cols)) is not None:
+            face_rows.append((fv, label))
+        if (bv := feat.vector_for(bo_cols)) is not None:
+            body_rows.append((bv, label))
 
-    pair_rows = [(t["isolated_features"].hand_vector[len(HAND_ACTIVE_FEATURES):], t["label"])
-                 for t in train_trials
-                 if (t["isolated_features"] is not None
-                     and t["isolated_features"].active_hand_count == 2
-                     and t["isolated_features"].two_hand_coverage >= 0.35)]
+    hand_active = _fit_expert(
+        "hands", ha_cols, np.stack([r[0] for r in active_rows]), np.asarray([r[1] for r in active_rows]),
+        target_words=target_words, c_reg=c_reg, weight=w_hand,
+    )
     hand_pair = None
     if len(pair_rows) >= 6 and len({r[1] for r in pair_rows}) >= 2:
-        X_hp = np.stack([r[0] for r in pair_rows])
-        y_hp = np.asarray([r[1] for r in pair_rows])
-        hand_pair = _fit_expert("hand_pair", HAND_PAIR_FEATURES, X_hp, y_hp, c_reg=c_reg, weight=w_pair)
-
-    face_rows = [(t["isolated_features"].face_vector, t["label"])
-                 for t in train_trials
-                 if t["isolated_features"] is not None and t["isolated_features"].face_vector is not None]
+        hand_pair = _fit_expert(
+            "hand_pair", hp_cols, np.stack([r[0] for r in pair_rows]), np.asarray([r[1] for r in pair_rows]),
+            target_words=target_words, c_reg=c_reg, weight=w_pair,
+        )
     face_expert = None
     if len(face_rows) >= 8 and len({r[1] for r in face_rows}) >= 2:
-        X_fa = np.stack([r[0] for r in face_rows])
-        y_fa = np.asarray([r[1] for r in face_rows])
-        face_expert = _fit_expert("face", FACE_FEATURE_NAMES, X_fa, y_fa, c_reg=c_reg, weight=w_face)
-
-    body_rows = [(t["isolated_features"].body_vector, t["label"])
-                 for t in train_trials
-                 if t["isolated_features"] is not None and t["isolated_features"].body_vector is not None]
+        face_expert = _fit_expert(
+            "face", fa_cols, np.stack([r[0] for r in face_rows]), np.asarray([r[1] for r in face_rows]),
+            target_words=target_words, c_reg=c_reg, weight=w_face,
+        )
     body_expert = None
     if len(body_rows) >= 8 and len({r[1] for r in body_rows}) >= 2:
-        X_bo = np.stack([r[0] for r in body_rows])
-        y_bo = np.asarray([r[1] for r in body_rows])
-        body_expert = _fit_expert("body", BODY_FEATURE_NAMES, X_bo, y_bo, c_reg=c_reg, weight=w_body)
+        body_expert = _fit_expert(
+            "body", bo_cols, np.stack([r[0] for r in body_rows]), np.asarray([r[1] for r in body_rows]),
+            target_words=target_words, c_reg=c_reg, weight=w_body,
+        )
 
     return BodyAwareWordModel(
-        labels=_TARGET_WORDS,
+        labels=target_words,
         hand_active_expert=hand_active,
         hand_pair_expert=hand_pair,
         face_expert=face_expert,
         body_expert=body_expert,
-        min_confidence=dict.fromkeys(_TARGET_WORDS, 0.45),
-        max_ood=dict.fromkeys(_TARGET_WORDS, 3.2),
+        min_confidence=dict.fromkeys(target_words, 0.45),
+        max_ood=dict.fromkeys(target_words, 3.2),
         default_min_confidence=0.45,
         default_max_ood=3.2,
         word_margin=word_margin,
@@ -203,15 +248,15 @@ def _fit_candidate(
 
 def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) -> BodyAwareWordModel:
     """Calibrate per-word confidence floors & OOD ceilings strictly on validation data."""
-    # Gather raw predictions without confidence/OOD rejection first to inspect validation distributions.
+    target_words = model.labels
     unfiltered = BodyAwareWordModel(
-        labels=model.labels,
+        labels=target_words,
         hand_active_expert=model.hand_active_expert,
         hand_pair_expert=model.hand_pair_expert,
         face_expert=model.face_expert,
         body_expert=model.body_expert,
-        min_confidence=dict.fromkeys(_TARGET_WORDS, 0.0),
-        max_ood=dict.fromkeys(_TARGET_WORDS, 99.0),
+        min_confidence=dict.fromkeys(target_words, 0.0),
+        max_ood=dict.fromkeys(target_words, 99.0),
         default_min_confidence=0.0,
         default_max_ood=99.0,
         word_margin=model.word_margin,
@@ -220,9 +265,9 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
         min_excursion_palm=model.min_excursion_palm,
     )
 
-    whole_matches: dict[str, list[tuple[float, float]]] = {w: [] for w in _TARGET_WORDS}
-    causal_prefix_matches: dict[str, list[tuple[float, float]]] = {w: [] for w in _TARGET_WORDS}
-    false_ceilings: dict[str, list[float]] = {w: [] for w in _TARGET_WORDS}
+    whole_matches: dict[str, list[tuple[float, float]]] = {w: [] for w in target_words}
+    causal_prefix_matches: dict[str, list[tuple[float, float]]] = {w: [] for w in target_words}
+    false_ceilings: dict[str, list[float]] = {w: [] for w in target_words}
 
     for t in val_trials:
         feats_list = [t["isolated_features"], *(lw[3] for lw in t["live_windows"])]
@@ -236,7 +281,7 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
                 whole_matches[dec.label].append((dec.confidence, dec.ood_distance))
             else:
                 false_ceilings[dec.label].append(dec.confidence)
-        if t["label"] in _TARGET_WORDS and t["window_ms"] is not None:
+        if t["label"] in target_words and t["window_ms"] is not None:
             lo, hi = t["window_ms"]
             cutoff = lo + (hi - lo) * 60 // 100
             segmenter = WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=True)
@@ -251,13 +296,14 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
                         causal_prefix_matches[dec_p.label].append((dec_p.confidence, dec_p.ood_distance))
                     break
 
+    base_floor = max(0.45, 0.56 - 0.025 * max(0, len(target_words) - 4))
     min_conf = {}
     max_ood = {}
-    for w in _TARGET_WORDS:
-        ceiling = max(false_ceilings[w], default=0.35)
+    for w in target_words:
+        ceiling = max(false_ceilings[w], default=0.32)
         valid_confs = sorted({c for c, _ in whole_matches[w] if c > ceiling})
-        candidates = sorted({max(0.50, ceiling + 0.05), *valid_confs})
-        best_conf = max(0.52, ceiling + 0.06)
+        candidates = sorted({max(base_floor - 0.04, ceiling + 0.05), *valid_confs})
+        best_conf = max(base_floor, ceiling + 0.06)
         best_score = (-10**9, -10**9, 0.0)
         for thr in candidates:
             hits = sum(c >= thr for c, _ in whole_matches[w])
@@ -267,20 +313,18 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
             if key > best_score:
                 best_score = key
                 best_conf = thr
-        # Center the floor cleanly between unknown/control false ceilings and accepted validation wins
-        # so natural webcam takes are not rejected by an artificially tight ceiling.
         accepted_confs = [c for c, _ in whole_matches[w] if c >= best_conf]
         if accepted_confs:
-            safe_floor = max(ceiling + 0.08, 0.56)
+            safe_floor = max(ceiling + 0.08, base_floor)
             lowest_acc = min(accepted_confs)
             if lowest_acc > safe_floor:
                 centered = 0.45 * safe_floor + 0.55 * lowest_acc
                 chosen = min(lowest_acc, max(safe_floor, min(0.75, centered))) if ceiling < 0.68 else best_conf
             else:
                 chosen = max(safe_floor, best_conf)
-            min_conf[w] = round(float(max(0.54, min(0.84, chosen))), 4)
+            min_conf[w] = round(float(max(base_floor - 0.02, min(0.84, chosen))), 4)
         else:
-            min_conf[w] = round(float(max(0.52, best_conf)), 4)
+            min_conf[w] = round(float(max(base_floor, best_conf)), 4)
 
         valid_oods = [o for c, o in whole_matches[w] if c >= min_conf[w]]
         max_ood[w] = round(float(max(2.2, min(3.8, (max(valid_oods) + 0.75) if valid_oods else 2.6))), 4)
@@ -373,11 +417,12 @@ def _evaluate_body_model(model: BodyAwareWordModel, trials: list[dict], *, strea
         })
 
     preds = [r["outcome"] for r in trial_rows]
-    columns = (*_TARGET_WORDS, "OTHER", "MULTIPLE")
-    targets = [r for r in trial_rows if r["label"] in _TARGET_WORDS]
+    target_words = model.labels
+    columns = (*target_words, "OTHER", "MULTIPLE")
+    targets = [r for r in trial_rows if r["label"] in target_words]
     controls = [r for r in trial_rows if r["label"] == "OTHER"]
     per_word = {}
-    for w in _TARGET_WORDS:
+    for w in target_words:
         sub = [r for r in targets if r["label"] == w]
         ok = sum(r["outcome"] == w for r in sub)
         tp = ok
@@ -391,7 +436,7 @@ def _evaluate_body_model(model: BodyAwareWordModel, trials: list[dict], *, strea
     by_source = {}
     for src in sorted({r["source"] for r in trial_rows}):
         sub = [r for r in trial_rows if r["source"] == src]
-        t_sub = [r for r in sub if r["label"] in _TARGET_WORDS]
+        t_sub = [r for r in sub if r["label"] in target_words]
         c_sub = [r for r in sub if r["label"] == "OTHER"]
         by_source[src] = {
             "target_clips": len(t_sub),
@@ -401,7 +446,7 @@ def _evaluate_body_model(model: BodyAwareWordModel, trials: list[dict], *, strea
             "control_false_accepts": sum(bool(r["accepted_events"]) for r in c_sub),
         }
     em_sub = [r for r in trial_rows if r["signer_id"] is not None]
-    em_targets = [r for r in em_sub if r["label"] in _TARGET_WORDS]
+    em_targets = [r for r in em_sub if r["label"] in target_words]
     em_controls = [r for r in em_sub if r["label"] == "OTHER"]
     return {
         "recordings": len(trial_rows),
@@ -426,7 +471,7 @@ def _evaluate_body_model(model: BodyAwareWordModel, trials: list[dict], *, strea
         "confusion_labels": list(columns),
         "confusion_matrix": confusion_matrix(truth, preds, labels=columns).tolist(),
         "classification_report": classification_report(
-            truth, preds, labels=(*_TARGET_WORDS, "OTHER"), output_dict=True, zero_division=0,
+            truth, preds, labels=(*target_words, "OTHER"), output_dict=True, zero_division=0,
         ),
         "trials": trial_rows,
     }
@@ -435,8 +480,9 @@ def _evaluate_body_model(model: BodyAwareWordModel, trials: list[dict], *, strea
 def _evaluate_prefixes(model: BodyAwareWordModel, trials: list[dict]) -> dict:
     isolated = Counter()
     causal_live = Counter()
+    target_words = model.labels
     for t in trials:
-        if t["label"] not in _TARGET_WORDS:
+        if t["label"] not in target_words:
             continue
         if t["prefix_features"] is not None:
             dec = model.predict_features(t["prefix_features"])
@@ -578,32 +624,53 @@ def train_body_words(
     parent: Path = DEFAULT_WORD_DATASET,
     holistic_cache: Path = HOLISTIC_CACHE,
     v5_model_dir: Path = V5_MODEL,
-    output: Path = DEFAULT_BODY_WORD_MODEL,
+    v1_model_dir: Path = DEFAULT_BODY_WORD_MODEL,
+    output: Path = DEFAULT_BODY_V2_MODEL,
     *,
+    target_words: tuple[str, ...] = BODY_V2_WORDS,
+    label_promotions: dict[tuple[str, str], str] | None = None,
+    feature_set: str = "v2",
     publisher_baseline: bool = False,
     validation_only: bool = False,
     benchmark_media: bool = False,
 ) -> dict:
     if not validation_only and (output.exists() or output.is_symlink()):
         raise FileExistsError(f"Choose a new output directory: {output}.")
+    if label_promotions is None:
+        label_promotions = {k: v for k, v in DEFAULT_PROMOTIONS.items() if v in target_words}
     holistic_summary = check_holistic_cache(dataset, holistic_cache)
     partitions, _, manifest, statuses = _partitions(dataset, parent, publisher_baseline)
 
-    train_trials = [_extract_trial(e, r, dataset, holistic_cache, include_replay=False) for e, r in partitions["training"]]
-    val_trials = [_extract_trial(e, r, dataset, holistic_cache, include_replay=True) for e, r in partitions["validation"]]
+    train_trials = [
+        _extract_trial(e, r, dataset, holistic_cache, include_replay=False,
+                       target_words=target_words, label_promotions=label_promotions)
+        for e, r in partitions["training"]
+    ]
+    val_trials = [
+        _extract_trial(e, r, dataset, holistic_cache, include_replay=True,
+                       target_words=target_words, label_promotions=label_promotions)
+        for e, r in partitions["validation"]
+    ]
+    for sp_name, rows_list in (("training", train_trials), ("validation", val_trials)):
+        present_labels = {t["label"] for t in rows_list}
+        missing = set(target_words) - present_labels
+        if missing:
+            raise ValueError(f"{sp_name} split is missing target words: {', '.join(sorted(missing))}.")
 
     # Hyperparameter & weight selection strictly on validation (never touching testing).
     candidates = []
     for c_reg in (0.25, 0.5, 1.0, 2.0):
-        for weights in ((1.0, 0.9, 1.1, 1.1), (1.0, 1.1, 1.3, 1.3), (0.8, 1.0, 1.2, 1.2)):
-            raw = _fit_candidate(train_trials, c_reg=c_reg, weights=weights)
+        for weights in ((1.0, 0.9, 1.1, 1.1), (1.0, 1.1, 1.3, 1.3), (0.8, 1.0, 1.2, 1.2), (1.0, 1.0, 1.4, 1.2)):
+            raw = _fit_candidate(
+                train_trials, target_words=target_words, feature_set=feature_set, c_reg=c_reg, weights=weights,
+            )
             calibrated = _calibrate_on_validation(raw, val_trials)
             val_iso = _evaluate_body_model(calibrated, val_trials, stream=False)
             val_live = _evaluate_body_model(calibrated, val_trials, stream=True)
             val_pref = _evaluate_prefixes(calibrated, val_trials)
             false_accepts = val_iso["false_accepts_other"] + val_live["false_accepts_other"]
-            macro_iso = sum(v["accuracy"] for v in val_iso["per_word"].values()) / len(_TARGET_WORDS)
-            macro_live = sum(v["accuracy"] for v in val_live["per_word"].values()) / len(_TARGET_WORDS)
+            macro_iso = sum(v["accuracy"] for v in val_iso["per_word"].values()) / len(target_words)
+            macro_live = sum(v["accuracy"] for v in val_live["per_word"].values()) / len(target_words)
             causal_pref_rate = val_pref["causal_live_accepted"] / max(1, val_pref["total_targets"])
             iso_pref_rate = val_pref["isolated_accepted"] / max(1, val_pref["total_targets"])
             score = (-false_accepts, 2.0 * macro_live + macro_iso - 2.0 * causal_pref_rate, -causal_pref_rate, -iso_pref_rate, -c_reg)
@@ -617,6 +684,9 @@ def train_body_words(
         "inventory_sha256": file_digest(dataset / "inventory.json"),
         "holistic_cache": str(holistic_cache),
         "holistic_summary": holistic_summary,
+        "target_words": list(target_words),
+        "feature_set": feature_set,
+        "label_promotions": {f"{k[0]}:{k[1]}": v for k, v in label_promotions.items()},
         "publisher_baseline": publisher_baseline,
         "review_status_counts": dict(statuses),
         "selected_hyperparameters": {"C": best_c, "weights": best_weights},
@@ -634,7 +704,11 @@ def train_body_words(
         return report
 
     # Freeze model and evaluate once on held-out testing partition.
-    test_trials = [_extract_trial(e, r, dataset, holistic_cache, include_replay=True) for e, r in partitions["testing"]]
+    test_trials = [
+        _extract_trial(e, r, dataset, holistic_cache, include_replay=True,
+                       target_words=target_words, label_promotions=label_promotions)
+        for e, r in partitions["testing"]
+    ]
     test_iso = _evaluate_body_model(model, test_trials, stream=False)
     test_live = _evaluate_body_model(model, test_trials, stream=True)
     test_pref = _evaluate_prefixes(model, test_trials)
@@ -653,6 +727,25 @@ def train_body_words(
         },
         "testing_videos": [{"id": t["id"], "sha256": t["sha256"]} for t in test_trials],
     })
+    if (v1_model_dir / "model.json").is_file() and v1_model_dir != output:
+        v1_model = BodyAwareWordModel.load(v1_model_dir)
+        shared_controls = {"good", "call"}
+        shared_test = [
+            t for t in test_trials
+            if t["label"] in STARTER_WORDS or (t["label"] == "OTHER" and t["publisher_label"] in shared_controls)
+        ]
+        # Build shallow copy with STARTER labels intact for body_v1 baseline evaluation.
+        v1_trials = [
+            dict(t, label=(t["intended_prompt"] if t["intended_prompt"] in STARTER_WORDS else "OTHER"))
+            for t in shared_test
+        ]
+        report["body_v1_comparison_shared_starter"] = {
+            "model_dir": str(v1_model_dir),
+            "model_sha256": file_digest(v1_model_dir / "model.json"),
+            "clips": len(shared_test),
+            "v1_isolated": _evaluate_body_model(v1_model, v1_trials, stream=False),
+            "v1_live_replay": _evaluate_body_model(v1_model, v1_trials, stream=True),
+        }
     if benchmark_media:
         report["media_benchmark_testing"] = _benchmark_media(partitions["testing"], model, dataset)
 
@@ -666,6 +759,12 @@ def train_body_words(
     return report
 
 
+def _parse_promotion(spec: str) -> tuple[tuple[str, str], str]:
+    src_pub, target = spec.split("=", 1)
+    src, pub = src_pub.split(":", 1)
+    return (src.strip(), pub.strip()), target.strip()
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     for name, default in (
@@ -673,13 +772,35 @@ if __name__ == "__main__":
         ("parent", DEFAULT_WORD_DATASET),
         ("holistic-cache", HOLISTIC_CACHE),
         ("v5-model-dir", V5_MODEL),
-        ("output", DEFAULT_BODY_WORD_MODEL),
+        ("v1-model-dir", DEFAULT_BODY_WORD_MODEL),
+        ("output", DEFAULT_BODY_V2_MODEL),
     ):
         cli.add_argument(f"--{name}", type=Path, default=default)
+    cli.add_argument("--words", nargs="+", default=list(BODY_V2_WORDS))
+    cli.add_argument("--promote", action="append", default=[], help="Map source:publisher_label=TARGET.")
+    cli.add_argument("--feature-set", choices=("v1", "v2"), default="v2")
     cli.add_argument("--publisher-baseline", action="store_true")
     cli.add_argument("--validation-only", action="store_true")
     cli.add_argument("--benchmark-media", action="store_true")
-    result = train_body_words(**vars(cli.parse_args()))
+    args = cli.parse_args()
+    promotions = (
+        dict(_parse_promotion(item) for item in args.promote)
+        if args.promote else None
+    )
+    result = train_body_words(
+        dataset=args.dataset,
+        parent=args.parent,
+        holistic_cache=args.holistic_cache,
+        v5_model_dir=args.v5_model_dir,
+        v1_model_dir=args.v1_model_dir,
+        output=args.output,
+        target_words=tuple(args.words),
+        label_promotions=promotions,
+        feature_set=args.feature_set,
+        publisher_baseline=args.publisher_baseline,
+        validation_only=args.validation_only,
+        benchmark_media=args.benchmark_media,
+    )
     print("Selected:", result["selected_hyperparameters"])
     for key in ("validation_isolated", "validation_live_replay", "testing_isolated", "testing_live_replay"):
         if key in result:

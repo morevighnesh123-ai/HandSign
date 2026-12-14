@@ -54,7 +54,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="Enable J/Z motion recognition with this trained model directory.")
     parser.add_argument("--live-mode", choices=("alphabet", "word"), default="alphabet",
                         help="Initial mode in the Live Recognition window.")
-    parser.add_argument("--live-word-model", type=Path, help="Word model directory used in Word Mode.")
+    parser.add_argument(
+        "--live-word-model", type=Path,
+        help="Word model directory used in Word Mode (defaults to body-aware v2 when present, with v1/v5 rollback).",
+    )
     parser.add_argument("--live-word-end-hold", action="store_true",
                         help="Enable a held finish after small movements in phase-based Word Mode.")
     parser.add_argument("--live-word-body-diagnostics", action="store_true",
@@ -106,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--live-recognition is a separate mode from --camera-only and --debug-features.")
         try:
             from recognition.live_recognition import LiveCameraSettings, LiveMode
-            from recognition.word_body_model import DEFAULT_BODY_WORD_MODEL
+            from recognition.word_body_model import default_body_word_model
             from recognition.word_recognition import DEFAULT_WORD_MODEL
             from video_processing.desktop import show_desktop
         except ImportError as error:
@@ -124,8 +127,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         diagnostics = args.live_diagnostics or args.live_word_body_diagnostics
         if diagnostics:
             configure_logging(level=LOG_LEVEL, stream=sys.stdout)
+        body_default = default_body_word_model()
         default_word_model = (
-            DEFAULT_BODY_WORD_MODEL if (DEFAULT_BODY_WORD_MODEL / "model.json").is_file()
+            body_default if (body_default / "model.json").is_file()
             else DEFAULT_WORD_MODEL
         )
         return show_desktop(start_live=True, settings=LiveCameraSettings(

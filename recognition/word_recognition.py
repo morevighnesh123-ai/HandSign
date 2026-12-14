@@ -23,7 +23,10 @@ if TYPE_CHECKING:
     from dataset.dynamic_webcam import Frame
 
 
-WORDS = ("HELLO", "THANK YOU", "PLEASE", "SORRY", "YES", "NO", "HELP", "WATER", "FOOD", "GOODBYE")
+WORDS = (
+    "HELLO", "THANK YOU", "PLEASE", "SORRY", "YES", "NO", "HELP", "WATER", "FOOD", "GOODBYE",
+    "GOOD MORNING", "WELCOME",
+)
 WORD_CONTROLS = ("OTHER", "INCOMPLETE")
 WORD_PROMPTS = (*WORDS, *WORD_CONTROLS)
 DEFAULT_WORD_MODEL = Path("model/trained/word_signs_v1")

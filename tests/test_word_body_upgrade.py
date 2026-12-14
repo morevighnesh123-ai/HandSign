@@ -19,13 +19,14 @@ from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
 from hand_tracking.visualization import draw_holistic_overlay
 from recognition import live_recognition as live
 from recognition.word_body_features import (
-    BODY_FEATURE_NAMES, FACE_FEATURE_NAMES, HAND_FEATURE_NAMES, BodyAwareFeatures, extract_body_aware_features,
+    BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES,
+    HAND_ACTIVE_V2_FEATURES, HAND_FEATURE_NAMES, HAND_PAIR_V2_FEATURES, BodyAwareFeatures, extract_body_aware_features,
 )
 from recognition.word_body_model import (
-    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_WORD_MODEL, HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES,
-    BodyAwareWordModel, ChannelExpert,
+    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_WORD_MODEL,
+    HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES, BodyAwareWordModel, ChannelExpert, default_body_word_model,
 )
-from recognition.word_recognition import WordModel, WordSegmenter
+from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel, WordSegmenter
 
 
 def _make_hand(
@@ -543,6 +544,228 @@ def test_live_window_landmark_toggle_body_status_and_rejection_details(monkeypat
         page.toggle_landmarks.click()
         assert page.toggle_landmarks.text() == "Show Landmarks"
         assert not seen_overlay_events[0].is_set()
+        page.stop.click()
+        wait_until(lambda: not page.busy)
+    finally:
+        win.close()
+        wait_until(lambda: not win.live.busy)
+        win.deleteLater()
+        qapp.processEvents()
+
+
+def test_v2_schema_mirror_invariance_and_idle_offhand_filtering():
+    def mirror_hand(hand: TrackedHand) -> TrackedHand:
+        flipped = tuple(Landmark(p.id, 1.0 - p.x, p.y, p.z) for p in hand.observation.landmarks)
+        side = "Left" if hand.observation.handedness == "Right" else "Right"
+        return TrackedHand(hand.track_id, HandObservation(flipped, side, hand.observation.handedness_confidence))
+
+    def mirror_face(face: FaceLandmarks) -> FaceLandmarks:
+        flip = lambda pt: (1.0 - pt[0], pt[1])
+        a = face.anchors
+        return FaceLandmarks(
+            anchors=FaceAnchors(flip(a.eye_b), flip(a.eye_a), flip(a.nose), flip(a.mouth), flip(a.chin)),
+            mouth_left=flip(face.mouth_right),
+            mouth_right=flip(face.mouth_left),
+            forehead=flip(face.forehead),
+            left_cheek=flip(face.right_cheek),
+            right_cheek=flip(face.left_cheek),
+            contour=tuple(flip(pt) for pt in face.contour),
+        )
+
+    face = _make_face()
+    body = _make_body(aspect=0.75)
+    body_mirror = _make_body(aspect=0.75)
+    # 12 frames simulating chin -> outward THANK YOU on Right hand plus a stationary resting Left off-hand below waist.
+    rows, rows_mirror = [], []
+    idle_left = _make_hand((0.86, 0.86), handedness="Left", track_id=2, openness=1.05, roll_sign=-1.0)
+    for step in range(12):
+        ts = step * 80
+        frac = step / 11.0
+        # Move right hand smoothly from near chin outward/down slightly.
+        rx = 0.50 + 0.06 * frac
+        ry = 0.34 + 0.14 * frac
+        active_right = _make_hand((rx, ry), handedness="Right", track_id=1, openness=1.95)
+        rows.append((ts, (active_right, idle_left), face, body, True))
+        rows_mirror.append((ts, (mirror_hand(active_right), mirror_hand(idle_left)), mirror_face(face), body_mirror, True))
+
+    feat = extract_body_aware_features(rows, aspect=0.75)
+    feat_m = extract_body_aware_features(rows_mirror, aspect=0.75)
+    assert feat is not None and feat_m is not None
+    assert feat.hand_count == 2
+    assert feat.active_hand_count == 1
+    assert np.allclose(feat.vector_for(HAND_ACTIVE_V2_FEATURES), feat_m.vector_for(HAND_ACTIVE_V2_FEATURES), atol=1e-4)
+    assert np.allclose(feat.vector_for(FACE_V2_FEATURES), feat_m.vector_for(FACE_V2_FEATURES), atol=1e-4)
+    assert np.allclose(feat.vector_for(BODY_V2_FEATURES), feat_m.vector_for(BODY_V2_FEATURES), atol=1e-4)
+
+    # Active 2-hand WELCOME interaction keeps active_hand_count == 2 and mirror-invariant pair features.
+    rows_2h, rows_2h_m = [], []
+    for step in range(12):
+        ts = step * 80
+        frac = step / 11.0
+        rh = _make_hand((0.46 - 0.14 * frac, 0.62 - 0.08 * frac), handedness="Right", track_id=1, openness=2.0)
+        lh = _make_hand((0.54 + 0.14 * frac, 0.62 - 0.08 * frac), handedness="Left", track_id=2, openness=2.0, roll_sign=-1.0)
+        rows_2h.append((ts, (rh, lh), face, body, True))
+        rows_2h_m.append((ts, (mirror_hand(rh), mirror_hand(lh)), mirror_face(face), body_mirror, True))
+    feat_2h = extract_body_aware_features(rows_2h, aspect=0.75)
+    feat_2h_m = extract_body_aware_features(rows_2h_m, aspect=0.75)
+    assert feat_2h is not None and feat_2h_m is not None
+    assert feat_2h.active_hand_count == 2
+    assert np.allclose(feat_2h.vector_for(HAND_PAIR_V2_FEATURES), feat_2h_m.vector_for(HAND_PAIR_V2_FEATURES), atol=1e-4)
+
+
+def test_body_aware_word_model_scales_and_rejects_modality_conflict(tmp_path, monkeypatch):
+    labels = ("HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME")
+
+    def make_expert(
+        name: str, feature_names: tuple[str, ...], prototypes_by_cls: dict[str, np.ndarray], weight: float = 1.0,
+    ) -> ChannelExpert:
+        classes = (*labels, "OTHER")
+        n = len(feature_names)
+        coef = np.zeros((len(classes), n), dtype=float)
+        intercept = np.zeros(len(classes), dtype=float)
+        for idx, cls in enumerate(labels):
+            vec = np.zeros(n, dtype=float)
+            vec[idx % n] = 3.0
+            coef[idx] = vec
+        return ChannelExpert(
+            name=name,
+            feature_names=feature_names,
+            classes=classes,
+            mean=np.zeros(n, dtype=float),
+            scale=np.ones(n, dtype=float),
+            coef=coef,
+            intercept=intercept,
+            prototypes=prototypes_by_cls,
+            weight=weight,
+        )
+
+    ha_protos = {cls: np.eye(len(HAND_ACTIVE_V2_FEATURES))[i % len(HAND_ACTIVE_V2_FEATURES)][None, :] for i, cls in enumerate(labels)}
+    fa_protos = {cls: np.eye(len(FACE_V2_FEATURES))[i % len(FACE_V2_FEATURES)][None, :] for i, cls in enumerate(labels)}
+    bo_protos = {cls: np.eye(len(BODY_V2_FEATURES))[i % len(BODY_V2_FEATURES)][None, :] for i, cls in enumerate(labels)}
+
+    model = BodyAwareWordModel(
+        labels=labels,
+        hand_active_expert=make_expert("hands", HAND_ACTIVE_V2_FEATURES, ha_protos, weight=2.5),
+        hand_pair_expert=None,
+        face_expert=make_expert("face", FACE_V2_FEATURES, fa_protos, weight=1.0),
+        body_expert=make_expert("body", BODY_V2_FEATURES, bo_protos, weight=1.0),
+        min_confidence=dict.fromkeys(labels, 0.50),
+        max_ood=dict.fromkeys(labels, 3.0),
+    )
+    assert model.labels == labels
+
+    # Agreeing modalities accept arbitrary expanded label (GOOD MORNING).
+    agree = {name: 0.0 for name in (*HAND_ACTIVE_V2_FEATURES, *FACE_V2_FEATURES, *BODY_V2_FEATURES)}
+    agree["excursion_palm"] = 1.5
+    agree[HAND_ACTIVE_V2_FEATURES[labels.index("GOOD MORNING")]] = 2.5
+    agree[FACE_V2_FEATURES[labels.index("GOOD MORNING")]] = 2.5
+    agree[BODY_V2_FEATURES[labels.index("GOOD MORNING")]] = 2.5
+    agree_feat = BodyAwareFeatures(
+        start_ms=0, end_ms=900, duration_ms=900, hand_count=1, active_hand_count=1, frames=20,
+        hand_coverage=1.0, face_coverage=1.0, body_coverage=1.0,
+        chest_coverage=1.0, two_hand_coverage=0.0, elbows_coverage=1.0,
+        hand_vector=np.array([agree[k] for k in HAND_ACTIVE_V2_FEATURES], dtype=float),
+        face_vector=None, body_vector=None,
+        named_features=agree,
+    )
+    assert model.predict_features(agree_feat).label == "GOOD MORNING"
+
+    # Conflicting confident signals (hands -> THANK YOU vs face -> GOOD MORNING) trigger general disagreement guard.
+    named = {name: 0.0 for name in (*HAND_ACTIVE_V2_FEATURES, *FACE_V2_FEATURES, *BODY_V2_FEATURES)}
+    named["excursion_palm"] = 1.5
+    named[HAND_ACTIVE_V2_FEATURES[labels.index("THANK YOU")]] = 4.0
+    named[FACE_V2_FEATURES[labels.index("GOOD MORNING")]] = 4.0
+    named[BODY_V2_FEATURES[labels.index("GOOD MORNING")]] = 4.0
+    conflict_feat = BodyAwareFeatures(
+        start_ms=0, end_ms=900, duration_ms=900, hand_count=1, active_hand_count=1, frames=20,
+        hand_coverage=1.0, face_coverage=1.0, body_coverage=1.0,
+        chest_coverage=1.0, two_hand_coverage=0.0, elbows_coverage=1.0,
+        hand_vector=np.array([named[k] for k in HAND_ACTIVE_V2_FEATURES], dtype=float),
+        face_vector=None, body_vector=None,
+        named_features=named,
+    )
+    decision = model.predict_features(conflict_feat)
+    assert decision.label is None and decision.reason == "word_modality_disagreement"
+
+    # default_body_word_model prefers v2 when present and falls back to v1 when absent.
+    v1_dir = tmp_path / "v1"
+    v2_dir = tmp_path / "v2"
+    v1_dir.mkdir()
+    (v1_dir / "model.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_WORD_MODEL", v1_dir)
+    monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V2_MODEL", v2_dir)
+    assert default_body_word_model() == v1_dir
+    v2_dir.mkdir()
+    (v2_dir / "model.json").write_text("{}", encoding="utf-8")
+    assert default_body_word_model() == v2_dir
+
+
+def test_published_body_v2_artifact_metrics_and_rollback_models():
+    if not (DEFAULT_BODY_V2_MODEL / "model.json").is_file():
+        pytest.skip("Fitted body-aware v2 Word Mode artifact is optional.")
+    loaded = WordModel.load(DEFAULT_BODY_V2_MODEL)
+    assert isinstance(loaded, BodyAwareWordModel)
+    assert loaded.labels == ("HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME")
+    reloaded = BodyAwareWordModel.from_document(json.loads(json.dumps(loaded.document())))
+    assert reloaded.labels == loaded.labels
+    report = json.loads((DEFAULT_BODY_V2_MODEL / "evaluation.json").read_text(encoding="utf-8"))
+    assert report["feature_set"] == "v2"
+    test_ids = {t["id"] for t in report["testing_videos"]}
+    val_ids = {t["take_id"] for t in report["validation_isolated"]["trials"]}
+    assert not (test_ids & val_ids)
+    assert report["testing_isolated"]["false_accepts_other"] == 0
+    assert report["testing_live_replay"]["false_accepts_other"] == 0
+    assert report["testing_isolated"]["target_accuracy"] >= 0.90
+    assert report["testing_live_replay"]["target_accuracy"] >= 0.80
+    # Zero THANK YOU <-> HELP confusion in both isolated and live replay testing matrices.
+    cm_labels = report["testing_isolated"]["confusion_labels"]
+    ty_i, help_i = cm_labels.index("THANK YOU"), cm_labels.index("HELP")
+    for block in (report["testing_isolated"], report["testing_live_replay"]):
+        cm = block["confusion_matrix"]
+        assert cm[ty_i][help_i] == 0 and cm[help_i][ty_i] == 0
+    # Prior rollback models (body v1 and v5) remain intact and loadable.
+    assert isinstance(WordModel.load(DEFAULT_BODY_WORD_MODEL), BodyAwareWordModel)
+    v5_path = Path("model/trained/word_signs_online_v5")
+    if (v5_path / "model.json").is_file():
+        assert set(WordModel.load(v5_path).labels) == {"HELLO", "THANK YOU", "HELP", "SORRY"}
+
+
+def test_live_window_prints_multiword_accepted_labels(monkeypatch):
+    from tests.test_recorded_video_window import wait_until
+    from recognition.sign_events import SignEvent
+    from video_processing import desktop, live_window
+    from PySide6.QtWidgets import QApplication
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    qapp = QApplication.instance() or QApplication([])
+
+    def fake_run(_settings, stop, publish):
+        events = (
+            SignEvent("GOOD MORNING", 0, 800, 800, 12, 800, 0.92, 2),
+            SignEvent("WELCOME", 1_000, 1_800, 800, 12, 800, 0.94, 2),
+            SignEvent("THANK YOU", 2_000, 2_800, 800, 12, 800, 0.96, 1),
+        )
+        for ev in events:
+            publish(live.LiveUpdate(
+                None, ev.end_ms, ev.detected_hands, ev.label, ev, "stable", 30.0, 25.0,
+                emitted_events=(ev,),
+                supported_labels=("HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME"),
+                body_aware_active=True,
+                confidence=0.92,
+                word_diagnostics={"modalities_used": ["hands", "face", "body"]},
+            ))
+        stop.wait(2.0)
+
+    monkeypatch.setattr(live_window, "run_live_camera", fake_run)
+    win = desktop.HandSignWindow(live.LiveCameraSettings(mode=live.LiveMode.WORD), start_live=True)
+    win.show()
+    try:
+        page = win.live
+        page.start.click()
+        wait_until(lambda: "THANK YOU" in page.text_output.editor.toPlainText())
+        assert page.text_output.editor.toPlainText() == "GOOD MORNING WELCOME THANK YOU"
+        assert page.sequence.toPlainText() == "GOOD MORNING → WELCOME → THANK YOU"
         page.stop.click()
         wait_until(lambda: not page.busy)
     finally:

@@ -1,6 +1,7 @@
 """Body-scale-normalized, mirror-invariant features for hand, face, and upper-body Word Mode."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from math import atan2, hypot, isfinite, log, tau
 
 import numpy as np
@@ -103,6 +104,64 @@ BODY_FEATURE_NAMES = (
     "elbow_rel_y_min",
 )
 
+# Webcam-resilient v2 feature schemas (preserve base tuples above for v1 backwards compatibility).
+HAND_ACTIVE_V2_FEATURES = (
+    *(f for f in HAND_FEATURE_NAMES[:18] if f != "straightness"),
+    "open_p85",
+    "open_p15",
+    "tip_spread_p85",
+)
+HAND_PAIR_V2_FEATURES = (
+    *HAND_FEATURE_NAMES[18:],
+    "sep_outward_delta",
+)
+FACE_V2_FEATURES = (
+    "chin_p10",
+    "chin_p50",
+    "mouth_p10",
+    "mouth_p50",
+    "nose_p10",
+    "forehead_p10",
+    "mouth_chin_min",
+    "chin_exit_away",
+    "chin_end_vs_peak",
+    "chin_outward_delta",
+    "mouth_exit_away",
+    "tip_y_rel_nose_p10",
+    "tip_y_rel_nose_p50",
+    "tip_y_rel_nose_p90",
+    "tip_y_rel_nose_span",
+    "dwell_near_chin_mouth",
+    "dwell_above_eyes",
+    "dwell_below_chin",
+    "face_away_half_delta",
+)
+BODY_V2_FEATURES = (
+    "palm_torso_y_p10",
+    "palm_torso_y_p50",
+    "palm_torso_y_p90",
+    "torso_vert_span",
+    "palm_torso_x_abs_p10",
+    "palm_torso_x_abs_p50",
+    "palm_shoulder_dist_p10",
+    "palm_shoulder_mid_dist_p10",
+    "palm_shoulder_mid_dist_p50",
+    "palm_chest_dist_p10",
+    "palm_chest_dist_p50",
+    "wrist_chest_dist_p10",
+    "chest_leave_delta",
+    "chest_vs_sh_advantage",
+    "dwell_near_chest",
+    "dwell_above_shoulders",
+    "dwell_upper_torso",
+    "torso_excursion",
+    "torso_disp_y",
+    "torso_speed_med",
+    "chest_turns_abs",
+    "chest_circular_score",
+    "elbow_rel_y_min",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class BodyAwareFeatures:
@@ -123,6 +182,7 @@ class BodyAwareFeatures:
     hand_vector: NDArray[np.float64]
     face_vector: NDArray[np.float64] | None
     body_vector: NDArray[np.float64] | None
+    named_features: Mapping[str, float] | None = field(default=None, repr=False)
 
     @property
     def face_available(self) -> bool:
@@ -140,6 +200,24 @@ class BodyAwareFeatures:
         if self.body_vector is not None:
             names.append("body")
         return tuple(names)
+
+    def vector_for(self, names: tuple[str, ...]) -> NDArray[np.float64] | None:
+        """Assemble a feature vector matching any saved channel expert's ordered schema."""
+        if names == HAND_FEATURE_NAMES[:18]:
+            return self.hand_vector[:18]
+        if names == HAND_FEATURE_NAMES[18:]:
+            return self.hand_vector[18:]
+        if names == FACE_FEATURE_NAMES:
+            return self.face_vector
+        if names == BODY_FEATURE_NAMES:
+            return self.body_vector
+        if self.named_features is None:
+            return None
+        try:
+            vec = np.array([self.named_features[n] for n in names], dtype=float)
+        except KeyError:
+            return None
+        return vec if np.isfinite(vec).all() else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,6 +501,14 @@ def extract_body_aware_features(
         two_motion_sync,
     ], dtype=float)
 
+    named_extra: dict[str, float] = {
+        name: float(val) for name, val in zip(HAND_FEATURE_NAMES, hand_vec, strict=True)
+    }
+    named_extra["open_p85"] = float(np.quantile(a_open, 0.85))
+    named_extra["open_p15"] = float(np.quantile(a_open, 0.15))
+    named_extra["tip_spread_p85"] = float(np.quantile(a_spread, 0.85))
+    named_extra["sep_outward_delta"] = float(sep_t2 - sep_t0)
+
     # --- Channel 2: Face-aware spatial & temporal features ---
     face_rows = []
     for ts, slot_map, face, _ in frame_samples:
@@ -485,6 +571,29 @@ def extract_body_aware_features(
                 dwell_above_eyes,
                 dwell_below_chin,
             ], dtype=float)
+            chin_q10 = float(np.quantile(d_chin_c, 0.1))
+            mouth_q10 = float(np.quantile(d_mouth_c, 0.1))
+            rely_q10 = float(np.quantile(rel_y_c, 0.1))
+            rely_q90 = float(np.quantile(rel_y_c, 0.9))
+            half = max(1, len(d_chin_c) // 2)
+            named_extra.update({
+                name: float(val) for name, val in zip(FACE_FEATURE_NAMES, face_vector, strict=True)
+            })
+            named_extra.update({
+                "chin_p50": float(np.median(d_chin_c)),
+                "mouth_p50": float(np.median(d_mouth_c)),
+                "mouth_chin_min": min(chin_q10, mouth_q10),
+                "chin_approach_rise": float(chin_phases[0] - chin_q10),
+                "chin_exit_away": float(max(chin_phases[1], chin_phases[2]) - chin_q10),
+                "chin_end_vs_peak": float(chin_phases[2] - chin_q10),
+                "mouth_exit_away": float(max(mouth_phases[1], mouth_phases[2]) - mouth_q10),
+                "tip_y_rel_nose_p50": float(np.median(rel_y_c)),
+                "tip_y_rel_nose_p90": rely_q90,
+                "tip_y_rel_nose_span": float(rely_q90 - rely_q10),
+                "tip_x_abs_nose_p50": float(np.median(rel_x_c)),
+                "dwell_face_upper": float(np.mean(arr[:, 3] <= 1.25)),
+                "face_away_half_delta": float(np.mean(d_chin_c[half:]) - np.mean(d_chin_c[:half])),
+            })
 
     # --- Channel 3: Upper-body, chest, shoulder, and elbow features ---
     body_rows = []
@@ -589,12 +698,28 @@ def extract_body_aware_features(
                 chest_circular,
                 elbow_y_min,
             ], dtype=float)
+            py_q10 = float(np.quantile(py_arr, 0.1))
+            py_q90 = float(np.quantile(py_arr, 0.9))
+            named_extra.update({
+                name: float(val) for name, val in zip(BODY_FEATURE_NAMES, body_vector, strict=True)
+            })
+            named_extra.update({
+                "palm_torso_y_p90": py_q90,
+                "torso_vert_span": float(py_q90 - py_q10),
+                "palm_shoulder_mid_dist_p50": float(np.median(sh_mid_dists)),
+                "chest_leave_delta": float(np.quantile(p_chest, 0.85) - np.quantile(p_chest, 0.10)),
+                "chest_vs_sh_advantage": float(np.quantile(sh_mid_dists, 0.15) - np.quantile(p_chest, 0.15)),
+                "dwell_upper_torso": float(np.mean(py_arr <= 0.10)),
+            })
 
-    # Determine active_hand_count (ignore motionless hand below waist if pose is known).
+    # Determine active_hand_count (ignore stationary below-waist OR far-away idle off-hands).
     active_hand_count = hand_count
-    if hand_count == 2 and both_above_waist:
-        both_waist = float(np.mean(both_above_waist))
-        if both_waist < 0.25 and both_moving_ratio < 0.35:
+    if hand_count == 2:
+        low_waist = bool(both_above_waist) and float(np.mean(both_above_waist)) < 0.25 and both_moving_ratio < 0.35
+        idle_distant = (len(paired_two) >= 3 and other_exc < 0.45 and both_moving_ratio < 0.30
+                        and hand_near_frac < 0.15 and sep_p10 > 2.0)
+        too_brief_pair = len(paired_two) < 3
+        if low_waist or idle_distant or too_brief_pair:
             active_hand_count = 1
 
     if not np.isfinite(hand_vec).all():
@@ -604,6 +729,7 @@ def extract_body_aware_features(
     if body_vector is not None and not np.isfinite(body_vector).all():
         body_vector = None
 
+    named_extra = {k: float(v) for k, v in named_extra.items() if isfinite(float(v))}
     return BodyAwareFeatures(
         start_ms=start_ms,
         end_ms=end_ms,
@@ -620,4 +746,5 @@ def extract_body_aware_features(
         hand_vector=hand_vec,
         face_vector=face_vector,
         body_vector=body_vector,
+        named_features=named_extra,
     )

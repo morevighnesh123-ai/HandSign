@@ -19,6 +19,11 @@ from recognition.word_recognition import WORDS, WORD_CONTROLS
 
 
 STARTER_WORDS = ("HELLO", "THANK YOU", "HELP", "SORRY")
+BODY_V2_WORDS = ("HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME")
+DEFAULT_PROMOTIONS: dict[tuple[str, str], str] = {
+    ("include", "goodmorning"): "GOOD MORNING",
+    ("amrita", "welcome"): "WELCOME",
+}
 PUBLIC_MEDIA = Path("dataset/raw/word-signs-online")
 INCLUDE_INDEX = "https://raw.githubusercontent.com/AI4Bharat/INCLUDE/df348f4a640060d4d39f02556d9f96851e8c46c7"
 INCLUDE_URL = "https://zenodo.org/records/4010759"
