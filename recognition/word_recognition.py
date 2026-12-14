@@ -15,7 +15,7 @@ from hand_features.geometry import FINGERTIP_IDS
 from hand_tracking.landmarks import TrackedHand
 from recognition.word_phases import describe_phases, phase_distance
 from recognition.word_temporal import (
-    MAX_TRACK_GAP_MS, MIN_PALM_SCALE, PALM_POINTS, EndPoseHold, RecordingFrame, RestBoundary,
+    MAX_TRACK_GAP_MS, MIN_PALM_SCALE, PALM_POINTS, BodyEndPoseHold, EndPoseHold, RecordingFrame, RestBoundary,
     associate_hands, pose_and_path_distance,
 )
 
@@ -30,7 +30,8 @@ DEFAULT_WORD_MODEL = Path("model/trained/word_signs_v1")
 LEGACY_WORD_PROFILE = "legacy"
 TEMPORAL_WORD_PROFILE = "temporal"
 PHASE_WORD_PROFILE = "phases"
-WORD_PROFILES = (LEGACY_WORD_PROFILE, TEMPORAL_WORD_PROFILE, PHASE_WORD_PROFILE)
+BODY_AWARE_WORD_PROFILE = "body_aware"
+WORD_PROFILES = (LEGACY_WORD_PROFILE, TEMPORAL_WORD_PROFILE, PHASE_WORD_PROFILE, BODY_AWARE_WORD_PROFILE)
 RELEASE_MS = 400
 _MAX_GAP_MS = 180
 _MIN_SIGN_MS = 360
@@ -112,8 +113,14 @@ class WordSegmenter:
         if profile not in WORD_PROFILES:
             raise ValueError("Unknown word recognition profile.")
         self._temporal = profile != LEGACY_WORD_PROFILE
-        self._phases = profile == PHASE_WORD_PROFILE
-        self._end_hold = EndPoseHold() if end_hold and self._phases else None
+        self._phases = profile in (PHASE_WORD_PROFILE, BODY_AWARE_WORD_PROFILE)
+        self._body_aware = profile == BODY_AWARE_WORD_PROFILE
+        if self._body_aware:
+            self._end_hold = BodyEndPoseHold()
+        elif end_hold and self._phases:
+            self._end_hold = EndPoseHold()
+        else:
+            self._end_hold = None
         self.boundary: str | None = None
         self.encoding_reason: str | None = None
         self.reset_reason: str | None = None
@@ -126,7 +133,7 @@ class WordSegmenter:
         self._blank_since = -1
         self._blank_frames = 0
         self._rows: list[RecordingFrame] = []
-        self._rest = RestBoundary(track_height=self._phases) if self._temporal else None
+        self._rest = RestBoundary(track_height=self._phases, require_settled=self._body_aware) if self._temporal else None
         self._missing_frames = self._pending_frames = 0
 
     def _reset(self) -> None:
@@ -136,9 +143,9 @@ class WordSegmenter:
         self._blank_since = -1
         self._blank_frames = 0
         self._missing_frames = self._pending_frames = 0
-        self._rest = RestBoundary(track_height=self._phases) if self._temporal else None
+        self._rest = RestBoundary(track_height=self._phases, require_settled=self._body_aware) if self._temporal else None
         if self._end_hold is not None:
-            self._end_hold = EndPoseHold()
+            self._end_hold = BodyEndPoseHold() if self._body_aware else EndPoseHold()
 
     def _encoding(self, aspect: float) -> WordEncoding:
         result = (_encode_temporal(self._rows, aspect, len(self._rows) + self._missing_frames)
@@ -414,6 +421,9 @@ class WordModel:
     @classmethod
     def load(cls, path: Path) -> "WordModel":
         document = json.loads((path / "model.json").read_text(encoding="utf-8"))
+        if document.get("task") == "isl_words_body":
+            from recognition.word_body_model import BodyAwareWordModel
+            return BodyAwareWordModel.from_document(document)
         if document.get("version") != 1 or document.get("task") != "isl_words":
             raise ValueError("Choose a fitted HandSign word model.")
         def decode(row: dict) -> WordTemplate:

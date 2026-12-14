@@ -44,6 +44,10 @@ _UNCERTAIN = {
     "word_ambiguous": "Word withheld · competing word templates",
     "word_control_match": "Word withheld · resembles an out-of-vocabulary example",
     "word_face_disagreement": "Word withheld · hand movement and signing location suggest different greetings",
+    "word_modality_disagreement": "Word withheld · face or body anchors disagree with hand sign",
+    "word_too_short": "Word withheld · sign duration too short",
+    "word_low_motion": "Word withheld · too little hand movement",
+    "word_no_features": "Word withheld · usable hand landmarks missing",
     "incompatible_hand_tracks": "Word withheld · hand configuration is unfamiliar",
     "word_model_missing": "Record and fit word examples to enable predictions.",
 }
@@ -54,7 +58,13 @@ class LiveWorker(QThread):
 
     def __init__(self, settings: LiveCameraSettings, capture: TrialCapture, parent: QWidget) -> None:
         super().__init__(parent)
-        self.settings = settings
+        self.overlay_visible = settings.overlay_visible or Event()
+        if settings.overlay_visible is None:
+            if settings.show_landmarks:
+                self.overlay_visible.set()
+            else:
+                self.overlay_visible.clear()
+        self.settings = replace(settings, overlay_visible=self.overlay_visible)
         self.capture = capture
         self.stop_requested = Event()
         self._lock = Lock()
@@ -104,11 +114,17 @@ class LiveRecognitionWindow(QWidget):
         self.start = QPushButton("Start Camera")
         self.start.setObjectName("startCamera")
         self.stop = QPushButton("Stop Camera")
+        self.toggle_landmarks = QPushButton("Hide Landmarks" if settings.show_landmarks else "Show Landmarks")
+        self.toggle_landmarks.setAccessibleName("Toggle landmark overlay")
+        self.toggle_landmarks.setCheckable(True)
+        self.toggle_landmarks.setChecked(settings.show_landmarks)
         self.connection = _label("Camera off", "detail")
         self.error = _label(name="error")
         self.error.hide()
         self.model_warning = _label(name="detail")
         self.model_warning.hide()
+        self.word_mode_status = _label("", "detail")
+        self.word_mode_status.hide()
         self.preview = VideoSurface(self)
         self.preview.setAccessibleName("Webcam preview with hand landmarks")
         self.metrics = _label("Detected hands: —    ·    Processing FPS: —", "detail")
@@ -121,11 +137,13 @@ class LiveRecognitionWindow(QWidget):
         left.addWidget(self.connection)
         left.addWidget(self.error)
         left.addWidget(self.model_warning)
+        left.addWidget(self.word_mode_status)
         left.addWidget(self.preview, 1)
         left.addWidget(self.metrics)
         controls = QHBoxLayout()
         controls.addWidget(self.start)
         controls.addWidget(self.stop)
+        controls.addWidget(self.toggle_landmarks)
         controls.addStretch()
         left.addLayout(controls)
 
@@ -191,6 +209,7 @@ class LiveRecognitionWindow(QWidget):
         self.timer.timeout.connect(self._refresh)
         self.start.clicked.connect(self.start_camera)
         self.stop.clicked.connect(self.stop_camera)
+        self.toggle_landmarks.toggled.connect(self._toggle_landmarks)
         self.clear.clicked.connect(self.clear_sequence)
         self.mode_selector.currentIndexChanged.connect(self._select_vocabulary)
         self.vocabulary.currentIndexChanged.connect(self._select_vocabulary)
@@ -201,10 +220,22 @@ class LiveRecognitionWindow(QWidget):
     def busy(self) -> bool:
         return self._worker is not None
 
+    def _toggle_landmarks(self, visible: bool) -> None:
+        self.toggle_landmarks.setText("Hide Landmarks" if visible else "Show Landmarks")
+        self.settings = replace(self.settings, show_landmarks=visible)
+        if self._worker is not None:
+            if visible:
+                self._worker.overlay_visible.set()
+            else:
+                self._worker.overlay_visible.clear()
+
     def _select_vocabulary(self) -> None:
         word_mode = self.mode_selector.currentData() == LiveMode.WORD.value
         self.vocabulary.setVisible(not word_mode)
         self.validation.setVisible(not word_mode)
+        self.word_mode_status.setVisible(word_mode)
+        if word_mode:
+            self.word_mode_status.setText(f"Word model: {self.settings.word_model}")
         self.motion_status.setText("Word Mode · one isolated sign at a time" if word_mode else self.motion_hint)
         if word_mode:
             return
@@ -221,8 +252,13 @@ class LiveRecognitionWindow(QWidget):
         self._select_vocabulary()
         self.connection.setText(f"Opening camera {self.settings.index}…")
         self.recognition_status.setText("Waiting for camera frames…")
-        settings = replace(self.settings, mode=LiveMode(self.mode_selector.currentData()),
-                           vocabulary=LiveVocabulary(self.vocabulary.currentData()))
+        settings = replace(
+            self.settings,
+            mode=LiveMode(self.mode_selector.currentData()),
+            vocabulary=LiveVocabulary(self.vocabulary.currentData()),
+            show_landmarks=self.toggle_landmarks.isChecked(),
+            overlay_visible=None,
+        )
         worker = self._worker = LiveWorker(settings, self.validation.capture, self)
         self.vocabulary.setEnabled(False)
         self.mode_selector.setEnabled(False)
@@ -270,7 +306,15 @@ class LiveRecognitionWindow(QWidget):
         if word_mode:
             names = ", ".join(update.supported_labels or ())
             self.motion_status.setText(f"Fitted words · {names}" if names else "Word model pending")
+            diag = update.word_diagnostics
+            status_line = update.tracking_summary or ("Body-aware active" if update.body_aware_active else "Hand-only word mode")
+            if diag and diag.get("stage_ms"):
+                st = diag["stage_ms"]
+                status_line += f" · H {st.get('hand_ms', 0):.0f}ms F {st.get('face_ms', 0):.0f}ms P {st.get('pose_ms', 0):.0f}ms"
+            self.word_mode_status.setText(status_line)
+            self.word_mode_status.setVisible(True)
         elif update.supported_labels is not None:
+            self.word_mode_status.setVisible(False)
             vocabulary = worker.settings.vocabulary.value
             if (worker.settings.vocabulary is not LiveVocabulary.NUMBERS
                     and set(update.supported_labels) <= STATIC_EVIDENCE_HAND_COUNTS.keys()):
@@ -292,7 +336,13 @@ class LiveRecognitionWindow(QWidget):
         score = update.current_model_score
         raw_score = "—" if score is None else f"{score:.3f}"
         distance = "—" if update.motion_distance is None else f"{update.motion_distance:.3f}"
-        if word_mode:
+        if word_mode and update.confidence is not None:
+            mods = (
+                "+".join(update.word_diagnostics.get("modalities_used", ()))
+                if update.word_diagnostics else "hands"
+            ) or "hands"
+            score_text = f"Confidence {update.confidence:.2f}  ·  {mods}"
+        elif word_mode:
             score_text = f"Template distance {distance}"
         elif update.motion_distance is not None:
             score_text = f"Motion distance {distance}"
@@ -307,7 +357,13 @@ class LiveRecognitionWindow(QWidget):
         elif display_state == "holding":
             self.recognition_status.setText("Holding last stable sign")
         else:
-            self.recognition_status.setText(_UNCERTAIN.get(update.status, "Unrecognized"))
+            reason_text = _UNCERTAIN.get(update.status, "Unrecognized")
+            if word_mode and update.word_diagnostics and update.word_diagnostics.get("rejection_reason") == update.status:
+                cand = update.word_diagnostics.get("candidate")
+                conf = update.word_diagnostics.get("confidence")
+                if cand and conf is not None:
+                    reason_text += f" ({cand} {conf:.2f})"
+            self.recognition_status.setText(reason_text)
         if worker.settings.diagnostics:
             _LOG.info("live_display %s", json.dumps({
                 "time_ms": update.timestamp_ms, "final_displayed_prediction": label, "mode": worker.settings.mode.value,

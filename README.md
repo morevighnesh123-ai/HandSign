@@ -136,6 +136,33 @@ $wordAuditRun = Get-Date -Format yyyyMMdd-HHmmss
 .\.venv\Scripts\python.exe -B -m recognition.word_boundary_audit --split testing --verify-media --output ".\.cache\word_end_hold\testing-$wordAuditRun.json"
 ~~~
 
+### Body-aware Word Mode (Hands + Face + Upper Body)
+
+Word Mode now supports synchronized **hand (21 landmarks/hand)**, **face (nose, chin, mouth centre and corners, brows, eyes, jawline contours)**, and **upper-body (shoulders, shoulder midpoint, elbows, hip-measured or shoulder-estimated chest reference)** tracking using MediaPipe CPU bundles (`hand_landmarker.task`, `face_landmarker.task`, `pose_landmarker_lite.task`). Missing anchors or brief detection drops (up to 350 ms) are handled safely via `AnchorStabilizer` without leaking invalid values or silently claiming body-aware mode when an asset is unavailable.
+
+Launch the upgraded Word Mode application directly (defaults automatically to `model/trained/word_signs_body_v1` when fitted):
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-mode word --live-diagnostics
+~~~
+
+Compare or roll back to the previous v5 baseline at any time:
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-mode word --live-word-model .\model\trained\word_signs_online_v5 --live-word-end-hold --live-diagnostics
+~~~
+
+- **Live visualization toggle:** Click **Hide Landmarks** / **Show Landmarks** inside Live Recognition (or pass `--hide-landmarks`) to hide or show hand, face, upper-body, `CHEST`/`SH`/`CHIN` markers, and hand-to-body links without disabling underlying tracking.
+- **Mode indicator & diagnostics:** The panel shows whether **Body-aware active** (Hands + Face + Body), **Body-aware degraded** (explicit tracker failure warning), or legacy v5 fallback is running, along with confidence/OOD rejection reasons, anchor availability, and per-stage latency (`hand_ms`, `face_ms`, `pose_ms`).
+- **Retrain and evaluate on public videos:**
+
+~~~powershell
+.\.venv\Scripts\python.exe -B -m dataset.word_holistic
+.\.venv\Scripts\python.exe -B -m recognition.word_body_training --publisher-baseline --benchmark-media
+~~~
+
+Offline evaluation on the 89 held-out public testing clips (`word_signs_body_v1/evaluation.json`, zero test overlap): **91.3% isolated** (63/69 targets, 93.3% overall, 0/20 unknown false accepts) and **82.6% causal live replay** (57/69 targets, 86.5% overall, 0/20 unknown false accepts; **26/27 THANK YOU**, **22/26 HELLO**, **7/13 HELP**, **2/3 SORRY**) at **19.82 CPU FPS** (50.5 ms mean / 44.4 ms median per frame). See [Dataset findings and split limitations](reports/word_dataset_findings.md#full-hand-face-and-body-aware-word-model-word_signs_body_v1) for complete per-word comparisons and hardware webcam validation notes.
+
 For a local download, pass `--amrita <ZIP-or-folder>` and repeat `--include <ZIP-or-folder>` for the INCLUDE greeting archives or their extracted directory. Supply `--include-index <folder>` to use local copies of `label_map_include.json`, `include_train.txt`, `include_val.txt`, and `include_test.txt`. To add another licensed source, use `--media` with `--annotations`, `--source`, `--release`, `--license`, and `--source-url`. The annotation CSV requires `video_id,label`. It also accepts `split,signer_id,recording_group,publisher_label`. Train a reviewed version after reviewing those clips. Use a new `--dataset` directory when expanding an import and `--reuse <previous-dataset>` for matching landmarks.
 
 In **Word Mode**, wait for the camera to be ready, sign one word, then move both hands out of view. The camera uses that gap to release the gesture. Each accepted word appears once in the sequence and appends to **Text output**. Stop the camera before switching to **Alphabet Mode**. Public-clip scores describe offline performance. Test the same words and unrelated movements on the webcam to measure live performance.

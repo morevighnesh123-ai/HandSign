@@ -59,6 +59,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="Enable a held finish after small movements in phase-based Word Mode.")
     parser.add_argument("--live-word-body-diagnostics", action="store_true",
                         help="Measure shoulder-relative hand movement and log Word Mode diagnostics.")
+    parser.add_argument("--hide-landmarks", action="store_true",
+                        help="Hide landmark overlays in the Live Recognition preview while keeping tracking active.")
     parser.add_argument(
         "--camera-index", type=int, default=CAMERA_INDEX,
         help="Camera index (default: %(default)s)",
@@ -104,6 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--live-recognition is a separate mode from --camera-only and --debug-features.")
         try:
             from recognition.live_recognition import LiveCameraSettings, LiveMode
+            from recognition.word_body_model import DEFAULT_BODY_WORD_MODEL
             from recognition.word_recognition import DEFAULT_WORD_MODEL
             from video_processing.desktop import show_desktop
         except ImportError as error:
@@ -121,14 +124,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         diagnostics = args.live_diagnostics or args.live_word_body_diagnostics
         if diagnostics:
             configure_logging(level=LOG_LEVEL, stream=sys.stdout)
+        default_word_model = (
+            DEFAULT_BODY_WORD_MODEL if (DEFAULT_BODY_WORD_MODEL / "model.json").is_file()
+            else DEFAULT_WORD_MODEL
+        )
         return show_desktop(start_live=True, settings=LiveCameraSettings(
             index=args.camera_index, width=args.width, height=args.height, hand_model=args.hand_model,
             min_detection=args.min_detection_confidence, min_presence=args.min_presence_confidence,
             min_tracking=args.min_tracking_confidence, stabilization=stabilization,
             diagnostics=diagnostics, dynamic_model=args.live_dynamic_model,
-            mode=LiveMode(args.live_mode), word_model=args.live_word_model or DEFAULT_WORD_MODEL,
+            mode=LiveMode(args.live_mode), word_model=args.live_word_model or default_word_model,
             word_end_hold=args.live_word_end_hold,
             word_body_diagnostics=args.live_word_body_diagnostics,
+            show_landmarks=not args.hide_landmarks,
         ))
     if args.recorded_video:
         if args.camera_only or args.debug_features:

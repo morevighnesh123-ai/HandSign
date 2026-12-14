@@ -25,10 +25,11 @@ from dataset.media import OfflineFrame
 from dataset.manifest import file_digest
 from hand_features import FeatureExtractor
 from hand_tracking.detector import HandDetector, HandTrackingError
-from hand_tracking.body import POSE_MODEL, POSE_SHA256, BodyTracker
-from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256, FaceAnchors, FaceTracker
+from hand_tracking.body import POSE_MODEL, POSE_SHA256, BodyTracker, UpperBodyLandmarks, UpperBodyTracker
+from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256, FaceAnchors, FaceLandmarks, FaceTracker
+from hand_tracking.holistic import AnchorStabilizer
 from hand_tracking.landmarks import TrackedHand
-from hand_tracking.visualization import draw_hands
+from hand_tracking.visualization import draw_hands, draw_holistic_overlay
 from recognition.dynamic_jz import LETTERS as MOTION_LETTERS, DynamicModel, MotionSegmenter
 from recognition.live_models import LiveVocabulary, classify_live_pose, load_alphabet_model, vocabulary_hand_counts
 from recognition.pose_rejection import MIN_VOTE_MARGIN
@@ -41,7 +42,11 @@ from recognition.video_analysis import (
 )
 from recognition.word_face import face_descriptor, hand_face_position
 from recognition.word_body import LiveBodyTrace
-from recognition.word_recognition import DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordClip, WordModel, WordSegmenter
+from recognition.word_body_features import extract_body_aware_features
+from recognition.word_body_model import BodyAwareWordModel, BodyWordDecision
+from recognition.word_recognition import (
+    BODY_AWARE_WORD_PROFILE, DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordClip, WordModel, WordSegmenter,
+)
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
 
@@ -83,6 +88,9 @@ class LiveCameraSettings:
     word_model: Path = DEFAULT_WORD_MODEL
     word_end_hold: bool = False
     word_body_diagnostics: bool = False
+    show_landmarks: bool = True
+    show_hand_body_links: bool = True
+    overlay_visible: Event | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +111,10 @@ class LiveUpdate:
     emitted_events: tuple[SignEvent, ...] | None = None
     motion_note: str | None = None
     motion_distance: float | None = None
+    body_aware_active: bool = False
+    tracking_summary: str | None = None
+    word_diagnostics: dict | None = None
+    confidence: float | None = None
 
     @property
     def accepted_events(self) -> tuple[SignEvent, ...]:
@@ -193,25 +205,47 @@ class _LiveMotion:
 
 
 class _LiveWords:
-    def __init__(self, model: WordModel | None, diagnostics: bool, *, end_hold: bool = False) -> None:
+    def __init__(self, model: WordModel | BodyAwareWordModel | None, diagnostics: bool,
+                 *, end_hold: bool = False) -> None:
         self.model = model
         self.diagnostics = diagnostics
-        self._segmenter = WordSegmenter(profile=model.profile if model is not None else LEGACY_WORD_PROFILE,
-                                        end_hold=end_hold)
+        self.is_body_aware = isinstance(model, BodyAwareWordModel)
+        profile = (BODY_AWARE_WORD_PROFILE if self.is_body_aware else
+                   model.profile if model is not None else LEGACY_WORD_PROFILE)
+        self._segmenter = WordSegmenter(profile=profile, end_hold=True if self.is_body_aware else end_hold)
         self.scored_clip: WordClip | None = None
         self._word: SignEvent | None = None
         self._distance: float | None = None
         self._status = "word_ready"
         self._until = -1
         self._positions = deque()
+        self._holistic_window = deque()
+        self.last_decision: BodyWordDecision | None = None
+        self.last_features_status = "waiting"
+        self.last_segment_bounds: tuple[int, int] | None = None
+        self.last_confidence: float | None = None
+        self.last_rejection_reason: str | None = None
+        self.last_predicted_word: str | None = None
 
-    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float, *, valid: bool,
-               face: FaceAnchors | None = None
-               ) -> tuple[SignEvent | None, SignEvent | None, str, float | None]:
+    def update(
+        self,
+        time_ms: int,
+        hands: tuple[TrackedHand, ...],
+        aspect: float,
+        *,
+        valid: bool,
+        face: FaceAnchors | None = None,
+        face_landmarks: FaceLandmarks | None = None,
+        upper_body: UpperBodyLandmarks | None = None,
+    ) -> tuple[SignEvent | None, SignEvent | None, str, float | None]:
         self.scored_clip = None
         if self.model is None:
             return None, None, "word_model_missing", None
-        if self.model.face_context is not None:
+        if self.is_body_aware:
+            self._holistic_window.append((time_ms, hands, face_landmarks, upper_body, valid))
+            while self._holistic_window and time_ms - self._holistic_window[0][0] > 7_000:
+                self._holistic_window.popleft()
+        elif self.model.face_context is not None:
             self._positions.append((time_ms, hand_face_position(hands, face, aspect) if valid else None))
             # The segmenter permits six seconds of signing plus its release dwell.
             while self._positions and time_ms - self._positions[0][0] > 7_000:
@@ -220,22 +254,71 @@ class _LiveWords:
         accepted = None
         status = self._segmenter.status
         if clip is not None:
-            if self.model.face_context is not None:
-                clip = replace(clip, face=face_descriptor(self._positions, clip.start_ms, clip.end_ms))
             self.scored_clip = clip
-            decision = self.model.predict(clip)
-            self._distance = decision.distance
-            self._status = "stable" if decision.label is not None else decision.reason
-            self._until = time_ms + 900
-            if self.diagnostics:
-                limit = (self.model.face_context.limits[decision.candidate] if decision.evidence == "hands_and_face"
-                         else self.model.limit_for(decision.candidate))
-                _LOG.info("live_word %s", json.dumps({"time_ms": time_ms, "start_ms": clip.start_ms,
-                    "end_ms": clip.end_ms, "boundary": self._segmenter.boundary,
-                    "hands": clip.hands, "face_window_available": clip.face is not None, "distance_limit": limit,
-                    "hand_only_vote": asdict(self.model.predict(replace(clip, face=None))) if clip.face is not None else None,
-                    **asdict(decision)},
-                    separators=(",", ":")))
+            self.last_segment_bounds = (clip.start_ms, clip.end_ms)
+            if self.is_body_aware:
+                features = extract_body_aware_features(
+                    list(self._holistic_window), aspect=aspect, start_ms=clip.start_ms, end_ms=clip.end_ms,
+                )
+                decision = self.model.predict_features(features)
+                self.last_decision = decision
+                self.last_confidence = decision.confidence
+                self.last_predicted_word = decision.label or decision.candidate
+                self.last_rejection_reason = None if decision.label is not None else decision.reason
+                self.last_features_status = (
+                    f"ready:{decision.evidence}:active_hands={features.active_hand_count}/{features.hand_count}"
+                    if features is not None else "unusable_features"
+                )
+                self._distance = decision.distance
+                self._status = "stable" if decision.label is not None else decision.reason
+                self._until = time_ms + 1_100
+                if self.diagnostics:
+                    _LOG.info("live_word %s", json.dumps({
+                        "time_ms": time_ms,
+                        "start_ms": clip.start_ms,
+                        "end_ms": clip.end_ms,
+                        "boundary": self._segmenter.boundary,
+                        "hands": clip.hands,
+                        "active_hands": features.active_hand_count if features is not None else 0,
+                        "features_status": self.last_features_status,
+                        "face_coverage": round(features.face_coverage, 3) if features is not None else 0.0,
+                        "body_coverage": round(features.body_coverage, 3) if features is not None else 0.0,
+                        "label": decision.label,
+                        "candidate": decision.candidate,
+                        "confidence": decision.confidence,
+                        "distance": decision.distance,
+                        "runner_up": decision.runner_up,
+                        "runner_up_distance": decision.runner_up_distance,
+                        "ood_distance": decision.ood_distance,
+                        "reason": decision.reason,
+                        "evidence": decision.evidence,
+                        "modalities_used": list(decision.modalities_used),
+                        "channel_probs": decision.channel_probs,
+                        "channel_ood": decision.channel_ood,
+                    }, separators=(",", ":"), allow_nan=False))
+            else:
+                if self.model.face_context is not None:
+                    clip = replace(clip, face=face_descriptor(self._positions, clip.start_ms, clip.end_ms))
+                self.scored_clip = clip
+                decision = self.model.predict(clip)
+                self.last_rejection_reason = None if decision.label is not None else decision.reason
+                self.last_predicted_word = decision.label or decision.candidate
+                self._distance = decision.distance
+                self._status = "stable" if decision.label is not None else decision.reason
+                self._until = time_ms + 900
+                if self.diagnostics:
+                    limit = (self.model.face_context.limits[decision.candidate]
+                             if decision.evidence == "hands_and_face"
+                             else self.model.limit_for(decision.candidate))
+                    _LOG.info("live_word %s", json.dumps({
+                        "time_ms": time_ms, "start_ms": clip.start_ms,
+                        "end_ms": clip.end_ms, "boundary": self._segmenter.boundary,
+                        "hands": clip.hands, "face_window_available": clip.face is not None,
+                        "distance_limit": limit,
+                        "hand_only_vote": (asdict(self.model.predict(replace(clip, face=None)))
+                                           if clip.face is not None else None),
+                        **asdict(decision),
+                    }, separators=(",", ":")))
             if decision.label is not None:
                 if self._segmenter.boundary == "held_after_motion":
                     self._segmenter.confirm_end_hold()
@@ -245,12 +328,67 @@ class _LiveWords:
             self._word = accepted
         elif status == "word_incomplete":
             self._word, self._distance = None, None
+            self.last_rejection_reason = "word_incomplete"
             self._status, self._until = status, time_ms + 900
         elif status not in ("word_ready", "word_wait_release"):
             self._until = -1
         if time_ms <= self._until:
             return self._word, accepted, self._status, self._distance
         return None, accepted, status, None
+
+
+def _build_word_diagnostics(
+    *,
+    hands: tuple[TrackedHand, ...],
+    valid: bool,
+    face_landmarks: FaceLandmarks | None,
+    face_status: str,
+    face_held: bool,
+    upper_body: UpperBodyLandmarks | None,
+    pose_status: str,
+    pose_held: bool,
+    words: _LiveWords,
+    stage_ms: dict[str, float],
+    body_aware_active: bool,
+) -> tuple[str, dict]:
+    hand_status = f"detected:{len(hands)}" if (valid and hands) else ("invalid_frame" if not valid else "no_hands")
+    anchors = {
+        "nose": face_landmarks is not None,
+        "chin": face_landmarks is not None,
+        "mouth_center": face_landmarks is not None,
+        "mouth_corners": face_landmarks is not None,
+        "shoulders": upper_body is not None,
+        "shoulder_midpoint": upper_body is not None,
+        "elbows": bool(upper_body is not None and upper_body.elbows_available),
+        "chest": upper_body is not None,
+        "chest_source": upper_body.chest_source if upper_body is not None else "unavailable",
+    }
+    mode_tag = "Body-aware active" if body_aware_active else "Body-aware degraded"
+    summary = (
+        f"{mode_tag} · Hands {len(hands)} · Face {face_status} · "
+        f"Body {upper_body.chest_source if upper_body is not None else pose_status}"
+    )
+    dec = words.last_decision
+    payload = {
+        "body_aware_active": body_aware_active,
+        "hand_status": hand_status,
+        "face_status": face_status,
+        "face_held": face_held,
+        "pose_status": pose_status,
+        "pose_held": pose_held,
+        "anchors": anchors,
+        "segment_status": words._segmenter.status,
+        "boundary": words._segmenter.boundary,
+        "segment_bounds_ms": words.last_segment_bounds,
+        "features_status": words.last_features_status,
+        "predicted_word": dec.label if dec is not None else words.last_predicted_word,
+        "candidate": dec.candidate if dec is not None else words.last_predicted_word,
+        "confidence": dec.confidence if dec is not None else None,
+        "rejection_reason": words.last_rejection_reason,
+        "modalities_used": list(dec.modalities_used) if dec is not None else [],
+        "stage_ms": stage_ms,
+    }
+    return summary, payload
 
 
 def _vote_fields(decision: PoseDecision | None) -> dict | None:
@@ -354,8 +492,10 @@ def run_live_camera(
             "alphabet_loaded": alphabet is not None, "dynamic_loaded": dynamic is not None,
             "word_loaded": words is not None and words.model is not None, "model_warning": warning,
             "word_model": str(settings.word_model) if words is not None else None,
+            "word_body_aware": bool(words is not None and words.is_body_aware),
             "word_end_hold_requested": settings.word_end_hold,
             "word_body_diagnostics": settings.word_body_diagnostics,
+            "show_landmarks": settings.show_landmarks,
             "minimum_vote_margin": MIN_VOTE_MARGIN, "stabilization": asdict(settings.stabilization),
         }, separators=(",", ":")))
 
@@ -371,8 +511,29 @@ def run_live_camera(
         settings.hand_model, min_detection_confidence=settings.min_detection,
         min_presence_confidence=settings.min_presence, min_tracking_confidence=settings.min_tracking,
     ) as detector, ExitStack() as resources:
-        face_tracker = body_tracker = body_trace = None
-        if words is not None and words.model is not None and words.model.face_context is not None:
+        face_tracker = upper_body_tracker = anchor_stabilizer = body_tracker = body_trace = None
+        body_aware_active = False
+        if words is not None and words.model is not None and words.is_body_aware:
+            degraded = []
+            try:
+                if not FACE_MODEL.is_file() or file_digest(FACE_MODEL) != FACE_MODEL_SHA256:
+                    raise ValueError("Install the pinned face asset in model/assets/README.md.")
+                face_tracker = resources.enter_context(FaceTracker(FACE_MODEL, full_frame_fallback=True))
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as error:
+                degraded.append(f"face tracking ({error})")
+            try:
+                if not POSE_MODEL.is_file() or file_digest(POSE_MODEL) != POSE_SHA256:
+                    raise ValueError("Install the pinned pose asset in model/assets/README.md.")
+                upper_body_tracker = resources.enter_context(UpperBodyTracker(POSE_MODEL))
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as error:
+                degraded.append(f"upper-body tracking ({error})")
+            anchor_stabilizer = AnchorStabilizer()
+            body_aware_active = face_tracker is not None and upper_body_tracker is not None
+            if degraded:
+                msg = f"Body-aware tracking degraded ({'; '.join(degraded)}). Not running full hand+face+body mode."
+                warning = f"{warning} {msg}" if warning else msg
+                _LOG.warning("%s", msg)
+        elif words is not None and words.model is not None and words.model.face_context is not None:
             try:
                 if not FACE_MODEL.is_file() or file_digest(FACE_MODEL) != FACE_MODEL_SHA256:
                     raise ValueError("Install the pinned asset in model/assets/README.md.")
@@ -380,7 +541,7 @@ def run_live_camera(
             except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as error:
                 warning = f"Face tracking unavailable. Using the hand-only word model. {error}"
                 _LOG.warning("%s", warning)
-        if words is not None and words.model is not None and settings.word_body_diagnostics:
+        if words is not None and words.model is not None and not words.is_body_aware and settings.word_body_diagnostics:
             try:
                 if not POSE_MODEL.is_file() or file_digest(POSE_MODEL) != POSE_SHA256:
                     raise ValueError("Install the pinned pose asset in model/assets/README.md.")
@@ -405,31 +566,99 @@ def run_live_camera(
             gap_ms = timestamp_ms - previous_ms if previous_ms >= 0 else None
             emitted = motion_distance = None
             trace = error = prediction = None
+            face_landmarks = upper_body = word_diag = tracking_summary = word_conf = None
             if words is not None:
                 if valid:
                     aspect = image.shape[0] / image.shape[1]
+                t_hand = perf_counter()
                 hands = detector.detect(image, timestamp_ms=timestamp_ms) if valid else ()
+                hand_ms = (perf_counter() - t_hand) * 1000
                 detected_hands = len(hands) if valid else None
-                face = face_tracker.observe(image, timestamp_ms) if face_tracker is not None else None
-                current, accepted, status, motion_distance = words.update(timestamp_ms, hands, aspect, valid=valid, face=face)
-                body_hands, body_summary = (), None
-                if body_tracker is not None:
-                    reference = body_tracker.observe(image, timestamp_ms)
-                    body_hands, body_summary = body_trace.update(timestamp_ms, hands, reference, aspect, words.scored_clip)
-                if settings.diagnostics:
-                    segmenter = words._segmenter
-                    _LOG.info("live_word_frame %s", json.dumps({
-                        "time_ms": timestamp_ms, "frame_gap_ms": gap_ms, "valid_frame": valid,
-                        "track_ids": [h.track_id for h in hands], "detected_hands": detected_hands,
-                        "face_anchor": face is not None, "segment_state": segmenter.status,
-                        "boundary": segmenter.boundary, "reset_reason": segmenter.reset_reason,
-                        "encoding": segmenter.encoding_reason, "scored": words.scored_clip is not None,
-                        "word_status": status, "displayed": current.label if current else None,
-                        "accepted": accepted.label if accepted else None,
-                        "body_status": (body_tracker.status if body_tracker is not None else
-                                        "unavailable" if settings.word_body_diagnostics else "off"),
-                        "body_hands": [asdict(h) for h in body_hands], "body_window": body_summary,
-                    }, separators=(",", ":"), allow_nan=False))
+                if words.is_body_aware:
+                    t_face = perf_counter()
+                    raw_face = (face_tracker.observe_landmarks(image, timestamp_ms)
+                                if (valid and face_tracker is not None) else None)
+                    raw_f_status = (face_tracker.status if (valid and face_tracker is not None) else
+                                    ("invalid_frame" if not valid else "unavailable"))
+                    face_ms = (perf_counter() - t_face) * 1000
+
+                    t_pose = perf_counter()
+                    raw_body = (upper_body_tracker.observe(image, timestamp_ms)
+                                if (valid and upper_body_tracker is not None) else None)
+                    raw_p_status = (upper_body_tracker.status if (valid and upper_body_tracker is not None) else
+                                    ("invalid_frame" if not valid else "unavailable"))
+                    pose_ms = (perf_counter() - t_pose) * 1000
+
+                    shape = image.shape if valid else None
+                    face_landmarks, f_status, f_held = anchor_stabilizer.stabilize_face(
+                        raw_face, raw_f_status, timestamp_ms, shape, valid=valid,
+                    )
+                    upper_body, p_status, p_held = anchor_stabilizer.stabilize_body(
+                        raw_body, raw_p_status, timestamp_ms, shape, valid=valid,
+                    )
+                    face = face_landmarks.anchors if face_landmarks is not None else None
+                    current, accepted, status, motion_distance = words.update(
+                        timestamp_ms, hands, aspect, valid=valid,
+                        face=face, face_landmarks=face_landmarks, upper_body=upper_body,
+                    )
+                    word_conf = (words.last_confidence if (words.last_confidence is not None and timestamp_ms <= words._until)
+                                 else None)
+                    stage_ms = {
+                        "hand_ms": round(hand_ms, 2),
+                        "face_ms": round(face_ms, 2),
+                        "pose_ms": round(pose_ms, 2),
+                    }
+                    tracking_summary, word_diag = _build_word_diagnostics(
+                        hands=hands, valid=valid, face_landmarks=face_landmarks, face_status=f_status,
+                        face_held=f_held, upper_body=upper_body, pose_status=p_status, pose_held=p_held,
+                        words=words, stage_ms=stage_ms, body_aware_active=body_aware_active,
+                    )
+                    if settings.diagnostics:
+                        segmenter = words._segmenter
+                        _LOG.info("live_word_frame %s", json.dumps({
+                            "time_ms": timestamp_ms, "frame_gap_ms": gap_ms, "valid_frame": valid,
+                            "track_ids": [h.track_id for h in hands], "detected_hands": detected_hands,
+                            "face_anchor": face is not None, "face_status": f_status, "face_held": f_held,
+                            "pose_status": p_status, "pose_held": p_held,
+                            "anchors": word_diag["anchors"],
+                            "segment_state": segmenter.status, "boundary": segmenter.boundary,
+                            "reset_reason": segmenter.reset_reason, "encoding": segmenter.encoding_reason,
+                            "scored": words.scored_clip is not None,
+                            "features_status": words.last_features_status,
+                            "word_status": status, "displayed": current.label if current else None,
+                            "accepted": accepted.label if accepted else None,
+                            "predicted_word": word_diag["predicted_word"],
+                            "confidence": word_diag["confidence"],
+                            "rejection_reason": word_diag["rejection_reason"],
+                            "body_status": p_status,
+                            "stage_ms": stage_ms,
+                        }, separators=(",", ":"), allow_nan=False))
+                else:
+                    face = face_tracker.observe(image, timestamp_ms) if face_tracker is not None else None
+                    current, accepted, status, motion_distance = words.update(
+                        timestamp_ms, hands, aspect, valid=valid, face=face,
+                    )
+                    tracking_summary = f"Hand-only fallback (v5) · Hands {len(hands)}"
+                    body_hands, body_summary = (), None
+                    if body_tracker is not None:
+                        reference = body_tracker.observe(image, timestamp_ms)
+                        body_hands, body_summary = body_trace.update(
+                            timestamp_ms, hands, reference, aspect, words.scored_clip,
+                        )
+                    if settings.diagnostics:
+                        segmenter = words._segmenter
+                        _LOG.info("live_word_frame %s", json.dumps({
+                            "time_ms": timestamp_ms, "frame_gap_ms": gap_ms, "valid_frame": valid,
+                            "track_ids": [h.track_id for h in hands], "detected_hands": detected_hands,
+                            "face_anchor": face is not None, "segment_state": segmenter.status,
+                            "boundary": segmenter.boundary, "reset_reason": segmenter.reset_reason,
+                            "encoding": segmenter.encoding_reason, "scored": words.scored_clip is not None,
+                            "word_status": status, "displayed": current.label if current else None,
+                            "accepted": accepted.label if accepted else None,
+                            "body_status": (body_tracker.status if body_tracker is not None else
+                                            "unavailable" if settings.word_body_diagnostics else "off"),
+                            "body_hands": [asdict(h) for h in body_hands], "body_window": body_summary,
+                        }, separators=(",", ":"), allow_nan=False))
             else:
                 trace = LiveFrameTrace() if settings.diagnostics else None
                 prediction, hands, error = observe_classified_frame(
@@ -458,14 +687,25 @@ def run_live_camera(
                     status = "stable"
             label = current.label if current is not None else None
             rendered = _preview_image(image) if valid else None
-            if rendered is not None:
-                draw_hands(rendered, hands)
+            show_overlay = (settings.overlay_visible.is_set()
+                            if settings.overlay_visible is not None else settings.show_landmarks)
+            if rendered is not None and show_overlay:
+                if words is not None and words.is_body_aware:
+                    draw_holistic_overlay(
+                        rendered, hands=hands, face=face_landmarks, upper_body=upper_body,
+                        face_held=f_held, pose_held=p_held, show_links=settings.show_hand_body_links,
+                    )
+                else:
+                    draw_hands(rendered, hands)
             finished = perf_counter()
+            if word_diag is not None:
+                word_diag["stage_ms"]["total_ms"] = round((finished - started) * 1000, 2)
             update = LiveUpdate(
                 rendered, timestamp_ms, detected_hands, label, accepted,
                 status, fps.update(finished) if valid else 0.0, (finished - started) * 1000 if valid else None,
                 prediction, captured_at_ns, current.average_model_score if current is not None else None,
                 supported_labels, warning, emitted, dynamic.note if dynamic is not None else None, motion_distance,
+                body_aware_active, tracking_summary, word_diag, word_conf,
             )
             publish(update)
             if trace is not None and prediction is not None:

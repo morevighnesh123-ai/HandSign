@@ -464,3 +464,36 @@ Fresh paired replay used the same 89 originals and 8,591 source timestamps for b
 | V5 plus torso measurement | 48.16 | 40.86 | 86.15 | 20.76 |
 
 These timings include decoding, hand and face detection, word decisions and the optional pose work. Webcam capture, UI rendering, text logging and startup are outside the measurement. Keep shoulders available as an opt-in diagnostic. Before fitting another model, log timestamped attempts of the four words, then compare a failed attempt and a successful HELLO with the publisher reference and the live boundary. A missing boundary and a scored rejection call for different fixes. [Webcam diagnostic and reproduction commands](../README.md#diagnose-a-word-mode-webcam-attempt)
+
+## Full Hand, Face and Body-Aware Word Model (`word_signs_body_v1`)
+
+### Simultaneous holistic extraction and coverage
+
+Extracting `dataset/processed/words_online_holistic_v1` across all 295 active public clips (23,906 frames) with `FaceTracker` (crop + optional full-frame fallback, 100 ms interval), `UpperBodyTracker` (`min_confidence=0.35`, 120 ms interval, hip-based or shoulder-span chest estimate at 0.50 shoulder spans below shoulder midpoint) and `HandDetector` yielded:
+
+- **Overall:** 19,687 hand frames, 12,268 hand+face frames, 13,602 hand+body frames, and 12,185 hand+face+body frames. On the 89 held-out testing clips (8,085 hand frames): **81.0% face-given-hand**, **83.6% body/chest/elbow-given-hand**, and **81.0% simultaneous hand+face+body coverage**.
+- **By source (test hand frames):** `amrita` 99.6% face / 100% body; `include` 100% face / 100% body; `pes_greetings` 100% face / 100% body; **`emergency_isl` 0.26% face / 13.4% body**. Visual inspection confirms Emergency ISL films closely cropped torsos in front of a black board with heads cropped off the top edge, so face landmarks are genuinely absent there rather than dropped by a detector threshold.
+- **Amortized extraction latency (CPU):** Face 4.58 ms/frame (12.75 ms median per active call), Pose 9.14 ms/frame (35.37 ms median per active call).
+
+### Body-aware features, segmentation, and model
+
+`recognition/word_body_features.py` extracts normalized, mirror-invariant temporal features (`HAND_FEATURE_NAMES` 31, `FACE_FEATURE_NAMES` 24, `BODY_FEATURE_NAMES` 24) while gating out stationary resting hands below the waist (`active_hand_count`): hand-to-chin/mouth/nose/forehead distances normalized by eye span, hand-to-shoulder/midpoint/chest torso coordinates normalized by shoulder width, dwell times near chin/mouth, chest, and above shoulders, trajectory/speed/duration, and two-hand separation and openness asymmetry. `BodyEndPoseHold` fixes the rigid `v5` end-hold failure on `HELP` and two-hand flickers without aborting above 2.0 palm lengths. `BodyAwareWordModel` combines calibrated per-modality logistic experts (`C=0.25`, weights `(1.0, 0.9, 1.1, 1.1)` selected strictly on validation) with per-class OOD prototype gating and cross-modality disagreement checks.
+
+### Held-out testing evaluation: old `v5` vs `word_signs_body_v1`
+
+No testing clips were used for training, threshold calibration, or hyperparameter selection. Live webcam accuracy on your own hardware remains unmeasured offline and requires live validation next.
+
+| Metric (89 testing clips: 69 targets + 20 `OTHER` controls) | `v5` Isolated | `body_v1` Isolated | `v5` Live Replay (standard / held finish) | `body_v1` Live Replay |
+| --- | ---: | ---: | ---: | ---: |
+| Overall accuracy | 50.6% | **93.3%** | 31.5% / — | **86.5%** |
+| Target-word accuracy | 25/69 (36.2%) | **63/69 (91.3%)** | 8/69 (11.6%) / 13/69 (18.8%) | **57/69 (82.6%)** |
+| **HELLO** | 11/26 (42.3%) | **25/26 (96.2%)** | 3/26 (11.5%) | **22/26 (84.6%)** |
+| **THANK YOU** | 5/27 (18.5%) | **27/27 (100.0%)** | 4/27 (14.8%) | **26/27 (96.3%)** |
+| **HELP** | 8/13 (61.5%) | **8/13 (61.5%)** | 0/13 (0.0%) / 5/13 (38.5%) | **7/13 (53.8%)** |
+| **SORRY** | 1/3 (33.3%) | **3/3 (100.0%)** | 1/3 (33.3%) | **2/3 (66.7%)** |
+| Unknown (`OTHER`) false accepts | 0/20 (0.0%) | **0/20 (0.0%)** | 0/20 (0.0%) | **0/20 (0.0%)** |
+
+- **Source-disjoint `pes_greetings` (unseen during training):** 40/40 (100%) isolated, 39/40 (97.5%) live replay (0/20 unknown FAs overall; `v5` missed all 20 PES `THANK YOU` clips).
+- **Participant-disjoint `emergency_isl` (5 held-out participants):** 6/10 target isolated, 7/10 target live replay, 0/10 control false accepts.
+- **Incomplete-sign 60% prefix rejection (69 test clips):** **63/69 (91.3%) withheld** in causal live replay (`THANK YOU`: 5, `HELP`: 1; many `amrita` 60% prefix windows contain full sign strokes before long trailing rest poses).
+- **End-to-end test-media CPU benchmark (89 clips / 8,591 frames):** **19.82 FPS**, **50.46 ms mean** / **44.42 ms median** / **91.50 ms p95** per frame (hand 34.21 ms mean, amortized face 5.01 ms mean across 2,870 calls, amortized pose 10.21 ms mean across 2,246 calls).

@@ -85,14 +85,14 @@ def _displacement(reference: tuple[Palm, ...], current: tuple[Palm, ...]) -> flo
 class RestBoundary:
     """Detect a return to the observed initial rest position after a hand excursion."""
 
-    def __init__(self, *, track_height: bool = False) -> None:
+    def __init__(self, *, track_height: bool = False, require_settled: bool = False) -> None:
         self._reference: tuple[Palm, ...] = ()
         self._anchored = False
         self._anchor_since = 0
         self._away_since: int | None = None
         self._departed = False
         self._returned_since: int | None = None
-        self.height = LoweringBoundary() if track_height else None
+        self.height = LoweringBoundary(require_settled=require_settled) if track_height else None
         self.boundary = "returned_to_rest"
 
     def pause(self) -> None:
@@ -135,17 +135,20 @@ class RestBoundary:
 class LoweringBoundary:
     """Track the highest visible palm even as the other hand enters or leaves."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, require_settled: bool = False) -> None:
+        self._require_settled = require_settled
         self._start: Palm | None = None
         self._highest_y: float | None = None
         self._max_hands = 0
         self._lifted_since: int | None = None
         self._returned_since: int | None = None
+        self._return_anchor: tuple[np.ndarray, float] | None = None
         self._lifted = False
         self.lowered = False
 
     def pause(self) -> None:
         self._lifted_since = self._returned_since = None
+        self._return_anchor = None
 
     def update(self, time_ms: int, palms: tuple[Palm, ...]) -> bool:
         center, scale = min(palms, key=lambda palm: palm[0][1])
@@ -167,8 +170,14 @@ class LoweringBoundary:
         # Require the full observed hand count during the return dwell.
         if not self._lifted or lift > 1 or len(palms) != self._max_hands:
             self._returned_since = None
+            self._return_anchor = None
             return False
-        if self._returned_since is None:
+        if self._require_settled:
+            if self._return_anchor is None or float(np.linalg.norm(center - self._return_anchor[0])) / unit > 0.35:
+                self._return_anchor = (center, unit)
+                self._returned_since = time_ms
+                return False
+        elif self._returned_since is None:
             self._returned_since = time_ms
         return time_ms - self._returned_since >= 240
 
@@ -234,6 +243,94 @@ class EndPoseHold:
             self._away_since = None
         self._finished = self._moved and time_ms - self._since >= 500
         return self._finished
+
+
+class BodyEndPoseHold:
+    """Detect a steady terminal hold after motion without failing on entry movement or brief hand flickers."""
+
+    def __init__(self, *, min_duration_ms: int = 560, min_excursion_palms: float = 0.32,
+                 hold_ms: int = 400, settle_tolerance: float = 0.16) -> None:
+        self._min_duration_ms = min_duration_ms
+        self._min_excursion = min_excursion_palms
+        self._hold_ms = hold_ms
+        self._settle_tolerance = settle_tolerance
+        self._first_ms: int | None = None
+        self._bounds: dict[int, tuple[np.ndarray, np.ndarray, list[float]]] = {}
+        self._moved_since: int | None = None
+        self._moved = False
+        self._hold_ids: tuple[int, ...] = ()
+        self._hold_ref: tuple[np.ndarray, np.ndarray] | None = None
+        self._hold_since = 0
+        self._latched_hold = False
+
+    def pause(self) -> None:
+        self._hold_ids = ()
+        self._hold_ref = None
+        self._latched_hold = False
+
+    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float) -> bool:
+        ordered = sorted(hands, key=lambda h: h.track_id)
+        if not ordered:
+            self.pause()
+            return False
+        palms_and_scales = [_palm(h, aspect) for h in ordered]
+        if any(scale < MIN_PALM_SCALE for _, scale in palms_and_scales):
+            self.pause()
+            return False
+        if self._first_ms is None:
+            self._first_ms = time_ms
+
+        # Track cumulative spatial bounding excursion across any seen track IDs
+        # so starting mid-motion or a brief 1-hand drop never erases motion progress.
+        max_excursion = 0.0
+        for h, (palm_xy, scale) in zip(ordered, palms_and_scales, strict=True):
+            # Track by handedness bucket when confident so track ID reassignments keep continuity.
+            key = (0 if h.observation.handedness == "Left" and (h.observation.handedness_confidence or 0.0) >= 0.65
+                   else 1 if h.observation.handedness == "Right" and (h.observation.handedness_confidence or 0.0) >= 0.65
+                   else 10 + h.track_id)
+            if key not in self._bounds:
+                self._bounds[key] = (palm_xy.copy(), palm_xy.copy(), [scale])
+            else:
+                lo, hi, scales = self._bounds[key]
+                np.minimum(lo, palm_xy, out=lo)
+                np.maximum(hi, palm_xy, out=hi)
+                scales.append(scale)
+            lo, hi, scales = self._bounds[key]
+            med_scale = float(np.median(scales))
+            max_excursion = max(max_excursion, float(np.linalg.norm(hi - lo) / max(med_scale, MIN_PALM_SCALE)))
+
+        if max_excursion >= self._min_excursion:
+            if self._moved_since is None:
+                self._moved_since = time_ms
+            if time_ms - self._moved_since >= 100:
+                self._moved = True
+
+        ids = tuple(h.track_id for h in ordered)
+        sizes = np.array([scale for _, scale in palms_and_scales])
+        poses = np.array([[(h.observation.landmarks[i].x, aspect * h.observation.landmarks[i].y)
+                           for i in (0, *FINGERTIP_IDS)] for h in ordered])
+
+        if ids != self._hold_ids or self._hold_ref is None:
+            self._hold_ids = ids
+            self._hold_ref = (poses, sizes)
+            self._hold_since = time_ms
+            self._latched_hold = False
+            return False
+
+        ref_poses, ref_sizes = self._hold_ref
+        disp = float(np.max(np.median(np.linalg.norm(poses - ref_poses, axis=2), axis=1) / ref_sizes))
+        if disp > self._settle_tolerance:
+            self._hold_ref = (poses, sizes)
+            self._hold_since = time_ms
+            self._latched_hold = False
+            return False
+
+        if (not self._latched_hold and self._moved
+                and time_ms - self._first_ms >= self._min_duration_ms
+                and time_ms - self._hold_since >= self._hold_ms):
+            self._latched_hold = True
+            return True
+        return False
 
 
 def pose_and_path_distance(left: np.ndarray, right: np.ndarray) -> float:
