@@ -13,6 +13,7 @@ from config.settings import HAND_MODEL_PATH
 from dataset.manifest import file_digest
 from hand_tracking.body import POSE_MODEL, POSE_SHA256
 from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256
+from api.tts_bridge import HostTTSManager
 from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL, DynamicModel, LETTERS as DYNAMIC_LETTERS
 from recognition.live_confidence import DIGITS_0_9, load_numbers_v1_model
 from recognition.live_recognition import (
@@ -225,6 +226,8 @@ def collect_capabilities() -> dict[str, object]:
         for digit in range(10)
     ]
 
+    tts_manager = HostTTSManager()
+
     return {
         "engine": "HandSign ISL Studio Backend",
         "python_version": sys.version.split()[0],
@@ -252,5 +255,9 @@ def collect_capabilities() -> dict[str, object]:
         "tts": {
             "browser_speech_recommended": True,
             "host_offline_windows_sapi": sys.platform == "win32",
+            "host_offline_tts": {
+                "supported": tts_manager.supported,
+                "engine": tts_manager.engine,
+            },
         },
     }

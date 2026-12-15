@@ -14,8 +14,10 @@ import {
 } from 'lucide-react';
 import { OpticalApertureSketchSVG } from '../components/StudioDiagrams';
 import { ACCENT_INKS, STUDIO_THEMES } from '../theme/studioTokens';
-import { fetchHostCameras, saveBackendUrl, testBackendHealth } from '../services/apiClient';
+import { saveBackendUrlSync, validateBackendUrl } from '../services/backendConnection';
 import { listBrowserCameras, type BrowserCameraDevice } from '../services/cameraService';
+import { detectPlatform } from '../services/platform';
+import { recognitionEngine } from '../services/recognitionEngine';
 import type {
   AccentId,
   AccentInk,
@@ -71,14 +73,24 @@ export function SettingsScreen({
   const handleTestAndSaveBackend = async (nextUrl: string) => {
     setTestingConn(true);
     setConnStatus(null);
-    const clean = saveBackendUrl(nextUrl);
+    const validation = validateBackendUrl(nextUrl);
+    if (!validation.ok) {
+      setTestingConn(false);
+      setConnStatus(`Invalid URL: ${validation.error}`);
+      addToast(validation.error || 'Invalid backend URL.', 'error');
+      return;
+    }
+    const clean = saveBackendUrlSync(validation.normalized);
     setUrlDraft(clean);
     setSettings((s) => ({ ...s, backendUrl: clean }));
+    if (validation.warning) {
+      addToast(validation.warning, 'warning');
+    }
     try {
       const t0 = performance.now();
-      const health = await testBackendHealth(clean);
+      const health = await recognitionEngine.checkHealth(clean);
       const rtt = Math.round(performance.now() - t0);
-      setConnStatus(`Connected (${health.engine}) · ${rtt} ms RTT`);
+      setConnStatus(`Connected (${health.engine}) · ${rtt} ms RTT · Platform: ${detectPlatform()}`);
       addToast(`Backend verified in ${rtt} ms.`, 'success');
       onBackendChanged();
     } catch (err) {
@@ -93,7 +105,7 @@ export function SettingsScreen({
   const handleProbeHostCameras = async () => {
     setProbingCams(true);
     try {
-      const cams = await fetchHostCameras(settings.backendUrl);
+      const cams = await recognitionEngine.getHostCameras(settings.backendUrl);
       setHostCams(cams);
       addToast(`Found ${cams.length} host camera(s).`, 'info');
     } catch (err) {
@@ -421,7 +433,7 @@ export function SettingsScreen({
                 className={`w-full px-3 py-2 rounded-lg border text-xs ${theme.bgInset}`}
               >
                 <option value="browser">Browser SpeechSynthesis (Works on Mobile &amp; Desktop)</option>
-                <option value="host_windows">Host Windows Offline SAPI (Speaks from PC Speakers)</option>
+                <option value="host_windows">Host OS Offline Speech (Windows SAPI / macOS say / Linux)</option>
               </select>
             </div>
             <div>

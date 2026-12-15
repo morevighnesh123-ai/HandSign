@@ -58,7 +58,7 @@ export async function speakSentenceText(text: string, opts: TtsOptions): Promise
   }
 
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    opts.onError('Browser Web Speech API is unavailable here. Switch Speech Engine to Host Windows SAPI in Settings.');
+    opts.onError('Browser Web Speech API is unavailable here. Switch Speech Engine to Host OS Offline Speech in Settings.');
     return;
   }
 

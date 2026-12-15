@@ -36,28 +36,17 @@ import { LiveTranslateScreen } from './screens/LiveTranslateScreen';
 import { PracticeScreen } from './screens/PracticeScreen';
 import { AlphabetScreen, GestureLibraryScreen, NumbersScreen } from './screens/ReferenceScreens';
 import { SettingsScreen } from './screens/SettingsScreen';
-import {
-  clearSessionRecords,
-  deleteSessionRecord,
-  fetchCapabilities,
-  fetchHostTtsVoices,
-  fetchSessions,
-  getSavedBackendUrl,
-  saveSessionRecord,
-} from './services/apiClient';
+import { getSavedBackendUrl } from './services/backendConnection';
 import {
   captureVideoFrameJpeg,
   openBrowserCamera,
   stopMediaStream,
 } from './services/cameraService';
-import { LiveRecognitionSocket, type SocketConnectionStatus } from './services/liveSocket';
-import {
-  getBrowserVoices,
-  speakSentenceText,
-  stopAllSpeech,
-  togglePauseResumeBrowserSpeech,
-  type TtsStatus,
-} from './services/ttsService';
+import type { SocketConnectionStatus } from './services/liveSocket';
+import { recognitionEngine, type LiveRecognitionConnection } from './services/recognitionEngine';
+import { appStorage, readSyncJson, readSyncStorage } from './services/storage';
+import { resolveTtsAvailability, ttsAdapter } from './services/ttsAdapter';
+import type { TtsStatus } from './services/ttsService';
 import { ACCENT_INKS, STUDIO_THEMES } from './theme/studioTokens';
 import type {
   AccentId,
@@ -105,14 +94,7 @@ const DEFAULT_SETTINGS: StudioSettings = {
 };
 
 function loadSavedJson<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return { ...fallback, ...JSON.parse(raw) };
-  } catch {
-    return fallback;
-  }
+  return readSyncJson(key, fallback);
 }
 
 class StudioErrorBoundary extends React.Component<
@@ -154,13 +136,11 @@ class StudioErrorBoundary extends React.Component<
 export function HandSignStudioApp() {
   // Appearance & Layout State
   const [themeId, setThemeId] = useState<ThemeId>(() => {
-    if (typeof window === 'undefined') return 'obsidian';
-    const raw = window.localStorage.getItem(STORAGE_THEME_KEY) as ThemeId | null;
+    const raw = readSyncStorage(STORAGE_THEME_KEY) as ThemeId | null;
     return raw && raw in STUDIO_THEMES ? raw : 'obsidian';
   });
   const [accentId, setAccentId] = useState<AccentId>(() => {
-    if (typeof window === 'undefined') return 'indigo';
-    const raw = window.localStorage.getItem(STORAGE_ACCENT_KEY) as AccentId | null;
+    const raw = readSyncStorage(STORAGE_ACCENT_KEY) as AccentId | null;
     return raw && raw in ACCENT_INKS ? raw : 'indigo';
   });
   const [settings, setSettings] = useState<StudioSettings>(() => loadSavedJson(STORAGE_SETTINGS_KEY, DEFAULT_SETTINGS));
@@ -190,22 +170,12 @@ export function HandSignStudioApp() {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionsStats, setSessionsStats] = useState({ total_sessions: 0, total_words: 0, total_events: 0 });
-  const [masteredAlphabets, setMasteredAlphabets] = useState<string[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      return JSON.parse(window.localStorage.getItem('handsign_mastered_alpha') || '[]');
-    } catch {
-      return [];
-    }
-  });
-  const [masteredNumbers, setMasteredNumbers] = useState<string[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      return JSON.parse(window.localStorage.getItem('handsign_mastered_nums') || '[]');
-    } catch {
-      return [];
-    }
-  });
+  const [masteredAlphabets, setMasteredAlphabets] = useState<string[]>(() =>
+    readSyncJson<string[]>('handsign_mastered_alpha', [])
+  );
+  const [masteredNumbers, setMasteredNumbers] = useState<string[]>(() =>
+    readSyncJson<string[]>('handsign_mastered_nums', [])
+  );
 
   // Recognition & Camera State
   const [recognitionMode, setRecognitionMode] = useState<RecognitionMode>('alphabet');
@@ -241,7 +211,7 @@ export function HandSignStudioApp() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const framePumpTimerRef = useRef<number | null>(null);
-  const socketRef = useRef<LiveRecognitionSocket | null>(null);
+  const socketRef = useRef<LiveRecognitionConnection | null>(null);
   const lastAcceptedEventSigRef = useRef<string | null>(null);
   const autoSpeakRef = useRef(settings.autoSpeak);
   autoSpeakRef.current = settings.autoSpeak;
@@ -254,48 +224,25 @@ export function HandSignStudioApp() {
   const accentSoft = darkMode ? accent.softDark : accent.softLight;
   const padCard = settings.density === 'compact' ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5';
 
-  // Persist user preferences cleanly
+  // Persist user preferences cleanly via platform storage adapter
   useEffect(() => {
-    try {
-      window.localStorage.setItem(THEME_KEY_SAFE(), themeId);
-    } catch {
-      // Ignore storage failures.
-    }
-    function THEME_KEY_SAFE() {
-      return STORAGE_THEME_KEY;
-    }
+    void appStorage.setItem(STORAGE_THEME_KEY, themeId);
   }, [themeId]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_ACCENT_KEY, accentId);
-    } catch {
-      // Ignore.
-    }
+    void appStorage.setItem(STORAGE_ACCENT_KEY, accentId);
   }, [accentId]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
-    } catch {
-      // Ignore.
-    }
+    void appStorage.setJson(STORAGE_SETTINGS_KEY, settings);
   }, [settings]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem('handsign_mastered_alpha', JSON.stringify(masteredAlphabets));
-    } catch {
-      // Ignore.
-    }
+    void appStorage.setJson('handsign_mastered_alpha', masteredAlphabets);
   }, [masteredAlphabets]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem('handsign_mastered_nums', JSON.stringify(masteredNumbers));
-    } catch {
-      // Ignore.
-    }
+    void appStorage.setJson('handsign_mastered_nums', masteredNumbers);
   }, [masteredNumbers]);
 
   // Capture PWA beforeinstallprompt
@@ -308,19 +255,20 @@ export function HandSignStudioApp() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  // Load real capabilities + sessions from backend
+  // Load real capabilities + sessions from recognition engine adapter
   const loadBackendData = useCallback(async () => {
     try {
       const [caps, sessData] = await Promise.all([
-        fetchCapabilities(settings.backendUrl),
-        fetchSessions(settings.backendUrl),
+        recognitionEngine.getCapabilities(settings.backendUrl),
+        recognitionEngine.listSessions(settings.backendUrl),
       ]);
       setCapabilities(caps);
       setSessions(sessData.sessions);
       setSessionsStats(sessData.stats);
       setBackendError(null);
-      if (caps.tts.host_offline_windows_sapi) {
-        fetchHostTtsVoices(settings.backendUrl)
+      if (resolveTtsAvailability(caps).hostOfflineSupported) {
+        recognitionEngine
+          .getHostTtsVoices(settings.backendUrl)
           .then((res) => setHostVoices(res.voices || []))
           .catch(() => {});
       }
@@ -336,7 +284,7 @@ export function HandSignStudioApp() {
   // Load Browser Voices & cleanup speech on unmount
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const sync = () => setVoices(getBrowserVoices());
+    const sync = () => setVoices(ttsAdapter.getBrowserVoices());
     sync();
     window.speechSynthesis.onvoiceschanged = sync;
     return () => {
@@ -361,7 +309,7 @@ export function HandSignStudioApp() {
   const handleSpeak = useCallback(
     (overrideText?: string) => {
       const target = (overrideText !== undefined ? overrideText : fullComposedText).trim();
-      speakSentenceText(target, {
+      void ttsAdapter.speak(target, {
         engine: settings.ttsEngine,
         rate: settings.speechRate,
         lang: settings.speechLang,
@@ -375,7 +323,7 @@ export function HandSignStudioApp() {
   );
 
   const handleStopSpeech = useCallback(() => {
-    stopAllSpeech(settings.ttsEngine, setTtsStatus, settings.backendUrl);
+    ttsAdapter.stop(settings.ttsEngine, setTtsStatus, settings.backendUrl);
   }, [settings.ttsEngine, settings.backendUrl]);
 
   const appendConfirmedToken = useCallback(
@@ -472,7 +420,7 @@ export function HandSignStudioApp() {
         if (fullscreenVideoRef.current) fullscreenVideoRef.current.srcObject = stream;
       }
 
-      const socket = new LiveRecognitionSocket({
+      const socket = recognitionEngine.createLiveConnection({
         onStatusChange: (status, detail) => {
           setSocketStatus(status);
           if (status === 'error' && detail) {
@@ -688,7 +636,7 @@ export function HandSignStudioApp() {
         const avgConf = confVals.length
           ? Math.round(confVals.reduce((a, b) => a + b, 0) / confVals.length)
           : null;
-        const res = await saveSessionRecord(
+        const res = await recognitionEngine.saveSession(
           {
             mode: overrideMode || recognitionMode,
             text: txt,
@@ -710,7 +658,7 @@ export function HandSignStudioApp() {
   const handleDeleteSession = useCallback(
     async (id: string) => {
       try {
-        await deleteSessionRecord(id, settings.backendUrl);
+        await recognitionEngine.deleteSession(id, settings.backendUrl);
         setSessions((prev) => prev.filter((s) => s.id !== id));
         setSessionsStats((prev) => ({ ...prev, total_sessions: Math.max(0, prev.total_sessions - 1) }));
         addToast('Session deleted.', 'info');
@@ -723,7 +671,7 @@ export function HandSignStudioApp() {
 
   const handleClearAllSessions = useCallback(async () => {
     try {
-      await clearSessionRecords(settings.backendUrl);
+      await recognitionEngine.clearSessions(settings.backendUrl);
       setSessions([]);
       setSessionsStats({ total_sessions: 0, total_words: 0, total_events: 0 });
       addToast('All saved sessions cleared.', 'info');
@@ -1175,7 +1123,7 @@ export function HandSignStudioApp() {
                 onSaveSession: () => handleSaveSession(),
                 ttsStatus,
                 onSpeak: () => handleSpeak(),
-                onPauseResume: () => togglePauseResumeBrowserSpeech(setTtsStatus),
+                onPauseResume: () => ttsAdapter.togglePauseResume(setTtsStatus),
                 onStopSpeech: handleStopSpeech,
                 settings,
                 setSettings,

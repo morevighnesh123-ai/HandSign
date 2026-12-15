@@ -1,4 +1,4 @@
-import { buildWsUrl } from './apiClient';
+import { buildWsUrl } from './backendConnection';
 import type { LivePredictionMessage, RecognitionMode } from '../types/handsign';
 
 export type SocketConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';

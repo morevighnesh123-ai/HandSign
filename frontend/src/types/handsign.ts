@@ -183,6 +183,10 @@ export interface CapabilitiesResponse {
   tts: {
     browser_speech_recommended: boolean;
     host_offline_windows_sapi: boolean;
+    host_offline_tts?: {
+      supported: boolean;
+      engine: string | null;
+    };
   };
 }
 

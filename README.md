@@ -27,10 +27,24 @@ npm run dev     # optional hot-reload dev server at http://localhost:5173
 
 ### Mobile Wi-Fi, Camera Permissions & PWA Install
 
-1. **Connect a phone on the same Wi-Fi network:** Start the backend with `--host 0.0.0.0 --port 8000`. Note the printed LAN IP URL (e.g., `http://192.168.0.101:8000`), open it on your phone browser (or set it under **Settings → Connection**), and tap **Save & Test**.
+1. **Connect a phone on the same Wi-Fi network:** Start the backend with `--host 0.0.0.0 --port 8000`. Note the printed LAN IP URL (e.g., `http://192.168.0.101:8000`), open it on your phone browser (or configure `handsign_backend_url` under **Settings → Connection**), and tap **Save & Test**. On mobile clients, `127.0.0.1` / `localhost` refers to the phone itself and triggers a warning in Settings.
 2. **Browser camera permissions vs HTTPS:** Chrome on Android and Safari on iOS only allow `navigator.mediaDevices.getUserMedia()` on `https://` origins or `localhost`. Over plain `http://LAN-IP:8000`, switch **Settings → Camera → Camera Source** to **Host PC OpenCV Webcam** (streams your laptop webcam cleanly to your phone) OR launch `--web` with `--ssl-certfile` and `--ssl-keyfile` for direct phone-camera capture.
-3. **Installable PWA:** `frontend/public/manifest.webmanifest` and `sw.js` make HandSign installable onto desktop or mobile home screens (**Settings → Connection → Install App** or browser install menu).
-4. **Native Android / iOS readiness:** All recognition inference runs behind clean typed service modules (`frontend/src/services/apiClient.ts`, `liveSocket.ts`, `cameraService.ts`, `ttsService.ts`) decoupled from UI components. Wrapping with Capacitor/Android/iOS still requires native project initialization (`npx cap add android/ios`), native camera frame bridge permissions (`NSCameraUsageDescription` / `AndroidManifest.xml`), and signing/store builds.
+3. **Installable PWA:** `frontend/public/manifest.webmanifest` and `sw.js` make HandSign installable onto desktop or mobile home screens (**Settings → Connection → Install App** or browser install menu). Service-worker registration in [main.tsx](frontend/src/main.tsx) checks [platform.ts](frontend/src/services/platform.ts) and automatically skips in future Capacitor or Tauri native runtimes.
+
+### Cross-Platform Architecture & Environments (Phase 1 Foundation)
+
+- **Python Environments:**
+  - `requirements.txt` — **Full development & PySide6 desktop environment** (includes PySide6 GUI, `scikit-learn` training/evaluation, Streamlit tools, `pytest`, `PyInstaller`).
+  - `requirements-server.txt` — **Lightweight headless inference & Web Studio profile** (`starlette`, `uvicorn`, `websockets`, `python-multipart`, `mediapipe`, `opencv-contrib-python`, `numpy`, plus `av` loaded lazily by `dataset/media.py` only when video uploads are decoded). Runs standalone servers without `PySide6`, `scikit-learn`, `pandas`, `pyarrow`, `scipy`, or `pytest`.
+  - **Future Desktop Packaging (Tauri 2):** Bundle headless `--web` mode via `requirements-server.txt` + PyInstaller sidecar with `--host 127.0.0.1 --port 0`. Look up the OS-assigned port from stdout `HANDSIGN_SERVER_READY {"url":...,"port":...}` in [api/server.py](api/server.py) and inject `window.__HANDSIGN_BACKEND_URL__`. Desktop packaging also requires Rust/Cargo (`rustc`, `cargo`) plus macOS `NSCameraUsageDescription` / Linux WebKitGTK libs.
+- **Cross-Platform Host TTS ([api/tts_bridge.py](api/tts_bridge.py)):** Browser `window.speechSynthesis` runs natively on client devices; Host OS offline speech automatically detects `System.Speech` (Windows), `say` (macOS), or `espeak-ng` / `espeak` / `spd-say` (Linux) cleanly without shell injection or missing-binary crashes.
+- **Frontend Platform Adapter Layer (`frontend/src/services/`):**
+  - `platform.ts`: Detects `'web'`, `'tauri'`, `'capacitor'` via official runtime bridge globals and probes camera/speech/SW capabilities.
+  - `storage.ts`: Async `StorageAdapter` (currently wrapping `localStorage` backward-compatibly while isolating future Capacitor `@capacitor/preferences` / native storage).
+  - `backendConnection.ts`: Centralized URL normalization, validation, loopback warnings, runtime override priority, and HTTP/WebSocket URL builder.
+  - `recognitionEngine.ts`: `RecognitionEngineAdapter` port decoupling React components from HTTP/WebSocket transport for future offline mobile execution.
+  - `ttsAdapter.ts`: Unified browser + cross-platform host TTS wrapper.
+- **Future Capacitor Mobile Notes:** UI components are decoupled from browser assumptions, but native mobile builds still require initializing Capacitor (`@capacitor/core`, `android`/`ios` projects with Android SDK/Xcode), `@capacitor-community/text-to-speech`, and either LAN companion mode or a future Phase 4 TypeScript/MediaPipe offline inference runner.
 
 ## Live Recognition
 
@@ -389,8 +403,9 @@ The automated tests exercise the camera and preview with simulated devices, land
 
 | Location | Responsibility |
 | --- | --- |
-| `main.py` | Parses CLI flags (`--web`, `--live-recognition`, `--recorded-video`) and starts servers or UI. |
-| `api/` | Starlette + Uvicorn REST & WebSocket server powering live landmarks, image/video analysis, sessions, and offline Windows TTS. |
+| `main.py` | Parses CLI flags (`--web --port 0`, `--live-recognition`, `--recorded-video`) and starts servers or UI. |
+| `api/` | Starlette + Uvicorn REST & WebSocket server, dynamic port binding (`server.py`), live landmarks, media analysis, sessions, and cross-platform host TTS (`tts_bridge.py`). |
+| `requirements-server.txt` | Lightweight headless Python server dependency profile excluding PySide6 GUI, Streamlit, scikit-learn, and test dev packages. |
 | `frontend/` | Modular React + TypeScript + Tailwind + PWA studio interface (`frontend/src/services/`, `components/`, `screens/`, `theme/`). |
 | `config/` | Holds application settings and camera defaults. |
 | `camera/` | Owns live webcam capture and camera resource management. |

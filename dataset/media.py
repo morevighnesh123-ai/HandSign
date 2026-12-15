@@ -5,12 +5,25 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-import av
 import cv2
 import numpy as np
 from numpy.typing import NDArray
 
 from video_processing.frames import is_valid_frame
+
+_VIDEO_EXTENSIONS_WITH_AV = ("av", "FFmpegError")
+
+
+def _load_av():
+    """Import PyAV lazily so image and live-camera servers start cleanly without video codecs."""
+    try:
+        import av
+    except ImportError as error:
+        raise MediaError(
+            "missing_dependency",
+            "PyAV ('av') is required to decode uploaded video files. Install requirements-server.txt or requirements.txt.",
+        ) from error
+    return av
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".webp"})
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".avi", ".webm", ".mkv"})
@@ -64,6 +77,8 @@ def _image_frames(path: Path) -> Iterator[OfflineFrame]:
 
 
 def _video_frames(path: Path, on_frame_count: Callable[[int | None], None] | None) -> Iterator[OfflineFrame]:
+    av = _load_av()
+    ffmpeg_error = getattr(av, "FFmpegError", OSError)
     try:
         with av.open(str(path), format=None, options={"err_detect": "explode"}) as container:
             if not container.streams.video:
@@ -103,7 +118,7 @@ def _video_frames(path: Path, on_frame_count: Callable[[int | None], None] | Non
                 raise MediaError("corrupt_video", "Video has no decodable frames.")
             if stream.frames and count < stream.frames:
                 raise MediaError("corrupt_video", f"Decoded {count} frames, header advertises {stream.frames}.")
-    except (av.FFmpegError, OSError, cv2.error) as error:
+    except (ffmpeg_error, OSError, cv2.error) as error:
         raise MediaError("corrupt_video", str(error)) from error
 
 

@@ -1,3 +1,9 @@
+import {
+  buildApiUrl,
+  buildWsUrl,
+  getSavedBackendUrl,
+  saveBackendUrlSync,
+} from './backendConnection';
 import type {
   CapabilitiesResponse,
   ImageAnalysisResponse,
@@ -6,54 +12,10 @@ import type {
   VideoJobStatus,
 } from '../types/handsign';
 
-const STORAGE_KEY_BACKEND = 'handsign_backend_url';
-
-/**
- * Resolve the active Python backend base URL.
- * Empty string means same origin (works in Vite dev proxy AND production `--web` serving).
- */
-export function getSavedBackendUrl(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    return (window.localStorage.getItem(STORAGE_KEY_BACKEND) || '').trim().replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
-}
+export { buildApiUrl, buildWsUrl, getSavedBackendUrl };
 
 export function saveBackendUrl(url: string): string {
-  const normalized = url.trim().replace(/\/+$/, '');
-  if (typeof window !== 'undefined') {
-    try {
-      if (normalized) {
-        window.localStorage.setItem(STORAGE_KEY_BACKEND, normalized);
-      } else {
-        window.localStorage.removeItem(STORAGE_KEY_BACKEND);
-      }
-    } catch {
-      // Ignore storage quota errors in hardened private sessions.
-    }
-  }
-  return normalized;
-}
-
-export function buildApiUrl(path: string, backendOverride?: string): string {
-  const base = (backendOverride !== undefined ? backendOverride : getSavedBackendUrl()).replace(/\/+$/, '');
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  return `${base}${cleanPath}`;
-}
-
-export function buildWsUrl(path: string, backendOverride?: string): string {
-  const base = (backendOverride !== undefined ? backendOverride : getSavedBackendUrl()).replace(/\/+$/, '');
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (base) {
-    if (base.startsWith('https://')) return `wss://${base.slice(8)}${cleanPath}`;
-    if (base.startsWith('http://')) return `ws://${base.slice(7)}${cleanPath}`;
-    return `ws://${base}${cleanPath}`;
-  }
-  if (typeof window === 'undefined') return `ws://127.0.0.1:8000${cleanPath}`;
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}${cleanPath}`;
+  return saveBackendUrlSync(url);
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit, timeoutMs = 15000): Promise<T> {

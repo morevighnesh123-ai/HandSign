@@ -277,7 +277,7 @@ export const SentenceBuilder: React.FC<SentenceBuilderProps> = ({
                 className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${theme.bgCard}`}
               >
                 <option value="browser">Browser SpeechSynthesis (Local Device)</option>
-                <option value="host_windows">Host PC Offline Windows SAPI</option>
+                <option value="host_windows">Host OS Offline Speech (Server Speakers)</option>
               </select>
             </div>
             <div>

@@ -1,0 +1,23 @@
+# Lightweight headless inference & Web Studio server profile for HandSign.
+#
+# Use this profile for:
+#   - Local `--web` server deployments (Windows / macOS / Linux)
+#   - Future Tauri 2 desktop PyInstaller sidecar packaging
+#
+# Use `requirements.txt` instead for full development, dataset preparation,
+# training/evaluation (`scikit-learn`), PySide6 desktop GUI, and `pytest`.
+
+# Web API & real-time WebSocket transport (api/)
+starlette>=1.0,<2
+uvicorn>=0.40,<1
+websockets>=15,<18
+python-multipart>=0.0.20,<1
+
+# Vision tracking & runtime pure-NumPy model execution
+mediapipe>=1.2.3,<2
+opencv-contrib-python>=4.12,<5
+numpy>=2,<3
+
+# Streaming video upload decoding (optional at import time via lazy import;
+# required for POST /api/analyze/video routes)
+av>=16,<18

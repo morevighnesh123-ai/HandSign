@@ -44,7 +44,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--live-recognition", action="store_true", help="Open HandSign on Live Recognition.")
     mode.add_argument("--web", action="store_true", help="Launch the HandSign Studio web backend and UI server.")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address for --web mode (use 0.0.0.0 for LAN mobile access).")
-    parser.add_argument("--port", type=int, default=8000, help="TCP port for --web mode (default: %(default)s).")
+    parser.add_argument("--port", type=int, default=8000, help="TCP port for --web mode (use 0 for OS-assigned free port; default: %(default)s).")
     parser.add_argument("--ssl-certfile", type=Path, help="Optional TLS certificate path for HTTPS mobile webcam support.")
     parser.add_argument("--ssl-keyfile", type=Path, help="Optional TLS private key path for HTTPS mobile webcam support.")
     parser.add_argument("--live-min-support-ms", type=int, default=DEFAULT_STABILIZATION.min_support_ms,
@@ -107,26 +107,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.web:
         try:
-            import uvicorn
-            from api.app import create_app
-            from api.capabilities import discover_lan_ipv4_addresses
+            from api.server import serve_web_app
         except ImportError as error:
             parser.exit(1, f"Web Studio requires uvicorn/starlette from the environment. {error}\n")
         configure_logging(level=LOG_LEVEL, stream=sys.stdout)
-        scheme = "https" if (args.ssl_certfile and args.ssl_keyfile) else "http"
-        lan_ips = discover_lan_ipv4_addresses() if args.host == "0.0.0.0" else []
-        print(f"HandSign Studio Web Server listening on {scheme}://{args.host}:{args.port}")
-        for ip in lan_ips:
-            print(f"  LAN / Mobile URL: {scheme}://{ip}:{args.port}")
-        uvicorn.run(
-            create_app(),
-            host=args.host,
-            port=args.port,
-            ssl_certfile=str(args.ssl_certfile) if args.ssl_certfile else None,
-            ssl_keyfile=str(args.ssl_keyfile) if args.ssl_keyfile else None,
-            log_level="info",
-        )
-        return 0
+        try:
+            return serve_web_app(
+                host=args.host,
+                port=args.port,
+                ssl_certfile=args.ssl_certfile,
+                ssl_keyfile=args.ssl_keyfile,
+            )
+        except ValueError as error:
+            parser.error(str(error))
     if args.live_dynamic_model is not None and not args.live_recognition:
         parser.error("--live-dynamic-model requires --live-recognition.")
     if (args.live_word_model is not None or args.live_mode != "alphabet") and not args.live_recognition:

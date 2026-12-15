@@ -8,12 +8,7 @@ import {
   Square,
   Upload,
 } from 'lucide-react';
-import {
-  analyzeImageFile,
-  cancelVideoAnalysisJob,
-  pollVideoAnalysisJob,
-  startVideoAnalysisJob,
-} from '../services/apiClient';
+import { recognitionEngine } from '../services/recognitionEngine';
 import { ConfidenceBadge } from './ConfidenceBadge';
 import { ConfidenceDotMeterSVG } from './StudioDiagrams';
 import type {
@@ -99,7 +94,7 @@ export function MediaAnalyzerPanel({
     setImgResult(null);
     try {
       const targetRoute = route === 'word' ? 'alphabet' : route;
-      const res = await analyzeImageFile(imgFile, targetRoute, true, backendUrl);
+      const res = await recognitionEngine.analyzeImage(imgFile, targetRoute, true, backendUrl);
       setImgResult(res);
       if (!res.ok) {
         addToast(res.error || 'Image analysis notice.', 'warning');
@@ -117,11 +112,11 @@ export function MediaAnalyzerPanel({
     if (!vidFile) return;
     stopPolling();
     try {
-      const initial = await startVideoAnalysisJob(vidFile, route, backendUrl);
+      const initial = await recognitionEngine.startVideoAnalysis(vidFile, route, backendUrl);
       setVidJob(initial);
       pollTimerRef.current = window.setInterval(async () => {
         try {
-          const next = await pollVideoAnalysisJob(initial.job_id, backendUrl);
+          const next = await recognitionEngine.getVideoJobStatus(initial.job_id, backendUrl);
           setVidJob(next);
           if (['completed', 'cancelled', 'error'].includes(next.status)) {
             stopPolling();
@@ -144,7 +139,7 @@ export function MediaAnalyzerPanel({
   const handleCancelVideo = async () => {
     if (!vidJob) return;
     try {
-      const cancelled = await cancelVideoAnalysisJob(vidJob.job_id, backendUrl);
+      const cancelled = await recognitionEngine.cancelVideoJob(vidJob.job_id, backendUrl);
       setVidJob(cancelled);
       addToast('Cancellation requested.', 'info');
     } catch {

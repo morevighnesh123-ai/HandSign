@@ -21,7 +21,7 @@ from api.capabilities import collect_capabilities, probe_host_cameras
 from api.live_engine import LiveRecognitionSession, LoadedModelsCache, decode_jpeg_or_image_bytes
 from api.media_jobs import VideoJobManager, analyze_uploaded_image_bytes
 from api.session_store import SessionStore
-from api.tts_bridge import WindowsTTSManager
+from api.tts_bridge import HostTTSManager
 from camera.webcam import CameraError, Webcam
 
 
@@ -39,7 +39,7 @@ def create_app(
     models_cache = LoadedModelsCache()
     sessions = SessionStore(session_store_path)
     video_jobs = VideoJobManager()
-    tts = WindowsTTSManager()
+    tts = HostTTSManager()
     dist_dir = static_dist_dir or (Path(__file__).resolve().parent.parent / "frontend" / "dist")
 
     async def health(_request: Request) -> JSONResponse:
@@ -141,7 +141,9 @@ def create_app(
 
     async def tts_voices(_request: Request) -> JSONResponse:
         voices = await asyncio.to_thread(tts.list_voices)
-        return JSONResponse({"supported": tts.supported, "voices": voices, "speaking": tts.is_speaking()})
+        return JSONResponse(
+            {"supported": tts.supported, "engine": tts.engine, "voices": voices, "speaking": tts.is_speaking()}
+        )
 
     async def tts_speak(request: Request) -> JSONResponse:
         body = await request.json()
