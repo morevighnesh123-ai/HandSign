@@ -1,7 +1,7 @@
 """Shoulder, elbow, upper-torso, and chest landmark tracking for Word Mode."""
 
 from dataclasses import dataclass
-from math import hypot, isfinite
+from math import acos, atan2, degrees, hypot, isfinite
 from pathlib import Path
 from time import perf_counter
 from typing import Literal
@@ -96,6 +96,20 @@ class UpperBodyLandmarks:
     reference: BodyReference
     shoulder_confidence: float
     elbows_available: bool
+
+    @property
+    def shoulder_tilt_deg(self) -> float:
+        """Signed shoulder line tilt in degrees relative to horizontal image axis."""
+        ax, ay = self.reference.across
+        return degrees(atan2(ay, ax))
+
+    def left_elbow_angle_deg(self, aspect: float) -> float | None:
+        """Interior bend angle at the left elbow in degrees when shoulder/elbow/wrist exist."""
+        return elbow_angle_deg(self.left_shoulder, self.left_elbow, self.left_wrist, aspect)
+
+    def right_elbow_angle_deg(self, aspect: float) -> float | None:
+        """Interior bend angle at the right elbow in degrees when shoulder/elbow/wrist exist."""
+        return elbow_angle_deg(self.right_shoulder, self.right_elbow, self.right_wrist, aspect)
 
     @classmethod
     def from_mesh(cls, mesh, aspect: float, *, min_confidence: float = 0.35) -> "UpperBodyLandmarks | None":
@@ -221,6 +235,21 @@ class BodyTracker:
         self._task.close()
 
 
+def elbow_angle_deg(
+    shoulder: Point | None, elbow: Point | None, wrist: Point | None, aspect: float,
+) -> float | None:
+    """Compute interior joint angle (degrees) at `elbow` from image-normalized landmarks."""
+    if shoulder is None or elbow is None or wrist is None or not isfinite(aspect) or aspect <= 0:
+        return None
+    ux, uy = shoulder[0] - elbow[0], aspect * (shoulder[1] - elbow[1])
+    vx, vy = wrist[0] - elbow[0], aspect * (wrist[1] - elbow[1])
+    nu, nv = hypot(ux, uy), hypot(vx, vy)
+    if nu < 1e-6 or nv < 1e-6:
+        return None
+    cos_a = max(-1.0, min(1.0, (ux * vx + uy * vy) / (nu * nv)))
+    return float(degrees(acos(cos_a)))
+
+
 class UpperBodyTracker:
     """Simultaneous upper-body tracker for shoulders, elbows, torso frame, and chest reference."""
 
@@ -231,6 +260,7 @@ class UpperBodyTracker:
         interval_ms: int = UPPER_BODY_INTERVAL_MS,
         min_confidence: float = 0.35,
         max_dim: int = 480,
+        static_images: bool = False,
     ):
         import mediapipe as mp
 
@@ -238,9 +268,11 @@ class UpperBodyTracker:
         self._interval_ms = interval_ms
         self._min_confidence = min_confidence
         self._max_dim = max_dim
+        self._static_images = static_images
+        mode = mp.tasks.vision.RunningMode.IMAGE if static_images else mp.tasks.vision.RunningMode.VIDEO
         options = mp.tasks.vision.PoseLandmarkerOptions(
             base_options=mp.tasks.BaseOptions(model_asset_path=str(model), delegate=mp.tasks.BaseOptions.Delegate.CPU),
-            running_mode=mp.tasks.vision.RunningMode.VIDEO,
+            running_mode=mode,
             num_poses=2,
             min_pose_detection_confidence=min_confidence,
             min_pose_presence_confidence=min_confidence,
@@ -261,7 +293,7 @@ class UpperBodyTracker:
             self._latest = None
             self.status = "invalid_frame"
             return None
-        if self._shape == frame.shape and 0 <= time_ms - self._sample_ms < self._interval_ms:
+        if not self._static_images and self._shape == frame.shape and 0 <= time_ms - self._sample_ms < self._interval_ms:
             return self._latest
         self._shape, self._sample_ms = frame.shape, time_ms
         self.calls += 1
@@ -279,7 +311,7 @@ class UpperBodyTracker:
             conversion = (cv2.COLOR_GRAY2RGB if resized.ndim == 2 or resized.shape[2] == 1 else
                           cv2.COLOR_BGRA2RGB if resized.shape[2] == 4 else cv2.COLOR_BGR2RGB)
             image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=cv2.cvtColor(resized, conversion))
-            poses = self._task.detect_for_video(image, time_ms).pose_landmarks
+            poses = (self._task.detect(image) if self._static_images else self._task.detect_for_video(image, time_ms)).pose_landmarks
             if not poses:
                 self.status = "no_pose"
             else:

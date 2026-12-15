@@ -146,13 +146,16 @@ class HolisticTracker:
         full_frame_face_fallback: bool = True,
         verify_hashes: bool = True,
         stagger_pose: bool = True,
+        static_images: bool = False,
     ) -> None:
         self._stack = ExitStack()
+        self._static_images = static_images
         self.hand_detector = self._stack.enter_context(HandDetector(
             hand_model,
             min_detection_confidence=min_detection_confidence,
             min_presence_confidence=min_presence_confidence,
             min_tracking_confidence=min_tracking_confidence,
+            static_images=static_images,
         ))
         self.face_tracker: FaceTracker | None = None
         self.body_tracker: UpperBodyTracker | None = None
@@ -162,7 +165,8 @@ class HolisticTracker:
 
         if face_model.is_file() and (not verify_hashes or file_digest(face_model) == FACE_MODEL_SHA256):
             self.face_tracker = self._stack.enter_context(FaceTracker(
-                face_model, interval_ms=face_interval_ms, full_frame_fallback=full_frame_face_fallback,
+                face_model, interval_ms=0 if static_images else face_interval_ms,
+                full_frame_fallback=full_frame_face_fallback, static_images=static_images,
             ))
             self.face_available = True
         else:
@@ -170,13 +174,14 @@ class HolisticTracker:
 
         if pose_model.is_file() and (not verify_hashes or file_digest(pose_model) == POSE_SHA256):
             self.body_tracker = self._stack.enter_context(UpperBodyTracker(
-                pose_model, interval_ms=pose_interval_ms,
+                pose_model, interval_ms=0 if static_images else pose_interval_ms,
+                static_images=static_images,
             ))
             self.body_available = True
         else:
             self.warnings.append(f"Pose model unavailable or digest mismatch at {pose_model}.")
 
-        self._stabilizer = AnchorStabilizer()
+        self._stabilizer = AnchorStabilizer(max_hold_ms=0 if static_images else MAX_ANCHOR_HOLD_MS)
         self._pose_offset_ms = (pose_interval_ms // 2) if stagger_pose else 0
         self._first_ts: int | None = None
 

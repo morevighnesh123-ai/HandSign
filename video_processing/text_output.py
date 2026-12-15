@@ -15,6 +15,7 @@ except ImportError:
 
 
 _LETTERS = frozenset(ascii_uppercase)
+_DIGITS = frozenset("0123456789")
 
 
 def _windows_speech(parent: QWidget):
@@ -97,6 +98,11 @@ class TextOutput(QWidget):
         letters = "".join(label for label in labels if label in _LETTERS)
         if letters:
             self._edit_end(letters)
+
+    def append_digits(self, labels: Iterable[str]) -> None:
+        digits = "".join(label for label in labels if label in _DIGITS)
+        if digits:
+            self._edit_end(digits)
 
     def append_words(self, labels: Iterable[str]) -> None:
         words = " ".join(part for label in labels if (part := label.strip()))

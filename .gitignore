@@ -26,6 +26,7 @@ dataset/processed/
 
 # Local recognition templates contain participant-derived landmarks.
 model/trained/dynamic_jz*/
+model/trained/static_numbers*/
 model/trained/word_signs*/
 model/assets/face_landmarker.task
 model/assets/pose_landmarker_lite.task

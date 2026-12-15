@@ -5,18 +5,24 @@ from pathlib import Path
 from threading import Event
 
 from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
     QPushButton, QProgressBar, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
 from config.settings import APP_NAME
-from dataset.media import VIDEO_EXTENSIONS
+from dataset.media import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from recognition.hybrid_video_analysis import (
+    HybridVideoAnalysis, VideoAnalysisRoute, analyze_hybrid_video,
+)
+from recognition.image_analysis import ImageAnalysisResult, ImageAnalysisRoute, analyze_image
 from recognition.video_analysis import AnalysisCancelled, AnalysisProgress, VideoAnalysis, analyze_video
-from video_processing.recorded_preview import RecordedPreview, format_time
+from video_processing.recorded_preview import RecordedPreview, VideoSurface, format_time
 
 _FILE_FILTER = "Video files (" + " ".join(f"*{suffix}" for suffix in sorted(VIDEO_EXTENSIONS)) + ")"
+_IMAGE_FILTER = "Image files (" + " ".join(f"*{suffix}" for suffix in sorted(IMAGE_EXTENSIONS)) + ")"
 DESKTOP_STYLE = """
 QWidget#recordedScreen, QWidget#liveScreen, QTabWidget { background: #eef3f2; }
 QWidget { color: #182c2c; }
@@ -98,24 +104,57 @@ def _fill_table(table: QTableWidget, rows: list[tuple[str, ...]]) -> None:
                          + table.horizontalScrollBar().sizeHint().height() + 4)
 
 
+def validate_image(path: Path) -> tuple[Path, int]:
+    """Check a selected local image file before hybrid static analysis."""
+    path = path.absolute()
+    if path.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise ValueError("Choose a JPG, JPEG, PNG, BMP, or WebP image.")
+    if not path.is_file():
+        raise ValueError("This image file is missing or is not a regular file.")
+    with path.open("rb") as stream:
+        if not stream.read(1):
+            raise ValueError("The selected image is empty.")
+    return path, path.stat().st_size
+
+
 class AnalysisWorker(QThread):
     progress = Signal(object)
     completed = Signal(object)
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, path: Path, parent: QWidget) -> None:
+    def __init__(self, path: Path, parent: QWidget, *, route: str = "legacy", is_image: bool = False) -> None:
         super().__init__(parent)
         self.path = path
+        self.route = route
+        self.is_image = is_image
         self.stop_requested = Event()
 
     def run(self) -> None:
         try:
-            result = analyze_video(self.path, on_progress=self.progress.emit, cancelled=self.stop_requested.is_set)
+            if self.is_image:
+                img_route = (
+                    ImageAnalysisRoute.NUMBERS if self.route == "hybrid_numbers"
+                    else ImageAnalysisRoute.LEGACY_STATIC if self.route == "legacy"
+                    else ImageAnalysisRoute.ALPHABET
+                )
+                result = analyze_image(self.path, route=img_route)
+            elif self.route in ("hybrid_alphabet", "hybrid_numbers", "hybrid_word"):
+                vroute = (
+                    VideoAnalysisRoute.NUMBERS if self.route == "hybrid_numbers"
+                    else VideoAnalysisRoute.WORD if self.route == "hybrid_word"
+                    else VideoAnalysisRoute.ALPHABET
+                )
+                result = analyze_hybrid_video(
+                    self.path, route=vroute,
+                    on_progress=self.progress.emit, cancelled=self.stop_requested.is_set,
+                )
+            else:
+                result = analyze_video(self.path, on_progress=self.progress.emit, cancelled=self.stop_requested.is_set)
         except AnalysisCancelled:
             self.cancelled.emit()
         except Exception as error:
-            logging.getLogger(APP_NAME).exception("Recorded-video analysis failed")
+            logging.getLogger(APP_NAME).exception("Recorded-media analysis failed")
             self.failed.emit(str(error) or type(error).__name__)
         else:
             if self.stop_requested.is_set():
@@ -135,23 +174,38 @@ class RecordedVideoWindow(QWidget):
         self.setMinimumSize(520, 480)
         self.setStyleSheet(DESKTOP_STYLE)
         self._path: Path | None = None
+        self._is_image = False
         self._worker: AnalysisWorker | None = None
         self._closing = False
 
         self.choose = QPushButton("Choose video…")
+        self.choose_image = QPushButton("Choose image…")
         self.remove = QPushButton("Remove")
+        self.media_route = QComboBox()
+        self.media_route.setAccessibleName("Analysis model route")
+        self.media_route.addItem("Legacy 8-class Static", "legacy")
+        self.media_route.addItem("Hybrid Alphabet + J/Z", "hybrid_alphabet")
+        self.media_route.addItem("Hybrid Numbers (0–9)", "hybrid_numbers")
+        self.media_route.addItem("Hybrid Word Mode", "hybrid_word")
         self.filename = _label("No video selected", "detail")
         self.file_error = _label(name="error")
         self.file_error.hide()
         self.preview = RecordedPreview(self)
+        self.image_preview = VideoSurface(self)
+        self.image_preview.setAccessibleName("Uploaded image with hybrid landmarks")
+        self.image_preview.hide()
         self.analyse = QPushButton("Analyse Video")
         self.analyse.setObjectName("analyse")
         self.cancel = QPushButton("Cancel analysis")
 
         file_actions = QHBoxLayout()
         file_actions.addWidget(self.choose)
+        file_actions.addWidget(self.choose_image)
         file_actions.addWidget(self.remove)
         file_actions.addStretch()
+        route_row = QHBoxLayout()
+        route_row.addWidget(_label("Mode:", "detail"))
+        route_row.addWidget(self.media_route, 1)
         analysis_actions = QHBoxLayout()
         analysis_actions.addWidget(self.analyse)
         analysis_actions.addWidget(self.cancel)
@@ -161,11 +215,13 @@ class RecordedVideoWindow(QWidget):
         left = QVBoxLayout(left_panel)
         left.setContentsMargins(16, 16, 16, 16)
         left.setSpacing(12)
-        left.addWidget(_label("Video preview", "sectionTitle"))
+        left.addWidget(_label("Media preview", "sectionTitle"))
         left.addLayout(file_actions)
+        left.addLayout(route_row)
         left.addWidget(self.filename)
         left.addWidget(self.file_error)
         left.addWidget(self.preview, 1)
+        left.addWidget(self.image_preview, 1)
         left.addLayout(analysis_actions)
 
         self.status = _label("Choose and analyse a video to see its results.", "detail")
@@ -219,10 +275,11 @@ class RecordedVideoWindow(QWidget):
         body = QVBoxLayout(self)
         body.setContentsMargins(22, 18, 22, 18)
         body.setSpacing(14)
-        body.addWidget(_label("Recorded video analysis", "title"))
+        body.addWidget(_label("Recorded media analysis", "title"))
         body.addWidget(self.panels, 1)
 
         self.choose.clicked.connect(self._choose)
+        self.choose_image.clicked.connect(self._choose_image)
         self.remove.clicked.connect(self._remove)
         self.analyse.clicked.connect(self.start_analysis)
         self.cancel.clicked.connect(self.cancel_analysis)
@@ -240,6 +297,13 @@ class RecordedVideoWindow(QWidget):
         if filename:
             self.select_video(Path(filename))
 
+    def _choose_image(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Choose an image", str(self._path.parent) if self._path else "", _IMAGE_FILTER,
+        )
+        if filename:
+            self.select_image(Path(filename))
+
     def select_video(self, path: Path) -> None:
         if self._worker is not None:
             return
@@ -249,11 +313,44 @@ class RecordedVideoWindow(QWidget):
             self._preview_failed(str(error))
             return
         self._path = path
+        self._is_image = False
+        self.image_preview.clear()
+        self.image_preview.hide()
+        self.preview.show()
+        self.analyse.setText("Analyse Video")
         self.filename.setText(f"{path.name}  ·  {size:,} bytes")
         self.filename.setToolTip(str(path))
         self.file_error.hide()
         self._clear_results("Preview the video, then select Analyse Video.")
         self.preview.set_video(path)
+        self._update_buttons()
+
+    def select_image(self, path: Path) -> None:
+        if self._worker is not None:
+            return
+        try:
+            path, size = validate_image(path)
+            raw = QImage(str(path))
+            if raw.isNull():
+                raise ValueError("Could not decode image for preview.")
+        except (OSError, ValueError) as error:
+            self._preview_failed(str(error))
+            return
+        self._path = path
+        self._is_image = True
+        self.preview.set_video(None)
+        self.preview.hide()
+        self.image_preview.show()
+        self.image_preview.show_image(raw)
+        if self.media_route.currentData() == "legacy":
+            idx = self.media_route.findData("hybrid_alphabet")
+            if idx >= 0:
+                self.media_route.setCurrentIndex(idx)
+        self.analyse.setText("Analyse Image")
+        self.filename.setText(f"{path.name}  ·  {size:,} bytes (image)")
+        self.filename.setToolTip(str(path))
+        self.file_error.hide()
+        self._clear_results("Preview the image, then select Analyse Image.")
         self._update_buttons()
 
     def _preview_failed(self, message: str) -> None:
@@ -262,11 +359,16 @@ class RecordedVideoWindow(QWidget):
 
     def _remove(self) -> None:
         self._path = None
+        self._is_image = False
         self.preview.set_video(None)
+        self.preview.show()
+        self.image_preview.clear()
+        self.image_preview.hide()
+        self.analyse.setText("Analyse Video")
         self.filename.setText("No video selected")
         self.filename.setToolTip("")
         self.file_error.hide()
-        self._clear_results("Choose and analyse a video to see its results.")
+        self._clear_results("Choose and analyse a video or image to see its results.")
         self._update_buttons()
 
     def _clear_results(self, status: str) -> None:
@@ -276,21 +378,26 @@ class RecordedVideoWindow(QWidget):
 
     def _update_buttons(self, *_args) -> None:
         busy = self._worker is not None
-        self.choose.setText("Replace video…" if self._path else "Choose video…")
+        self.choose.setText("Replace video…" if self._path and not self._is_image else "Choose video…")
         self.choose.setEnabled(not busy)
+        self.choose_image.setEnabled(not busy)
+        self.media_route.setEnabled(not busy)
         self.remove.setEnabled(bool(self._path) and not busy)
-        self.analyse.setEnabled(bool(self._path) and self.preview.ready and not busy)
+        ready = bool(self._path) and (self._is_image or self.preview.ready)
+        self.analyse.setEnabled(ready and not busy)
         self.cancel.setVisible(busy)
         self.cancel.setEnabled(busy and not self._worker.stop_requested.is_set())
 
     def start_analysis(self) -> None:
-        if self._worker is not None or self._path is None or not self.preview.ready:
+        ready = bool(self._path) and (self._is_image or self.preview.ready)
+        if self._worker is not None or not ready:
             return
-        self._clear_results("Opening the video for analysis…")
+        self._clear_results("Analysing uploaded image…" if self._is_image else "Opening the video for analysis…")
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
         self.progress.show()
-        worker = self._worker = AnalysisWorker(self._path, self)
+        route = str(self.media_route.currentData() or "legacy")
+        worker = self._worker = AnalysisWorker(self._path, self, route=route, is_image=self._is_image)
         worker.progress.connect(self._show_progress)
         worker.completed.connect(self._show_result)
         worker.failed.connect(self._show_error)
@@ -320,9 +427,15 @@ class RecordedVideoWindow(QWidget):
             self.progress.setTextVisible(False)
             self.status.setText(f"{count} · {progress.decoded_frames:,} decoded")
 
-    def _show_result(self, result: VideoAnalysis) -> None:
+    def _show_result(self, result) -> None:
         if self._worker.stop_requested.is_set():
             self._show_cancelled()
+            return
+        if isinstance(result, ImageAnalysisResult):
+            self._show_image_result(result)
+            return
+        if isinstance(result, HybridVideoAnalysis):
+            self._show_hybrid_video_result(result)
             return
         self.status.setText("Analysis complete." if result.complete else "Analysis stopped. Showing partial results.")
         if result.errors:
@@ -356,6 +469,90 @@ class RecordedVideoWindow(QWidget):
             f"Total frames decoded: {result.decoded_frames:,}   ·   Processed: {result.processed_frames:,}\n"
             f"Frames with detected hands: {result.frames_with_detected_hands:,}\n"
             f"Recognized events: {len(labels):,}"
+        )
+        self.results.show()
+
+    def _show_image_result(self, result: ImageAnalysisResult) -> None:
+        self.status.setText("Image analysis complete.")
+        dec = result.decision
+        conf_txt = f"{dec.confidence:.1%}" if dec.confidence is not None else "—"
+        self.sequence.setText(f"{dec.display_label}  [{dec.state.value}]  ({conf_txt})")
+        if result.annotated_bgr is not None:
+            bgr = result.annotated_bgr
+            h, w = bgr.shape[:2]
+            qimg = QImage(bgr.data, w, h, bgr.strides[0], QImage.Format.Format_BGR888).copy()
+            self.image_preview.show_image(qimg)
+        runner_txt = (
+            f"Runner-up: {dec.runner_up} ({dec.runner_up_confidence:.1%})"
+            if dec.runner_up and dec.runner_up_confidence is not None else "Runner-up: —"
+        )
+        mods = ", ".join(result.modalities_used) or "none"
+        notes = "\n".join(f"• {note}" for note in result.context_limitations) if result.context_limitations else "Full context visible."
+        self.description.setText(
+            f"State: {dec.state.value} · Candidate: {dec.candidate or '—'} · Confidence: {conf_txt} · "
+            f"Margin: {dec.margin:.3f} · {runner_txt}\n"
+            f"Route: {result.route} · Modalities: {mods} · Reason: {dec.reason}\n{notes}"
+        )
+        _fill_table(self.events, [
+            (
+                f"{dec.display_label} [{dec.state.value}]",
+                "still",
+                "still",
+                "—",
+                f"{conf_txt} ({mods})",
+            )
+        ])
+        _fill_table(self.intervals, [
+            ("—", "—", msg) for msg in result.context_limitations
+        ])
+        self.summary.setText(
+            f"Image size: {result.width}x{result.height} · Hands: {result.detected_hands} · "
+            f"Upper body: {'yes' if result.body_detected else 'no'} ({result.chest_source or 'none'}) · "
+            f"Face: {'yes' if result.face_detected else 'no'}\n"
+            f"Timing: {result.total_ms:.1f} ms (detect {result.detection_ms:.1f}, feat {result.feature_ms:.1f}, infer {result.inference_ms:.1f})"
+        )
+        self.results.show()
+
+    def _show_hybrid_video_result(self, result: HybridVideoAnalysis) -> None:
+        self.status.setText("Analysis complete." if result.complete else "Analysis stopped. Showing partial results.")
+        if result.errors:
+            first = next((issue for issue in result.errors if issue.fatal), result.errors[0])
+            self.error.setText(f"{first.message} ({len(result.errors)} processing issue(s))")
+            self.error.show()
+        conf_labels = list(result.confirmed_sequence)
+        tent_labels = [f"{ev.candidate}? ({ev.confidence:.0%})" for ev in result.tentative_events if ev.candidate and ev.confidence is not None]
+        if conf_labels:
+            headline = " → ".join(conf_labels)
+            if tent_labels:
+                headline += f"  (tentative: {', '.join(tent_labels)})"
+            self.sequence.setText(headline)
+        elif tent_labels:
+            self.sequence.setText(f"Tentative only: {', '.join(tent_labels)}")
+        else:
+            self.sequence.setText("No stable signs detected")
+        self.description.setText(
+            f"Hybrid route: {result.route} · Confirmed signs: {len(conf_labels)} · "
+            f"Tentative segments: {len(result.tentative_events)}"
+        )
+        _fill_table(self.events, [
+            (
+                f"{ev.candidate or ev.label or '—'} [{ev.state.value}]",
+                format_time(ev.start_ms, precise=True),
+                format_time(ev.end_ms, precise=True),
+                f"{ev.duration_ms / 1000:.3f} s",
+                f"{ev.confidence:.2f} · {'+'.join(ev.modalities_used) or 'none'}" if ev.confidence is not None else "—",
+            )
+            for ev in result.events
+        ])
+        _fill_table(self.intervals, [
+            (format_time(ev.start_ms, precise=True), format_time(ev.end_ms, precise=True), f"{ev.state.value}: {ev.reason}")
+            for ev in result.events if ev.state.value != "CONFIRMED"
+        ])
+        duration = format_time(result.duration_ms, precise=True)
+        self.summary.setText(
+            f"Video duration: {duration} · Decoded frames: {result.decoded_frames:,} · Processed: {result.processed_frames:,}\n"
+            f"Coverage — Hands: {result.frames_with_hands:,} · Body: {result.frames_with_body:,} · Face: {result.frames_with_face:,}\n"
+            f"Avg frame latency: {result.avg_frame_ms:.2f} ms"
         )
         self.results.show()
 

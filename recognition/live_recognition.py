@@ -30,7 +30,12 @@ from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256, FaceAnchors, FaceL
 from hand_tracking.holistic import AnchorStabilizer
 from hand_tracking.landmarks import TrackedHand
 from hand_tracking.visualization import draw_hands, draw_holistic_overlay
+from recognition.confidence_state import ConfidenceDecision, RecognitionState, TemporalConfidenceAccumulator
 from recognition.dynamic_jz import LETTERS as MOTION_LETTERS, DynamicModel, MotionSegmenter
+from recognition.hybrid_features import TemporalHybridTracker, extract_hybrid_observation
+from recognition.live_confidence import (
+    dynamic_motion_confidence, load_numbers_v1_model, static_pose_confidence, word_confidence_decision,
+)
 from recognition.live_models import LiveVocabulary, classify_live_pose, load_alphabet_model, vocabulary_hand_counts
 from recognition.pose_rejection import MIN_VOTE_MARGIN
 from recognition.prediction import LiveFrameTrace, PoseDecision
@@ -103,6 +108,7 @@ class LiveCameraSettings:
     show_landmarks: bool = True
     show_hand_body_links: bool = True
     overlay_visible: Event | None = None
+    enable_hybrid_tracking: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +133,14 @@ class LiveUpdate:
     tracking_summary: str | None = None
     word_diagnostics: dict | None = None
     confidence: float | None = None
+    confidence_state: str | None = None
+    confidence_score: float | None = None
+    candidate_label: str | None = None
+    runner_up_label: str | None = None
+    confidence_margin: float | None = None
+    rejection_reason: str | None = None
+    promotion_progress: float | None = None
+    hybrid_modalities: tuple[str, ...] | None = None
 
     @property
     def accepted_events(self) -> tuple[SignEvent, ...]:
@@ -240,6 +254,7 @@ class _LiveWords:
         self.last_confidence: float | None = None
         self.last_rejection_reason: str | None = None
         self.last_predicted_word: str | None = None
+        self.last_confidence_decision: ConfidenceDecision | None = None
 
     def update(
         self,
@@ -276,6 +291,7 @@ class _LiveWords:
                 )
                 decision = self.model.predict_features(features)
                 self.last_decision = decision
+                self.last_confidence_decision = word_confidence_decision(decision, self.model)
                 self.last_confidence = decision.confidence
                 self.last_predicted_word = decision.label or decision.candidate
                 self.last_rejection_reason = None if decision.label is not None else decision.reason
@@ -343,11 +359,13 @@ class _LiveWords:
         elif status == "word_incomplete":
             self._word, self._distance = None, None
             self.last_rejection_reason = "word_incomplete"
+            self.last_confidence_decision = word_confidence_decision(None, self.model, fallback_status="word_incomplete")
             self._status, self._until = status, time_ms + 900
         elif status not in ("word_ready", "word_wait_release"):
             self._until = -1
         if time_ms <= self._until:
             return self._word, accepted, self._status, self._distance
+        self.last_confidence_decision = word_confidence_decision(None, self.model, fallback_status=status) if self.model is not None else None
         return None, accepted, status, None
 
 
@@ -490,11 +508,17 @@ def run_live_camera(
         words = _LiveWords(word_model, settings.diagnostics, end_hold=settings.word_end_hold)
         supported_labels = word_model.labels if word_model is not None else ()
     else:
+        numbers_v1 = None
         try:
             legacy = load_static_sign_model(MODEL_PATH)
         except (OSError, ValueError) as error:
             raise ValueError(f"Could not load the eight-class model at {MODEL_PATH}. {error}") from error
-        if settings.vocabulary is not LiveVocabulary.NUMBERS:
+        if settings.vocabulary is LiveVocabulary.NUMBERS:
+            try:
+                numbers_v1 = load_numbers_v1_model()
+            except (OSError, ValueError) as error:
+                warning = f"0–9 digit model unavailable; using fallback 1–5 digits. {error}"
+        else:
             alphabet_path = settings.alphabet_model or ALPHABET_MODEL_PATH
             try:
                 alphabet = load_alphabet_model(alphabet_path)
@@ -506,11 +530,26 @@ def run_live_camera(
                 except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
                     warning = (f"J/Z motion model unavailable at {settings.dynamic_model}. "
                                f"Run train-dynamic with confirmed webcam sessions. {error}") + (f" {warning}" if warning else "")
-        counts = vocabulary_hand_counts(settings.vocabulary, alphabet_ready=alphabet is not None)
+        counts = vocabulary_hand_counts(
+            settings.vocabulary,
+            alphabet_ready=alphabet is not None,
+            numbers_0_9_ready=numbers_v1 is not None,
+        )
         supported_labels = tuple(counts)
-        classify = partial(classify_live_pose, legacy=legacy, alphabet=alphabet, vocabulary=settings.vocabulary,
-                           minimum_score=settings.stabilization.min_model_score)
+        raw_classify = partial(
+            classify_live_pose, legacy=legacy, alphabet=alphabet, vocabulary=settings.vocabulary,
+            minimum_score=settings.stabilization.min_model_score, numbers_v1=numbers_v1,
+        )
+        last_pose_holder: list[PoseDecision | None] = [None]
+
+        def classify(frame_feat, *, trace=None):
+            dec = raw_classify(frame_feat, trace=trace)
+            last_pose_holder[0] = dec
+            return dec
+
         stabilizer = LiveSignStabilizer(settings.stabilization, hand_counts=counts)
+        conf_accumulator = TemporalConfidenceAccumulator()
+        hybrid_temp = TemporalHybridTracker()
         extractor = FeatureExtractor()
 
     if settings.diagnostics:
@@ -543,6 +582,7 @@ def run_live_camera(
     ) as detector, ExitStack() as resources:
         face_tracker = upper_body_tracker = anchor_stabilizer = body_tracker = body_trace = None
         body_aware_active = False
+        f_held = p_held = False
         if words is not None and words.model is not None and words.is_body_aware:
             degraded = []
             try:
@@ -595,7 +635,7 @@ def run_live_camera(
                 raise CameraError("The camera stopped providing frames. Check its connection and try Start Camera again.")
             gap_ms = timestamp_ms - previous_ms if previous_ms >= 0 else None
             emitted = motion_distance = None
-            trace = error = prediction = None
+            trace = error = prediction = conf_dec = hybrid_mods = None
             face_landmarks = upper_body = word_diag = tracking_summary = word_conf = None
             if words is not None:
                 if valid:
@@ -631,6 +671,7 @@ def run_live_camera(
                         timestamp_ms, hands, aspect, valid=valid,
                         face=face, face_landmarks=face_landmarks, upper_body=upper_body,
                     )
+                    conf_dec = words.last_confidence_decision
                     word_conf = (words.last_confidence if (words.last_confidence is not None and timestamp_ms <= words._until)
                                  else None)
                     stage_ms = {
@@ -642,6 +683,13 @@ def run_live_camera(
                         hands=hands, valid=valid, face_landmarks=face_landmarks, face_status=f_status,
                         face_held=f_held, upper_body=upper_body, pose_status=p_status, pose_held=p_held,
                         words=words, stage_ms=stage_ms, body_aware_active=body_aware_active,
+                    )
+                    hybrid_mods = tuple(
+                        m for m, ok_flag in (
+                            ("hands", bool(hands)),
+                            ("face", face_landmarks is not None),
+                            ("body", upper_body is not None),
+                        ) if ok_flag
                     )
                     if settings.diagnostics:
                         segmenter = words._segmenter
@@ -698,6 +746,30 @@ def run_live_camera(
                             "body_hands": [asdict(h) for h in body_hands], "body_window": body_summary,
                         }, separators=(",", ":"), allow_nan=False))
             else:
+                if words is None and settings.enable_hybrid_tracking:
+                    if anchor_stabilizer is None:
+                        anchor_stabilizer = AnchorStabilizer()
+                    if face_tracker is None and FACE_MODEL.is_file() and file_digest(FACE_MODEL) == FACE_MODEL_SHA256:
+                        try:
+                            face_tracker = resources.enter_context(FaceTracker(full_frame_fallback=True))
+                        except (ImportError, OSError, ValueError, RuntimeError):
+                            face_tracker = None
+                    if upper_body_tracker is None and POSE_MODEL.is_file() and file_digest(POSE_MODEL) == POSE_SHA256:
+                        try:
+                            upper_body_tracker = resources.enter_context(UpperBodyTracker(POSE_MODEL))
+                        except (ImportError, OSError, ValueError, RuntimeError):
+                            upper_body_tracker = None
+                    if valid and face_tracker is not None and anchor_stabilizer is not None:
+                        rf = face_tracker.observe_landmarks(image, timestamp_ms)
+                        face_landmarks, _, f_held = anchor_stabilizer.stabilize_face(
+                            rf, face_tracker.status, timestamp_ms, image.shape, valid=True,
+                        )
+                    if valid and upper_body_tracker is not None and anchor_stabilizer is not None:
+                        rb = upper_body_tracker.observe(image, timestamp_ms)
+                        upper_body, _, p_held = anchor_stabilizer.stabilize_body(
+                            rb, upper_body_tracker.status, timestamp_ms, image.shape, valid=True,
+                        )
+                last_pose_holder[0] = None
                 trace = LiveFrameTrace() if settings.diagnostics else None
                 prediction, hands, error = observe_classified_frame(
                     OfflineFrame(image, frame_index, timestamp_ms, None, None, "monotonic"),
@@ -710,7 +782,13 @@ def run_live_camera(
                                    vocabulary=settings.vocabulary.value,
                                    stabilization_status=stabilizer.stabilization_status)
                     raise HandTrackingError(error.message)
-                accepted = stabilizer.update(prediction)
+                raw_conf_dec = static_pose_confidence(
+                    last_pose_holder[0], vocabulary=settings.vocabulary, status=prediction.status,
+                )
+                conf_dec, promoted_ev = conf_accumulator.update(
+                    timestamp_ms, raw_conf_dec, detected_hands=len(hands),
+                )
+                accepted = stabilizer.update(prediction) or promoted_ev
                 current = accepted or stabilizer.current_event
                 if dynamic is not None:
                     if valid:
@@ -719,18 +797,44 @@ def run_live_camera(
                     accepted = emitted[-1] if emitted else None
                     if current is not None and current.label in MOTION_LETTERS:
                         motion_distance = dynamic.distance
+                    if dynamic.last_decision is not None and dynamic.last_decision.label is not None:
+                        conf_dec = dynamic_motion_confidence(dynamic.last_decision, dynamic.model)
                 status = prediction.status
                 detected_hands = prediction.detected_hands
                 if current is not None and (
-                    current.label in MOTION_LETTERS or status == "predicted" and prediction.predicted_label == current.label
+                    current.label in MOTION_LETTERS
+                    or (status == "predicted" and prediction.predicted_label == current.label)
+                    or conf_dec.reason == "tentative_promoted"
                 ):
                     status = "stable"
+                    if conf_dec.state is not RecognitionState.CONFIRMED:
+                        conf_dec = ConfidenceDecision(
+                            state=RecognitionState.CONFIRMED,
+                            label=current.label,
+                            candidate=current.label,
+                            confidence=conf_dec.confidence or current.average_model_score,
+                            raw_score=conf_dec.raw_score,
+                            runner_up=conf_dec.runner_up,
+                            runner_up_confidence=conf_dec.runner_up_confidence,
+                            margin=conf_dec.margin,
+                            reason="confirmed",
+                            promotion_progress=1.0,
+                        )
+                if valid:
+                    hybrid_temp.update(timestamp_ms, hands, body=upper_body, face=face_landmarks, aspect=image.shape[0] / image.shape[1])
+                hybrid_mods = tuple(
+                    m for m, flag in (
+                        ("hands", bool(hands)),
+                        ("body", upper_body is not None),
+                        ("face", face_landmarks is not None),
+                    ) if flag
+                )
             label = current.label if current is not None else None
             rendered = _preview_image(image) if valid else None
             show_overlay = (settings.overlay_visible.is_set()
                             if settings.overlay_visible is not None else settings.show_landmarks)
             if rendered is not None and show_overlay:
-                if words is not None and words.is_body_aware:
+                if (words is not None and words.is_body_aware) or face_landmarks is not None or upper_body is not None:
                     draw_holistic_overlay(
                         rendered, hands=hands, face=face_landmarks, upper_body=upper_body,
                         face_held=f_held, pose_held=p_held, show_links=settings.show_hand_body_links,
@@ -746,6 +850,14 @@ def run_live_camera(
                 prediction, captured_at_ns, current.average_model_score if current is not None else None,
                 supported_labels, warning, emitted, dynamic.note if dynamic is not None else None, motion_distance,
                 body_aware_active, tracking_summary, word_diag, word_conf,
+                conf_dec.state.value if conf_dec is not None else None,
+                conf_dec.confidence if conf_dec is not None else None,
+                conf_dec.candidate if conf_dec is not None else None,
+                conf_dec.runner_up if conf_dec is not None else None,
+                conf_dec.margin if conf_dec is not None else None,
+                conf_dec.reason if conf_dec is not None else None,
+                conf_dec.promotion_progress if conf_dec is not None else None,
+                hybrid_mods,
             )
             publish(update)
             if trace is not None and prediction is not None:

@@ -30,7 +30,14 @@ class LiveVocabulary(StrEnum):
                 or (self is LiveVocabulary.NUMBERS and label.isdigit()))
 
 
-def vocabulary_hand_counts(vocabulary: LiveVocabulary, *, alphabet_ready: bool) -> dict[str, tuple[int, ...]]:
+def vocabulary_hand_counts(
+    vocabulary: LiveVocabulary,
+    *,
+    alphabet_ready: bool,
+    numbers_0_9_ready: bool = False,
+) -> dict[str, tuple[int, ...]]:
+    if vocabulary is LiveVocabulary.NUMBERS and numbers_0_9_ready:
+        return {str(d): (1,) for d in range(10)}
     counts = LIVE_EVIDENCE_HAND_COUNTS if alphabet_ready else STATIC_EVIDENCE_HAND_COUNTS
     return {label: allowed for label, allowed in counts.items() if vocabulary.includes(label)}
 
@@ -45,6 +52,7 @@ def load_alphabet_model(path: Path) -> StaticClassifier:
 def classify_live_pose(
     frame: FrameFeatures, *, legacy: StaticClassifier, alphabet: StaticClassifier | None,
     vocabulary: LiveVocabulary, minimum_score: float, trace: LiveFrameTrace | None = None,
+    numbers_v1: StaticClassifier | None = None,
 ) -> PoseDecision:
     """Check a single geometry vector against the applicable models for this session."""
     if trace is not None:
@@ -56,7 +64,39 @@ def classify_live_pose(
         if len({hand.position for hand in frame.hands}) == len(frame.hands):
             ordered = sorted(frame.hands, key=lambda hand: hand.position)
             trace.feature_slot_track_ids = tuple(hand.hand_id for hand in ordered)
+        if vocabulary is LiveVocabulary.NUMBERS and numbers_v1 is not None:
+            trace.stage = "numbers_prediction"
+            n_vote = numbers_v1.predict(TWO_HAND_COLUMNS, values)
+            if len(frame.hands) != 1:
+                num_rej, num_mar = "incompatible_hand_count", vote_margin(n_vote)
+            elif n_vote.label in {"1", "2", "3", "4", "5"}:
+                num_rej, num_mar = rejection_reason(frame, n_vote)
+            else:
+                num_mar = vote_margin(n_vote)
+                num_rej = "ambiguous_model_vote" if num_mar < MIN_VOTE_MARGIN else None
+            num_dec = PoseDecision(n_vote, num_rej, num_mar)
+            floor = max(0.72, minimum_score)
+            if num_dec.rejection is None and not floor <= num_dec.score <= 1:
+                num_dec = replace(num_dec, rejection="low_model_score")
+            trace.legacy = num_dec
+            trace.alphabet_status = "skipped_numbers_only"
+            trace.routed_model = "numbers" if num_dec.rejection is None else None
+            return num_dec
         trace.stage = "legacy_prediction"
+    if vocabulary is LiveVocabulary.NUMBERS and numbers_v1 is not None:
+        n_vote = numbers_v1.predict(TWO_HAND_COLUMNS, values)
+        if len(frame.hands) != 1:
+            num_rej, num_mar = "incompatible_hand_count", vote_margin(n_vote)
+        elif n_vote.label in {"1", "2", "3", "4", "5"}:
+            num_rej, num_mar = rejection_reason(frame, n_vote)
+        else:
+            num_mar = vote_margin(n_vote)
+            num_rej = "ambiguous_model_vote" if num_mar < MIN_VOTE_MARGIN else None
+        num_dec = PoseDecision(n_vote, num_rej, num_mar)
+        floor = max(0.72, minimum_score)
+        if num_dec.rejection is None and not floor <= num_dec.score <= 1:
+            num_dec = replace(num_dec, rejection="low_model_score")
+        return num_dec
     vote = legacy.predict(TWO_HAND_COLUMNS, values)
     rejection, margin = rejection_reason(frame, vote)
     existing = PoseDecision(vote, rejection, margin)

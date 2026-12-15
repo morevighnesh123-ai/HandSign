@@ -1,7 +1,7 @@
 """Geometric face landmarks in the same unmirrored image coordinate system as the hands."""
 
 from dataclasses import dataclass
-from math import dist, isfinite
+from math import atan2, degrees, dist, isfinite
 from pathlib import Path
 from time import perf_counter
 
@@ -95,6 +95,15 @@ class FaceLandmarks:
     def chin(self) -> Point:
         return self.anchors.chin
 
+    @property
+    def head_tilt_deg(self) -> float:
+        """Signed inter-ocular roll angle in image coordinates."""
+        dx = self.eye_b[0] - self.eye_a[0]
+        dy = self.eye_b[1] - self.eye_a[1]
+        if dx < 0:
+            dx, dy = -dx, -dy
+        return float(degrees(atan2(dy, dx)))
+
     @classmethod
     def from_mesh(cls, mesh, roi=(0., 0., 1., 1.)) -> "FaceLandmarks | None":
         anchors = FaceAnchors.from_mesh(mesh, roi)
@@ -133,6 +142,7 @@ class FaceTracker:
         *,
         interval_ms: int = FACE_INTERVAL_MS,
         full_frame_fallback: bool = False,
+        static_images: bool = False,
     ):
         import mediapipe as mp
 
@@ -140,9 +150,11 @@ class FaceTracker:
         self._model_path = model
         self._interval_ms = interval_ms
         self._full_frame_fallback = full_frame_fallback
+        self._static_images = static_images
+        mode = mp.tasks.vision.RunningMode.IMAGE if static_images else mp.tasks.vision.RunningMode.VIDEO
         options = mp.tasks.vision.FaceLandmarkerOptions(
             base_options=mp.tasks.BaseOptions(model_asset_path=str(model), delegate=mp.tasks.BaseOptions.Delegate.CPU),
-            running_mode=mp.tasks.vision.RunningMode.VIDEO, num_faces=2,
+            running_mode=mode, num_faces=2,
         )
         self._task = mp.tasks.vision.FaceLandmarker.create_from_options(options)
         self._fallback_task = None
@@ -193,7 +205,7 @@ class FaceTracker:
             self.status = "invalid_frame"
             return None
         interval = getattr(self, "_interval_ms", FACE_INTERVAL_MS)
-        if frame.shape == self._shape and 0 <= timestamp_ms - self._sample_ms < interval:
+        if not getattr(self, "_static_images", False) and frame.shape == self._shape and 0 <= timestamp_ms - self._sample_ms < interval:
             return self._face
         self._shape, self._sample_ms = frame.shape, timestamp_ms
         self.calls += 1
@@ -214,7 +226,11 @@ class FaceTracker:
             if factor < 1:
                 cropped = cv2.resize(cropped, (max(1, round(crop_w * factor)), max(1, round(crop_h * factor))),
                                      interpolation=cv2.INTER_AREA)
-            faces = self._task.detect_for_video(self._to_image(cropped), timestamp_ms).face_landmarks
+            faces = (
+                self._task.detect(self._to_image(cropped))
+                if getattr(self, "_static_images", False)
+                else self._task.detect_for_video(self._to_image(cropped), timestamp_ms)
+            ).face_landmarks
             if len(faces) == 1:
                 landmarks = FaceLandmarks.from_mesh(faces[0], roi)
                 if landmarks is not None:

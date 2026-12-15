@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from recognition.live_models import LiveVocabulary, vocabulary_hand_counts
 from recognition.live_recognition import LiveCameraSettings, LiveMode, LiveUpdate, run_live_camera
 from recognition.live_validation import TrialCapture
-from recognition.sign_events import STATIC_EVIDENCE_HAND_COUNTS
+from recognition.sign_events import LIVE_EVIDENCE_HAND_COUNTS, STATIC_EVIDENCE_HAND_COUNTS
 from video_processing.live_validation_panel import ValidationPanel
 from video_processing.recorded_preview import VideoSurface
 from video_processing.recorded_video_window import DESKTOP_STYLE, _label
@@ -108,9 +108,10 @@ class LiveRecognitionWindow(QWidget):
         super().__init__()
         self.setObjectName("liveScreen")
         self.setStyleSheet(DESKTOP_STYLE)
-        self.settings = settings
+        self.settings = replace(settings, enable_hybrid_tracking=True)
         self._worker: LiveWorker | None = None
         self._has_error = False
+        self._tentative_candidate: str | None = None
         self.start = QPushButton("Start Camera")
         self.start.setObjectName("startCamera")
         self.stop = QPushButton("Stop Camera")
@@ -128,22 +129,31 @@ class LiveRecognitionWindow(QWidget):
         self.preview = VideoSurface(self)
         self.preview.setAccessibleName("Webcam preview with hand landmarks")
         self.metrics = _label("Detected hands: —    ·    Processing FPS: —", "detail")
+        self.confidence_badge = _label("Confidence State: —", "detail")
+        self.confidence_badge.setAccessibleName("Confidence state")
+        self.accept_tentative = QPushButton("Accept Tentative")
+        self.accept_tentative.setAccessibleName("Accept tentative prediction")
+        self.accept_tentative.setEnabled(False)
+        self.accept_tentative.clicked.connect(self._accept_tentative)
 
         left_panel = QFrame()
         left_panel.setObjectName("panel")
         left = QVBoxLayout(left_panel)
         left.setContentsMargins(16, 16, 16, 16)
+        left.setSpacing(10)
         left.addWidget(_label("Webcam preview", "sectionTitle"))
         left.addWidget(self.connection)
         left.addWidget(self.error)
         left.addWidget(self.model_warning)
         left.addWidget(self.word_mode_status)
         left.addWidget(self.preview, 1)
+        left.addWidget(self.confidence_badge)
         left.addWidget(self.metrics)
         controls = QHBoxLayout()
         controls.addWidget(self.start)
         controls.addWidget(self.stop)
         controls.addWidget(self.toggle_landmarks)
+        controls.addWidget(self.accept_tentative)
         controls.addStretch()
         left.addLayout(controls)
 
@@ -358,17 +368,58 @@ class LiveRecognitionWindow(QWidget):
         if not word_mode:
             self.motion_status.setText(update.motion_note or self.motion_hint)
         display_state = update.display_state
+        if not word_mode and worker.settings.vocabulary is LiveVocabulary.NUMBERS and accepted:
+            self.text_output.append_digits(accepted)
+
+        conf_state = update.confidence_state
+        if conf_state is None:
+            conf_state = "CONFIRMED" if display_state in ("stable", "holding") else (
+                "UNKNOWN" if update.status in ("incompatible_hand_count", "unsupported_pose", "outside_selected_vocabulary", "word_control_match")
+                else "UNCERTAIN"
+            )
+        cand = update.candidate_label or label
+        cscore = update.confidence_score if update.confidence_score is not None else (
+            update.confidence if update.confidence is not None else score
+        )
+        score_pct = f"{cscore:.0%}" if cscore is not None else "—"
+        if conf_state == "TENTATIVE" and cand:
+            self._tentative_candidate = cand
+            self.accept_tentative.setText(f"Accept Tentative ({cand})")
+            self.accept_tentative.setEnabled(True)
+            self.confidence_badge.setStyleSheet("color: #9a5b00; font-weight: 650;")
+            self.confidence_badge.setText(f"Prediction: {cand}  ·  Confidence: {score_pct}  ·  Status: TENTATIVE")
+            if display_state not in ("stable", "holding"):
+                self.current.setText(f"{cand} (?)")
+        else:
+            self._tentative_candidate = None
+            self.accept_tentative.setText("Accept Tentative")
+            self.accept_tentative.setEnabled(False)
+            if conf_state == "CONFIRMED" and (cand or label):
+                self.confidence_badge.setStyleSheet("color: #105e55; font-weight: 650;")
+                self.confidence_badge.setText(f"Prediction: {label or cand}  ·  Confidence: {score_pct}  ·  Status: CONFIRMED")
+            elif conf_state == "UNKNOWN":
+                self.confidence_badge.setStyleSheet("color: #9b2d25; font-weight: 600;")
+                self.confidence_badge.setText("Status: UNKNOWN · Unknown sign")
+            else:
+                self.confidence_badge.setStyleSheet("color: #455c59;")
+                self.confidence_badge.setText("Status: UNCERTAIN · Uncertain sign")
+
         if display_state == "stable":
             self.recognition_status.setText("Word accepted" if word_mode else "Stable sign accepted")
         elif display_state == "holding":
             self.recognition_status.setText("Holding last stable sign")
+        elif conf_state == "TENTATIVE" and cand:
+            runner_txt = f" (vs {update.runner_up_label})" if update.runner_up_label else ""
+            self.recognition_status.setText(f"Tentative candidate: {cand} ({score_pct}){runner_txt} — hold steady or accept manually")
+        elif conf_state == "UNKNOWN" and update.status not in _UNCERTAIN:
+            self.recognition_status.setText("Unknown sign")
         else:
-            reason_text = _UNCERTAIN.get(update.status, "Unrecognized")
+            reason_text = _UNCERTAIN.get(update.status, "Uncertain sign")
             if word_mode and update.word_diagnostics and update.word_diagnostics.get("rejection_reason") == update.status:
-                cand = update.word_diagnostics.get("candidate")
-                conf = update.word_diagnostics.get("confidence")
-                if cand and conf is not None:
-                    reason_text += f" ({cand} {conf:.2f})"
+                wcand = update.word_diagnostics.get("candidate")
+                wconf = update.word_diagnostics.get("confidence")
+                if wcand and wconf is not None:
+                    reason_text += f" ({wcand} {wconf:.2f})"
             self.recognition_status.setText(reason_text)
         if worker.settings.diagnostics:
             self.diagnostics_summary.setVisible(True)
@@ -433,7 +484,28 @@ class LiveRecognitionWindow(QWidget):
         self.stop.setEnabled(False)
         self.vocabulary.setEnabled(True)
         self.mode_selector.setEnabled(True)
+        self._tentative_candidate = None
+        self.accept_tentative.setText("Accept Tentative")
+        self.accept_tentative.setEnabled(False)
+        self.confidence_badge.setStyleSheet("")
+        self.confidence_badge.setText("Confidence State: —")
         self.idle.emit()
+
+    def _accept_tentative(self) -> None:
+        cand = self._tentative_candidate
+        if not cand:
+            return
+        worker = self._worker
+        is_word = (worker.settings.mode if worker is not None else self.mode_selector.currentData()) == LiveMode.WORD
+        vocab = worker.settings.vocabulary if worker is not None else self.vocabulary.currentData()
+        if is_word:
+            self.text_output.append_words((cand,))
+        elif vocab == LiveVocabulary.NUMBERS or cand in "0123456789":
+            self.text_output.append_digits((cand,))
+        else:
+            self.text_output.append_letters((cand,))
+        self._tentative_candidate = None
+        self.accept_tentative.setEnabled(False)
 
     def resizeEvent(self, event) -> None:
         self.panels.setOrientation(Qt.Orientation.Horizontal if event.size().width() >= 760 else Qt.Orientation.Vertical)

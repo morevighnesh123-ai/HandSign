@@ -54,6 +54,18 @@ Run `.\.venv\Scripts\python.exe -B .\main.py --live-recognition --live-diagnosti
 
 - **Verified status & measured speeds:** Automated and offline held-out evaluations cover all 26 `A–Z` routes (`static_alphabet_v2`: `97.71%` raw held-out testing / `0.998 ms` per prediction; `W` `Letters only` frame routing lifted `38.5% -> 48.6%` with `0` false accepts after validation calibration at `0.55`), `dynamic_jz_v1` (`96.30%` overall held-out / `0.195–0.226 ms`), `word_signs_body_v3` (`75.8%` overall / `71.7%` target isolated, `0.805` Macro F1, `0/18` unknown false accepts across 15 words; **93.4%** / **82.9%** preserved via instant `--live-word-model .\model\trained\word_signs_body_v2` rollback; `28.34 CPU FPS` offline media), Sentence Builder (`0.049–0.089 ms`), offline Windows `winrt` speech (`101.78 ms` first-call dispatch / `13.60 ms` subsequent), and a brief hardware webcam `Webcam(0)` capture smoke test (`30.5 FPS` Alphabet / `27.2 FPS` reported, `18.70 ms` median latency body-aware `v3` Word Mode with clean release). Live human-signer webcam accuracy across all `A–Z` and 15 words still requires your manual rehearsal above.
 
+## Hybrid Recognition, 0–9 Numbers & 4-State Confidence (Iteration 7)
+
+HandSign now uses a modular `hybrid_v1` landmark + feature architecture (`recognition/hybrid_features.py`) and a controlled 4-state confidence layer (`recognition/confidence_state.py`) across Live Recognition, Uploaded Image Analysis, and Uploaded Video Analysis:
+
+- **Confidence States:**
+  - `CONFIRMED`: clears calibrated score and top-two margin thresholds -> displayed cleanly and appended to **Sentence builder**.
+  - `TENTATIVE`: bounded candidate just below the confirmation floor with a clear margin -> shown in amber with confidence % and **Accept Tentative** manual button (never auto-appended unless promoted by `TemporalConfidenceAccumulator`).
+  - `UNCERTAIN`: low score or ambiguous top-two candidates -> displays `"Uncertain sign"` without forcing a guess.
+  - `UNKNOWN`: control-class match, out-of-distribution pose, or wrong hand count -> displays `"Unknown sign"` cleanly.
+- **Number Recognition (`0–9`):** Selecting **Numbers only** loads `model/trained/static_numbers_v1` (trained on 173 CC-BY-4.0 Multimodal ISL v2 photos across all 10 digits `0–9`, `100.0%` 5-fold group CV accuracy) and appends confirmed digits into **Sentence builder**.
+- **Uploaded Image & Hybrid Video Analysis (`--recorded-video`):** Click **Choose image…** for single-frame hybrid landmark visualization (`Hands + Body + Face + Reference Links`), 4-state confidence, and honest crop/single-image `J/Z` limitation notices, or select **Hybrid Alphabet + J/Z**, **Hybrid Numbers (0–9)**, or **Hybrid Word Mode** for streaming video analysis. See [Hybrid & 4-state findings](reports/hybrid_confidence_findings.md).
+
 ## Train Word Mode from public ISL videos
 
 The starter vocabulary is **HELLO**, **THANK YOU**, **HELP**, and **SORRY**. The importer fetches only selected INCLUDE and Amrita SLR v1 ZIP members, reuses verified cached clips, and saves one timestamped landmark sequence per eligible video. The original media stays available for review. Both sources are CC BY 4.0. [Dataset findings and split limitations](reports/word_dataset_findings.md)

@@ -1,0 +1,1008 @@
+{
+  "alphabet_and_jz": {
+    "dynamic_jz_v1": {
+      "four_state_testing": {
+        "confirmed_accuracy": 1.0,
+        "confirmed_coverage": 0.6666666666666666,
+        "confirmed_plus_tentative_accuracy": 1.0,
+        "confirmed_plus_tentative_coverage": 0.6666666666666666,
+        "counts_in_vocab": {
+          "CONFIRMED": 2,
+          "TENTATIVE": 0,
+          "UNCERTAIN": 0,
+          "UNKNOWN": 1
+        },
+        "in_vocab_samples": 3,
+        "missed_rate_in_vocab": 0.3333333333333333,
+        "oov_false_acceptance_confirmed_rate": 0.0196078431372549,
+        "oov_false_tentative_rate": 0.0196078431372549,
+        "oov_samples": 51,
+        "tentative_accuracy": null,
+        "tentative_coverage": 0.0,
+        "total_samples": 54,
+        "unknown_sign_rejection_rate": 0.9607843137254902
+      }
+    },
+    "static_alphabet_v2": {
+      "four_state_testing": {
+        "confirmed_accuracy": 0.9969932347782511,
+        "confirmed_coverage": 0.8689309819290224,
+        "confirmed_plus_tentative_accuracy": 0.9959734722880151,
+        "confirmed_plus_tentative_coverage": 0.9192249074678859,
+        "counts_in_vocab": {
+          "CONFIRMED": 3991,
+          "TENTATIVE": 231,
+          "UNCERTAIN": 225,
+          "UNKNOWN": 146
+        },
+        "in_vocab_samples": 4593,
+        "missed_rate_in_vocab": 0.08077509253211408,
+        "oov_false_acceptance_confirmed_rate": null,
+        "oov_false_tentative_rate": null,
+        "oov_samples": 0,
+        "tentative_accuracy": 0.9783549783549783,
+        "tentative_coverage": 0.050293925538863485,
+        "total_samples": 4593,
+        "unknown_sign_rejection_rate": null
+      },
+      "inference_ms_per_frame": 1.26
+    }
+  },
+  "numbers_0_9": {
+    "classes": [
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9"
+    ],
+    "four_state_oof_and_oov": {
+      "confirmed_accuracy": 1.0,
+      "confirmed_coverage": 0.930635838150289,
+      "confirmed_plus_tentative_accuracy": 1.0,
+      "confirmed_plus_tentative_coverage": 1.0,
+      "counts_in_vocab": {
+        "CONFIRMED": 161,
+        "TENTATIVE": 12,
+        "UNCERTAIN": 0,
+        "UNKNOWN": 0
+      },
+      "in_vocab_samples": 173,
+      "missed_rate_in_vocab": 0.0,
+      "oov_false_acceptance_confirmed_rate": 0.05384615384615385,
+      "oov_false_tentative_rate": 0.19230769230769232,
+      "oov_samples": 260,
+      "tentative_accuracy": 1.0,
+      "tentative_coverage": 0.06936416184971098,
+      "total_samples": 433,
+      "unknown_sign_rejection_rate": 0.7538461538461538
+    },
+    "hand_only": {
+      "accuracy": 1.0,
+      "confusion_labels": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "confusion_matrix": [
+        [
+          20,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          15,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          19,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          17,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          20,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          14,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          20,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          16
+        ]
+      ],
+      "macro_f1": 1.0,
+      "per_class": {
+        "0": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "1": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 15.0
+        },
+        "2": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        },
+        "3": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        },
+        "4": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 19.0
+        },
+        "5": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 17.0
+        },
+        "6": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "7": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 14.0
+        },
+        "8": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "9": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        }
+      }
+    },
+    "hand_plus_body": {
+      "accuracy": 1.0,
+      "confusion_labels": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "confusion_matrix": [
+        [
+          20,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          15,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          19,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          17,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          20,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          14,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          20,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          16
+        ]
+      ],
+      "macro_f1": 1.0,
+      "per_class": {
+        "0": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "1": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 15.0
+        },
+        "2": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        },
+        "3": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        },
+        "4": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 19.0
+        },
+        "5": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 17.0
+        },
+        "6": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "7": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 14.0
+        },
+        "8": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "9": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        }
+      }
+    },
+    "hand_plus_body_plus_face": {
+      "accuracy": 1.0,
+      "confusion_labels": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "confusion_matrix": [
+        [
+          20,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          15,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          19,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          17,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          20,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          14,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          20,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          16
+        ]
+      ],
+      "macro_f1": 1.0,
+      "per_class": {
+        "0": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "1": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 15.0
+        },
+        "2": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        },
+        "3": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        },
+        "4": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 19.0
+        },
+        "5": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 17.0
+        },
+        "6": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "7": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 14.0
+        },
+        "8": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 20.0
+        },
+        "9": {
+          "f1-score": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16.0
+        }
+      }
+    },
+    "holistic_coverage": {
+      "body_detected": 52,
+      "face_detected": 2,
+      "total": 173
+    },
+    "model_version": "static_numbers_v1",
+    "total_usable": 173,
+    "unique_groups": 98
+  },
+  "word_mode": {
+    "word_signs_body_v2": {
+      "testing_clips": 89,
+      "variants": {
+        "hand_only": {
+          "isolated": {
+            "four_state": {
+              "confirmed_accuracy": 0.9830508474576272,
+              "confirmed_coverage": 0.7763157894736842,
+              "confirmed_plus_tentative_accuracy": 0.9054054054054054,
+              "confirmed_plus_tentative_coverage": 0.9736842105263158,
+              "counts_in_vocab": {
+                "CONFIRMED": 59,
+                "TENTATIVE": 15,
+                "UNCERTAIN": 1,
+                "UNKNOWN": 1
+              },
+              "in_vocab_samples": 76,
+              "missed_rate_in_vocab": 0.02631578947368421,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 13,
+              "tentative_accuracy": 0.6,
+              "tentative_coverage": 0.19736842105263158,
+              "total_samples": 89,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.797752808988764
+          },
+          "live_replay": {
+            "four_state": {
+              "confirmed_accuracy": 0.98,
+              "confirmed_coverage": 0.6578947368421053,
+              "confirmed_plus_tentative_accuracy": 0.9076923076923077,
+              "confirmed_plus_tentative_coverage": 0.8552631578947368,
+              "counts_in_vocab": {
+                "CONFIRMED": 50,
+                "TENTATIVE": 15,
+                "UNCERTAIN": 3,
+                "UNKNOWN": 8
+              },
+              "in_vocab_samples": 76,
+              "missed_rate_in_vocab": 0.14473684210526316,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 13,
+              "tentative_accuracy": 0.6666666666666666,
+              "tentative_coverage": 0.19736842105263158,
+              "total_samples": 89,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.6966292134831461
+          }
+        },
+        "hand_plus_body": {
+          "isolated": {
+            "four_state": {
+              "confirmed_accuracy": 0.9859154929577465,
+              "confirmed_coverage": 0.9342105263157895,
+              "confirmed_plus_tentative_accuracy": 0.9866666666666667,
+              "confirmed_plus_tentative_coverage": 0.9868421052631579,
+              "counts_in_vocab": {
+                "CONFIRMED": 71,
+                "TENTATIVE": 4,
+                "UNCERTAIN": 1,
+                "UNKNOWN": 0
+              },
+              "in_vocab_samples": 76,
+              "missed_rate_in_vocab": 0.013157894736842105,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 13,
+              "tentative_accuracy": 1.0,
+              "tentative_coverage": 0.05263157894736842,
+              "total_samples": 89,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.9325842696629213
+          },
+          "live_replay": {
+            "four_state": {
+              "confirmed_accuracy": 0.9836065573770492,
+              "confirmed_coverage": 0.8026315789473685,
+              "confirmed_plus_tentative_accuracy": 0.9852941176470589,
+              "confirmed_plus_tentative_coverage": 0.8947368421052632,
+              "counts_in_vocab": {
+                "CONFIRMED": 61,
+                "TENTATIVE": 7,
+                "UNCERTAIN": 0,
+                "UNKNOWN": 8
+              },
+              "in_vocab_samples": 76,
+              "missed_rate_in_vocab": 0.10526315789473684,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 13,
+              "tentative_accuracy": 1.0,
+              "tentative_coverage": 0.09210526315789473,
+              "total_samples": 89,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.8202247191011236
+          }
+        },
+        "hand_plus_body_plus_face": {
+          "isolated": {
+            "four_state": {
+              "confirmed_accuracy": 1.0,
+              "confirmed_coverage": 0.9342105263157895,
+              "confirmed_plus_tentative_accuracy": 0.9868421052631579,
+              "confirmed_plus_tentative_coverage": 1.0,
+              "counts_in_vocab": {
+                "CONFIRMED": 71,
+                "TENTATIVE": 5,
+                "UNCERTAIN": 0,
+                "UNKNOWN": 0
+              },
+              "in_vocab_samples": 76,
+              "missed_rate_in_vocab": 0.0,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 13,
+              "tentative_accuracy": 0.8,
+              "tentative_coverage": 0.06578947368421052,
+              "total_samples": 89,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.9438202247191011
+          },
+          "live_replay": {
+            "four_state": {
+              "confirmed_accuracy": 1.0,
+              "confirmed_coverage": 0.8026315789473685,
+              "confirmed_plus_tentative_accuracy": 0.9846153846153847,
+              "confirmed_plus_tentative_coverage": 0.8552631578947368,
+              "counts_in_vocab": {
+                "CONFIRMED": 61,
+                "TENTATIVE": 4,
+                "UNCERTAIN": 3,
+                "UNKNOWN": 8
+              },
+              "in_vocab_samples": 76,
+              "missed_rate_in_vocab": 0.14473684210526316,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 13,
+              "tentative_accuracy": 0.75,
+              "tentative_coverage": 0.05263157894736842,
+              "total_samples": 89,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.8314606741573034
+          }
+        }
+      },
+      "vocabulary_size": 6
+    },
+    "word_signs_body_v3": {
+      "testing_clips": 124,
+      "variants": {
+        "hand_only": {
+          "isolated": {
+            "four_state": {
+              "confirmed_accuracy": 0.9054054054054054,
+              "confirmed_coverage": 0.6981132075471698,
+              "confirmed_plus_tentative_accuracy": 0.8636363636363636,
+              "confirmed_plus_tentative_coverage": 0.8301886792452831,
+              "counts_in_vocab": {
+                "CONFIRMED": 74,
+                "TENTATIVE": 14,
+                "UNCERTAIN": 2,
+                "UNKNOWN": 16
+              },
+              "in_vocab_samples": 106,
+              "missed_rate_in_vocab": 0.16981132075471697,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 18,
+              "tentative_accuracy": 0.6428571428571429,
+              "tentative_coverage": 0.1320754716981132,
+              "total_samples": 124,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.6854838709677419
+          },
+          "live_replay": {
+            "four_state": {
+              "confirmed_accuracy": 0.8769230769230769,
+              "confirmed_coverage": 0.6132075471698113,
+              "confirmed_plus_tentative_accuracy": 0.881578947368421,
+              "confirmed_plus_tentative_coverage": 0.7169811320754716,
+              "counts_in_vocab": {
+                "CONFIRMED": 65,
+                "TENTATIVE": 11,
+                "UNCERTAIN": 3,
+                "UNKNOWN": 27
+              },
+              "in_vocab_samples": 106,
+              "missed_rate_in_vocab": 0.2830188679245283,
+              "oov_false_acceptance_confirmed_rate": 0.05555555555555555,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 18,
+              "tentative_accuracy": 0.9090909090909091,
+              "tentative_coverage": 0.10377358490566038,
+              "total_samples": 124,
+              "unknown_sign_rejection_rate": 0.9444444444444444
+            },
+            "raw_binary_accuracy": 0.5967741935483871
+          }
+        },
+        "hand_plus_body": {
+          "isolated": {
+            "four_state": {
+              "confirmed_accuracy": 0.9726027397260274,
+              "confirmed_coverage": 0.6886792452830188,
+              "confirmed_plus_tentative_accuracy": 0.9545454545454546,
+              "confirmed_plus_tentative_coverage": 0.8301886792452831,
+              "counts_in_vocab": {
+                "CONFIRMED": 73,
+                "TENTATIVE": 15,
+                "UNCERTAIN": 9,
+                "UNKNOWN": 9
+              },
+              "in_vocab_samples": 106,
+              "missed_rate_in_vocab": 0.16981132075471697,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.05555555555555555,
+              "oov_samples": 18,
+              "tentative_accuracy": 0.8666666666666667,
+              "tentative_coverage": 0.14150943396226415,
+              "total_samples": 124,
+              "unknown_sign_rejection_rate": 0.9444444444444444
+            },
+            "raw_binary_accuracy": 0.717741935483871
+          },
+          "live_replay": {
+            "four_state": {
+              "confirmed_accuracy": 0.9836065573770492,
+              "confirmed_coverage": 0.5754716981132075,
+              "confirmed_plus_tentative_accuracy": 0.9512195121951219,
+              "confirmed_plus_tentative_coverage": 0.7735849056603774,
+              "counts_in_vocab": {
+                "CONFIRMED": 61,
+                "TENTATIVE": 21,
+                "UNCERTAIN": 3,
+                "UNKNOWN": 21
+              },
+              "in_vocab_samples": 106,
+              "missed_rate_in_vocab": 0.22641509433962265,
+              "oov_false_acceptance_confirmed_rate": 0.05555555555555555,
+              "oov_false_tentative_rate": 0.05555555555555555,
+              "oov_samples": 18,
+              "tentative_accuracy": 0.8571428571428571,
+              "tentative_coverage": 0.19811320754716982,
+              "total_samples": 124,
+              "unknown_sign_rejection_rate": 0.8888888888888888
+            },
+            "raw_binary_accuracy": 0.6209677419354839
+          }
+        },
+        "hand_plus_body_plus_face": {
+          "isolated": {
+            "four_state": {
+              "confirmed_accuracy": 0.9367088607594937,
+              "confirmed_coverage": 0.7452830188679245,
+              "confirmed_plus_tentative_accuracy": 0.9247311827956989,
+              "confirmed_plus_tentative_coverage": 0.8773584905660378,
+              "counts_in_vocab": {
+                "CONFIRMED": 79,
+                "TENTATIVE": 14,
+                "UNCERTAIN": 6,
+                "UNKNOWN": 7
+              },
+              "in_vocab_samples": 106,
+              "missed_rate_in_vocab": 0.12264150943396226,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 18,
+              "tentative_accuracy": 0.8571428571428571,
+              "tentative_coverage": 0.1320754716981132,
+              "total_samples": 124,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.7580645161290323
+          },
+          "live_replay": {
+            "four_state": {
+              "confirmed_accuracy": 0.9824561403508771,
+              "confirmed_coverage": 0.5377358490566038,
+              "confirmed_plus_tentative_accuracy": 0.9577464788732394,
+              "confirmed_plus_tentative_coverage": 0.6698113207547169,
+              "counts_in_vocab": {
+                "CONFIRMED": 57,
+                "TENTATIVE": 14,
+                "UNCERTAIN": 16,
+                "UNKNOWN": 19
+              },
+              "in_vocab_samples": 106,
+              "missed_rate_in_vocab": 0.330188679245283,
+              "oov_false_acceptance_confirmed_rate": 0.0,
+              "oov_false_tentative_rate": 0.0,
+              "oov_samples": 18,
+              "tentative_accuracy": 0.8571428571428571,
+              "tentative_coverage": 0.1320754716981132,
+              "total_samples": 124,
+              "unknown_sign_rejection_rate": 1.0
+            },
+            "raw_binary_accuracy": 0.5967741935483871
+          }
+        }
+      },
+      "vocabulary_size": 15
+    }
+  }
+}
