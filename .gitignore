@@ -1,4 +1,4 @@
-﻿# Python
+# Python
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -59,3 +59,10 @@ ALPHABET_DATASET_INVENTORY.csv
 
 
 data/alphabet_review_tmp/
+
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vitest/
+frontend/*.tsbuildinfo

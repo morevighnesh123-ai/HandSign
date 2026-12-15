@@ -1,0 +1,291 @@
+"""Real loopback HTTP + WebSocket integration tests for HandSign Web Studio API."""
+
+from __future__ import annotations
+
+import base64
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import socket
+from threading import Thread
+import time
+import urllib.error
+import urllib.request
+
+import cv2
+import numpy as np
+import pytest
+import uvicorn
+from websockets.sync.client import connect as ws_connect
+
+from api.app import create_app
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@contextmanager
+def _running_server(session_store: Path):
+    port = _free_port()
+    app = create_app(session_store_path=session_store)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.0) as resp:
+                if resp.status == 200:
+                    break
+        except (OSError, urllib.error.URLError):
+            time.sleep(0.05)
+    else:
+        server.should_exit = True
+        raise RuntimeError("Uvicorn test server failed to start.")
+    try:
+        yield f"http://127.0.0.1:{port}", f"ws://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+
+
+def _http_json(url: str, *, method: str = "GET", body: dict | None = None) -> tuple[int, dict]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read().decode("utf-8"))
+
+
+def _multipart_upload(url: str, field_name: str, filename: str, content: bytes, extra_fields: dict[str, str]) -> tuple[int, dict]:
+    boundary = "----HandSignBoundary7e2b91"
+    chunks: list[bytes] = []
+    for k, v in extra_fields.items():
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")
+        )
+    chunks.append(
+        (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("utf-8")
+        + content
+        + b"\r\n"
+    )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    payload = b"".join(chunks)
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read().decode("utf-8"))
+
+
+def test_health_capabilities_and_sessions_crud(tmp_path: Path) -> None:
+    store = tmp_path / "sessions.json"
+    with _running_server(store) as (base_url, _ws_url):
+        code, health = _http_json(f"{base_url}/api/health")
+        assert code == 200
+        assert health["status"] == "ok"
+
+        code, caps = _http_json(f"{base_url}/api/capabilities")
+        assert code == 200
+        assert len(caps["supported"]["letters"]) == 26
+        dyn = [item for item in caps["supported"]["letters"] if item["dynamic"]]
+        assert {item["letter"] for item in dyn} == {"J", "Z"}
+        assert len(caps["supported"]["numbers"]) == 10
+        assert caps["models"]["word"]["available"] is True
+        assert "HELLO" in caps["supported"]["words"]
+        assert "THANK YOU" in caps["supported"]["words"]
+        assert caps["confidence_states"] == ["CONFIRMED", "TENTATIVE", "UNCERTAIN", "UNKNOWN"]
+
+        # History starts genuinely empty (no mock sessions).
+        code, sess = _http_json(f"{base_url}/api/sessions")
+        assert code == 200
+        assert sess["sessions"] == []
+
+        # Empty text rejected.
+        code, err = _http_json(f"{base_url}/api/sessions", method="POST", body={"mode": "word", "text": "   "})
+        assert code == 400
+        assert "error" in err
+
+        # Create, list, delete session.
+        code, created = _http_json(
+            f"{base_url}/api/sessions",
+            method="POST",
+            body={"mode": "word", "text": "HELLO THANK YOU", "avg_confidence": 91},
+        )
+        assert code == 201
+        sid = created["session"]["id"]
+
+        code, sess = _http_json(f"{base_url}/api/sessions")
+        assert code == 200
+        assert len(sess["sessions"]) == 1
+        assert sess["sessions"][0]["text"] == "HELLO THANK YOU"
+
+        code, _ = _http_json(f"{base_url}/api/sessions/{sid}", method="DELETE")
+        assert code == 200
+
+        code, sess = _http_json(f"{base_url}/api/sessions")
+        assert code == 200
+        assert sess["sessions"] == []
+
+
+def test_live_websocket_alphabet_numbers_word_and_error_handling(tmp_path: Path) -> None:
+    store = tmp_path / "ws_sessions.json"
+    sample_img = Path("dataset/raw/alphabet-candidates/multimodal/v2/Dataset/English/RGB/C/1.jpg")
+    with _running_server(store) as (_base_url, ws_base):
+        with ws_connect(f"{ws_base}/ws/live?mode=alphabet&landmarks=true", open_timeout=10) as ws:
+            ready = json.loads(ws.recv(timeout=10))
+            assert ready["type"] == "ready"
+            assert ready["models"]["alphabet_loaded"] is True
+            assert ready["models"]["dynamic_jz_loaded"] is True
+            assert ready["models"]["numbers_loaded"] is True
+            assert ready["models"]["word_loaded"] is True
+
+            # Blank frame -> safely reports NO_HAND.
+            blank = np.zeros((240, 320, 3), dtype=np.uint8)
+            ok, enc = cv2.imencode(".jpg", blank)
+            assert ok
+            b64_blank = "data:image/jpeg;base64," + base64.b64encode(enc.tobytes()).decode("ascii")
+            ws.send(json.dumps({"type": "frame", "image": b64_blank}))
+            pred_blank = json.loads(ws.recv(timeout=10))
+            assert pred_blank["type"] == "prediction"
+            assert pred_blank["recognition_state"] == "NO_HAND"
+            assert pred_blank["detected_hands"] == 0
+
+            # Real sign image if dataset file is present.
+            if sample_img.is_file():
+                b64_c = "data:image/jpeg;base64," + base64.b64encode(sample_img.read_bytes()).decode("ascii")
+                ws.send(json.dumps({"type": "frame", "image": b64_c}))
+                pred_c = json.loads(ws.recv(timeout=10))
+                assert pred_c["type"] == "prediction"
+                assert pred_c["recognition_state"] == "CONFIRMED"
+                assert pred_c["candidate"] == "C"
+                assert pred_c["landmarks"] is not None
+                assert len(pred_c["landmarks"]["hands"]) >= 1
+
+            # Switch to Numbers mode and hide landmarks without disabling recognition.
+            ws.send(json.dumps({"type": "config", "mode": "numbers", "show_landmarks": False}))
+            ack = json.loads(ws.recv(timeout=5))
+            assert ack["type"] == "config_ack"
+            assert ack["mode"] == "numbers"
+
+            ws.send(json.dumps({"type": "frame", "image": b64_blank}))
+            pred_num = json.loads(ws.recv(timeout=10))
+            assert pred_num["mode"] == "numbers"
+            assert pred_num["landmarks"] is None
+
+            # Switch to Word mode and verify body-aware tracker status.
+            ws.send(json.dumps({"type": "config", "mode": "word", "show_landmarks": True}))
+            ack_w = json.loads(ws.recv(timeout=5))
+            assert ack_w["mode"] == "word"
+
+            ws.send(json.dumps({"type": "frame", "image": b64_blank}))
+            pred_word = json.loads(ws.recv(timeout=10))
+            assert pred_word["mode"] == "word"
+            assert pred_word["word_diagnostics"] is not None
+            assert pred_word["word_diagnostics"]["body_aware_active"] is True
+
+            # Invalid host camera index must send an error cleanly instead of crashing.
+            ws.send(json.dumps({"type": "config", "source": "host", "camera_index": 99}))
+            msgs = [json.loads(ws.recv(timeout=5)) for _ in range(2)]
+            assert any(m.get("type") == "error" for m in msgs)
+
+        # Verify clean WebSocket reconnection works on the same server.
+        with ws_connect(f"{ws_base}/ws/live?mode=alphabet", open_timeout=10) as ws2:
+            ready2 = json.loads(ws2.recv(timeout=10))
+            assert ready2["type"] == "ready"
+
+
+def test_image_and_video_analysis_endpoints_and_tts(tmp_path: Path) -> None:
+    store = tmp_path / "media_sessions.json"
+    sample_img = Path("dataset/raw/alphabet-candidates/multimodal/v2/Dataset/English/RGB/C/1.jpg")
+    with _running_server(store) as (base_url, _ws_url):
+        # Built SPA index & PWA manifest served cleanly when frontend/dist exists.
+        dist_index = Path("frontend/dist/index.html")
+        if dist_index.is_file():
+            with urllib.request.urlopen(f"{base_url}/", timeout=5) as resp:
+                html = resp.read().decode("utf-8")
+                assert resp.status == 200
+                assert "HandSign ISL Studio" in html
+            with urllib.request.urlopen(f"{base_url}/manifest.webmanifest", timeout=5) as resp:
+                manifest = json.loads(resp.read().decode("utf-8"))
+                assert manifest["short_name"] == "HandSign"
+
+        # Image upload with route='word' gives clear honest notice (422).
+        blank = np.zeros((160, 160, 3), dtype=np.uint8)
+        ok, enc = cv2.imencode(".jpg", blank)
+        assert ok
+        code, word_err = _multipart_upload(
+            f"{base_url}/api/analyze/image",
+            "file",
+            "frame.jpg",
+            enc.tobytes(),
+            {"route": "word"},
+        )
+        assert code == 422
+        assert word_err["ok"] is False
+
+        if sample_img.is_file():
+            code, img_res = _multipart_upload(
+                f"{base_url}/api/analyze/image",
+                "file",
+                "C_sign.jpg",
+                sample_img.read_bytes(),
+                {"route": "alphabet", "overlay": "true"},
+            )
+            assert code == 200
+            assert img_res["ok"] is True
+            assert img_res["decision"]["state"] == "CONFIRMED"
+            assert img_res["decision"]["label"] == "C"
+            assert img_res["overlay_image"].startswith("data:image/jpeg;base64,")
+
+        # Write a short real MP4 video clip and test background video analysis job polling.
+        vid_path = tmp_path / "clip.mp4"
+        frame_bgr = cv2.imread(str(sample_img)) if sample_img.is_file() else blank
+        h, w = frame_bgr.shape[:2]
+        writer = cv2.VideoWriter(str(vid_path), cv2.VideoWriter_fourcc(*"mp4v"), 15.0, (w, h))
+        for _ in range(10):
+            writer.write(frame_bgr)
+        writer.release()
+
+        code, started = _multipart_upload(
+            f"{base_url}/api/analyze/video",
+            "file",
+            "clip.mp4",
+            vid_path.read_bytes(),
+            {"route": "alphabet"},
+        )
+        assert code == 202
+        job_id = started["job_id"]
+        deadline = time.monotonic() + 25.0
+        final_job = started
+        while time.monotonic() < deadline:
+            _, final_job = _http_json(f"{base_url}/api/analyze/video/{job_id}")
+            if final_job["status"] in ("completed", "error", "cancelled"):
+                break
+            time.sleep(0.15)
+        assert final_job["status"] == "completed"
+        assert final_job["result"]["decoded_frames"] >= 1
+
+        # TTS empty rejection & stop safety.
+        code, tts_empty = _http_json(f"{base_url}/api/tts/speak", method="POST", body={"text": "   "})
+        assert code == 400
+        assert tts_empty["ok"] is False
+        code, stop_res = _http_json(f"{base_url}/api/tts/stop", method="POST", body={})
+        assert code == 200
+        assert stop_res["ok"] is True

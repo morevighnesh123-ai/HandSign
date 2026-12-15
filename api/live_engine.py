@@ -1,0 +1,596 @@
+"""Stateful frame-by-frame live recognition session reusing HandSign pipelines."""
+
+from __future__ import annotations
+
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from functools import partial
+from threading import Lock
+from time import monotonic_ns, perf_counter
+from typing import Any
+
+import cv2
+import numpy as np
+from numpy.typing import NDArray
+
+from config.settings import (
+    HAND_MODEL_PATH,
+    MIN_HAND_DETECTION_CONFIDENCE,
+    MIN_HAND_PRESENCE_CONFIDENCE,
+    MIN_HAND_TRACKING_CONFIDENCE,
+)
+from dataset.manifest import file_digest
+from dataset.media import OfflineFrame
+from hand_features import FeatureExtractor
+from hand_tracking.body import POSE_MODEL, POSE_SHA256, UpperBodyLandmarks, UpperBodyTracker
+from hand_tracking.detector import HandDetector, HandTrackingError
+from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256, FaceLandmarks, FaceTracker
+from hand_tracking.holistic import AnchorStabilizer
+from hand_tracking.landmarks import TrackedHand
+from recognition.confidence_state import (
+    ConfidenceDecision,
+    RecognitionState,
+    TemporalConfidenceAccumulator,
+)
+from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL, DynamicModel, LETTERS as MOTION_LETTERS
+from recognition.hybrid_features import TemporalHybridTracker
+from recognition.live_confidence import (
+    dynamic_motion_confidence,
+    load_numbers_v1_model,
+    static_pose_confidence,
+)
+from recognition.live_models import (
+    LiveVocabulary,
+    classify_live_pose,
+    load_alphabet_model,
+    vocabulary_hand_counts,
+)
+from recognition.live_recognition import _LiveMotion, _LiveWords, default_alphabet_model
+from recognition.prediction import LiveFrameTrace, PoseDecision
+from recognition.sign_events import DEFAULT_STABILIZATION, LiveSignStabilizer, StabilizationOptions
+from recognition.video_analysis import MODEL_PATH as LEGACY_MODEL_PATH, load_static_sign_model, observe_classified_frame
+from recognition.word_body_model import BodyAwareWordModel, default_body_word_model
+from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel
+from video_processing.frames import is_valid_frame
+from video_processing.processor import FrameRate
+
+
+def normalize_mode(raw: str | None) -> str:
+    value = (raw or "alphabet").strip().lower()
+    if value in ("gesture", "gestures", "word", "words"):
+        return "word"
+    if value in ("number", "numbers", "digits"):
+        return "numbers"
+    return "alphabet"
+
+
+@dataclass(slots=True)
+class LoadedModelsCache:
+    """Thread-safe immutable trained model cache shared across live sessions."""
+
+    _lock: Lock = field(default_factory=Lock)
+    _loaded: bool = False
+    legacy_static: Any = None
+    alphabet: Any = None
+    numbers_v1: Any = None
+    dynamic_model: DynamicModel | None = None
+    word_model: BodyAwareWordModel | WordModel | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    def ensure_loaded(self) -> None:
+        with self._lock:
+            if self._loaded:
+                return
+            warnings: list[str] = []
+            try:
+                self.legacy_static = load_static_sign_model(LEGACY_MODEL_PATH)
+            except (OSError, ValueError) as exc:
+                warnings.append(f"Legacy 8-class static model unavailable: {exc}")
+
+            alpha_path = default_alphabet_model()
+            try:
+                self.alphabet = load_alphabet_model(alpha_path)
+            except (OSError, ValueError) as exc:
+                warnings.append(f"Alphabet model unavailable at {alpha_path}: {exc}")
+
+            try:
+                self.numbers_v1 = load_numbers_v1_model()
+            except (OSError, ValueError) as exc:
+                warnings.append(f"Numbers v1 model unavailable: {exc}")
+
+            if (DEFAULT_DYNAMIC_MODEL / "model.json").is_file():
+                try:
+                    self.dynamic_model = DynamicModel.load(DEFAULT_DYNAMIC_MODEL)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    warnings.append(f"Dynamic J/Z model unavailable: {exc}")
+
+            word_path = default_body_word_model()
+            try:
+                self.word_model = WordModel.load(word_path)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                try:
+                    self.word_model = WordModel.load(DEFAULT_WORD_MODEL)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    warnings.append(f"Word model unavailable: {exc}")
+
+            self.warnings = warnings
+            self._loaded = True
+
+
+def _serialize_landmarks(
+    hands: tuple[TrackedHand, ...],
+    face: FaceLandmarks | None,
+    upper_body: UpperBodyLandmarks | None,
+) -> dict[str, Any]:
+    hand_payload = []
+    for tracked in hands:
+        obs = tracked.observation
+        hand_payload.append(
+            {
+                "track_id": int(tracked.track_id),
+                "handedness": obs.handedness,
+                "confidence": round(float(obs.handedness_confidence), 3),
+                "points": [[round(float(lm.x), 4), round(float(lm.y), 4)] for lm in obs.landmarks],
+            }
+        )
+
+    face_payload = None
+    if face is not None:
+        a = face.anchors
+        face_payload = {
+            "nose": [round(float(a.nose[0]), 4), round(float(a.nose[1]), 4)],
+            "mouth": [round(float(a.mouth[0]), 4), round(float(a.mouth[1]), 4)],
+            "chin": [round(float(a.chin[0]), 4), round(float(a.chin[1]), 4)],
+            "eye_a": [round(float(a.eye_a[0]), 4), round(float(a.eye_a[1]), 4)],
+            "eye_b": [round(float(a.eye_b[0]), 4), round(float(a.eye_b[1]), 4)],
+            "mouth_left": [round(float(face.mouth_left[0]), 4), round(float(face.mouth_left[1]), 4)],
+            "mouth_right": [round(float(face.mouth_right[0]), 4), round(float(face.mouth_right[1]), 4)],
+            "forehead": [round(float(face.forehead[0]), 4), round(float(face.forehead[1]), 4)],
+            "contour": [[round(float(pt[0]), 4), round(float(pt[1]), 4)] for pt in face.contour],
+        }
+
+    body_payload = None
+    if upper_body is not None:
+        def _pt(xy: tuple[float, float] | None) -> list[float] | None:
+            if xy is None:
+                return None
+            return [round(float(xy[0]), 4), round(float(xy[1]), 4)]
+
+        body_payload = {
+            "left_shoulder": _pt(upper_body.left_shoulder),
+            "right_shoulder": _pt(upper_body.right_shoulder),
+            "shoulder_midpoint": _pt(upper_body.shoulder_midpoint),
+            "left_elbow": _pt(upper_body.left_elbow),
+            "right_elbow": _pt(upper_body.right_elbow),
+            "left_wrist": _pt(upper_body.left_wrist),
+            "right_wrist": _pt(upper_body.right_wrist),
+            "chest": _pt(upper_body.chest),
+            "chest_source": upper_body.chest_source,
+            "elbows_available": bool(upper_body.elbows_available),
+        }
+
+    return {"hands": hand_payload, "face": face_payload, "upper_body": body_payload}
+
+
+class LiveRecognitionSession:
+    """Single-client stateful live landmark & prediction processor."""
+
+    def __init__(
+        self,
+        models: LoadedModelsCache,
+        *,
+        mode: str = "alphabet",
+        show_landmarks: bool = True,
+        enable_hybrid_tracking: bool = False,
+        stabilization: StabilizationOptions = DEFAULT_STABILIZATION,
+    ) -> None:
+        models.ensure_loaded()
+        self._models = models
+        self._mode = normalize_mode(mode)
+        self._show_landmarks = bool(show_landmarks)
+        self._enable_hybrid_tracking = bool(enable_hybrid_tracking)
+        self._stabilization = stabilization
+
+        self._stack = ExitStack()
+        self._closed = False
+        self._detector: HandDetector | None = None
+        self._face_tracker: FaceTracker | None = None
+        self._body_tracker: UpperBodyTracker | None = None
+        self._anchor_stabilizer = AnchorStabilizer()
+        self._extractor = FeatureExtractor()
+        self._fps = FrameRate()
+
+        self._origin_ms = monotonic_ns() // 1_000_000
+        self._last_ts_ms = -1
+        self._frame_index = 0
+        self._last_emitted_sig: tuple[str, int] | None = None
+
+        # Mode-specific stateful engines (reused/reset on mode switches).
+        self._stabilizer: LiveSignStabilizer | None = None
+        self._conf_acc = TemporalConfidenceAccumulator()
+        self._hybrid_temp = TemporalHybridTracker()
+        self._dynamic: _LiveMotion | None = None
+        self._words: _LiveWords | None = None
+        self._counts: dict[str, int] = {}
+        self._last_pose: PoseDecision | None = None
+
+    def open(self) -> "LiveRecognitionSession":
+        self._detector = self._stack.enter_context(
+            HandDetector(
+                HAND_MODEL_PATH,
+                min_detection_confidence=MIN_HAND_DETECTION_CONFIDENCE,
+                min_presence_confidence=MIN_HAND_PRESENCE_CONFIDENCE,
+                min_tracking_confidence=MIN_HAND_TRACKING_CONFIDENCE,
+            )
+        )
+        if FACE_MODEL.is_file() and file_digest(FACE_MODEL) == FACE_MODEL_SHA256:
+            try:
+                self._face_tracker = self._stack.enter_context(FaceTracker(FACE_MODEL, full_frame_fallback=True))
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
+                self._face_tracker = None
+        if POSE_MODEL.is_file() and file_digest(POSE_MODEL) == POSE_SHA256:
+            try:
+                self._body_tracker = self._stack.enter_context(UpperBodyTracker(POSE_MODEL))
+            except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
+                self._body_tracker = None
+
+        self._configure_mode(self._mode)
+        return self
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._stack.close()
+
+    def __enter__(self) -> "LiveRecognitionSession":
+        return self.open()
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+    def _configure_mode(self, mode: str) -> None:
+        self._mode = normalize_mode(mode)
+        self._conf_acc = TemporalConfidenceAccumulator()
+        self._hybrid_temp = TemporalHybridTracker()
+        self._last_pose = None
+        self._last_emitted_sig = None
+
+        if self._mode == "word":
+            self._words = _LiveWords(self._models.word_model, diagnostics=True, end_hold=False)
+            self._dynamic = None
+            self._stabilizer = None
+            self._counts = {}
+            return
+
+        self._words = None
+        vocab = LiveVocabulary.NUMBERS if self._mode == "numbers" else LiveVocabulary.LETTERS
+        self._counts = vocabulary_hand_counts(
+            vocab,
+            alphabet_ready=self._models.alphabet is not None,
+            numbers_0_9_ready=self._models.numbers_v1 is not None,
+        )
+        self._stabilizer = LiveSignStabilizer(self._stabilization, hand_counts=self._counts)
+        if self._mode == "alphabet" and self._models.dynamic_model is not None:
+            self._dynamic = _LiveMotion(self._models.dynamic_model, diagnostics=False)
+        else:
+            self._dynamic = None
+
+    def set_config(
+        self,
+        *,
+        mode: str | None = None,
+        show_landmarks: bool | None = None,
+        enable_hybrid_tracking: bool | None = None,
+    ) -> None:
+        if show_landmarks is not None:
+            self._show_landmarks = bool(show_landmarks)
+        if enable_hybrid_tracking is not None:
+            self._enable_hybrid_tracking = bool(enable_hybrid_tracking)
+        if mode is not None:
+            next_mode = normalize_mode(mode)
+            if next_mode != self._mode:
+                self._configure_mode(next_mode)
+
+    def reset_buffers(self) -> None:
+        self._configure_mode(self._mode)
+        self._anchor_stabilizer.reset()
+
+    def process_bgr_frame(self, frame: NDArray[np.uint8]) -> dict[str, Any]:
+        """Run one synchronized recognition tick on a BGR frame and return serializable telemetry."""
+        if self._detector is None or self._closed:
+            raise RuntimeError("LiveRecognitionSession must be opened before processing frames.")
+
+        started = perf_counter()
+        timestamp_ms = max(self._last_ts_ms + 1, monotonic_ns() // 1_000_000 - self._origin_ms)
+        self._last_ts_ms = timestamp_ms
+        valid = is_valid_frame(frame)
+        aspect = (frame.shape[0] / frame.shape[1]) if valid else 0.75
+
+        if self._mode == "word":
+            payload = self._process_word_frame(frame, timestamp_ms, aspect, valid, started)
+        else:
+            payload = self._process_alphabet_or_numbers_frame(frame, timestamp_ms, aspect, valid, started)
+
+        self._frame_index += 1
+        return payload
+
+    def _observe_face_and_body(
+        self,
+        frame: NDArray[np.uint8],
+        timestamp_ms: int,
+        valid: bool,
+    ) -> tuple[FaceLandmarks | None, str, bool, UpperBodyLandmarks | None, str, bool, float, float]:
+        t_face = perf_counter()
+        raw_face = self._face_tracker.observe_landmarks(frame, timestamp_ms) if (valid and self._face_tracker) else None
+        raw_f_status = self._face_tracker.status if (valid and self._face_tracker) else ("invalid_frame" if not valid else "unavailable")
+        face_ms = (perf_counter() - t_face) * 1000.0
+
+        t_pose = perf_counter()
+        raw_body = self._body_tracker.observe(frame, timestamp_ms) if (valid and self._body_tracker) else None
+        raw_p_status = self._body_tracker.status if (valid and self._body_tracker) else ("invalid_frame" if not valid else "unavailable")
+        pose_ms = (perf_counter() - t_pose) * 1000.0
+
+        shape = frame.shape if valid else None
+        face_landmarks, f_status, f_held = self._anchor_stabilizer.stabilize_face(
+            raw_face, raw_f_status, timestamp_ms, shape, valid=valid
+        )
+        upper_body, p_status, p_held = self._anchor_stabilizer.stabilize_body(
+            raw_body, raw_p_status, timestamp_ms, shape, valid=valid
+        )
+        return face_landmarks, f_status, f_held, upper_body, p_status, p_held, face_ms, pose_ms
+
+    def _process_word_frame(
+        self,
+        frame: NDArray[np.uint8],
+        timestamp_ms: int,
+        aspect: float,
+        valid: bool,
+        started: float,
+    ) -> dict[str, Any]:
+        assert self._words is not None
+        t_hand = perf_counter()
+        hands = self._detector.detect(frame, timestamp_ms=timestamp_ms) if valid else ()
+        hand_ms = (perf_counter() - t_hand) * 1000.0
+
+        face_landmarks = upper_body = None
+        f_status = p_status = "unavailable"
+        f_held = p_held = False
+        face_ms = pose_ms = 0.0
+        if self._words.is_body_aware:
+            (
+                face_landmarks,
+                f_status,
+                f_held,
+                upper_body,
+                p_status,
+                p_held,
+                face_ms,
+                pose_ms,
+            ) = self._observe_face_and_body(frame, timestamp_ms, valid)
+
+        face_anchors = face_landmarks.anchors if face_landmarks is not None else None
+        current, accepted, status, motion_distance = self._words.update(
+            timestamp_ms,
+            hands,
+            aspect,
+            valid=valid,
+            face=face_anchors,
+            face_landmarks=face_landmarks,
+            upper_body=upper_body,
+        )
+        conf_dec = self._words.last_confidence_decision
+        accepted_event = None
+        if accepted is not None:
+            sig = (accepted.label, int(accepted.start_ms))
+            if sig != self._last_emitted_sig:
+                self._last_emitted_sig = sig
+                accepted_event = {
+                    "label": accepted.label,
+                    "category": "Gestures",
+                    "start_ms": int(accepted.start_ms),
+                    "end_ms": int(accepted.end_ms),
+                    "score": round(float(accepted.average_model_score), 4),
+                }
+
+        finished = perf_counter()
+        total_ms = round((finished - started) * 1000.0, 2)
+        fps = round(self._fps.update(finished), 1) if valid else 0.0
+        modalities = [
+            name
+            for name, ok in (
+                ("hands", bool(hands)),
+                ("face", face_landmarks is not None),
+                ("body", upper_body is not None),
+            )
+            if ok
+        ]
+        state_val = self._derive_state_value(conf_dec, len(hands), current.label if current else None)
+        return {
+            "timestamp_ms": timestamp_ms,
+            "mode": "word",
+            "fps": fps,
+            "processing_ms": total_ms,
+            "stage_ms": {
+                "hand_ms": round(hand_ms, 2),
+                "face_ms": round(face_ms, 2),
+                "pose_ms": round(pose_ms, 2),
+                "total_ms": total_ms,
+            },
+            "detected_hands": len(hands),
+            "recognition_state": state_val,
+            "label": current.label if (current is not None and state_val == "CONFIRMED") else None,
+            "candidate": (conf_dec.candidate if conf_dec else None) or (current.label if current else None),
+            "confidence": round(float(conf_dec.confidence), 4) if (conf_dec and conf_dec.confidence is not None) else None,
+            "runner_up": conf_dec.runner_up if conf_dec else None,
+            "margin": round(float(conf_dec.margin), 4) if conf_dec else 0.0,
+            "reason": (conf_dec.reason if conf_dec else None) or status,
+            "promotion_progress": round(float(conf_dec.promotion_progress), 3) if conf_dec else 0.0,
+            "accepted_event": accepted_event,
+            "motion_note": None,
+            "motion_distance": round(float(motion_distance), 4) if motion_distance is not None else None,
+            "hybrid_modalities": modalities,
+            "word_diagnostics": {
+                "body_aware_active": bool(self._words.is_body_aware and self._face_tracker and self._body_tracker),
+                "face_status": f_status,
+                "face_held": f_held,
+                "pose_status": p_status,
+                "pose_held": p_held,
+                "segment_state": self._words._segmenter.status,
+                "features_status": self._words.last_features_status,
+                "predicted_word": self._words.last_predicted_word,
+                "rejection_reason": self._words.last_rejection_reason,
+            },
+            "landmarks": _serialize_landmarks(hands, face_landmarks, upper_body) if self._show_landmarks else None,
+        }
+
+    def _process_alphabet_or_numbers_frame(
+        self,
+        frame: NDArray[np.uint8],
+        timestamp_ms: int,
+        aspect: float,
+        valid: bool,
+        started: float,
+    ) -> dict[str, Any]:
+        vocab = LiveVocabulary.NUMBERS if self._mode == "numbers" else LiveVocabulary.LETTERS
+        t_face_pose_ms = 0.0
+        face_landmarks = upper_body = None
+        if self._enable_hybrid_tracking:
+            face_landmarks, _, _, upper_body, _, _, f_ms, p_ms = self._observe_face_and_body(frame, timestamp_ms, valid)
+            t_face_pose_ms = f_ms + p_ms
+
+        self._last_pose = None
+        t_hand = perf_counter()
+
+        def _classify(frame_feat):
+            dec = classify_live_pose(
+                frame_feat,
+                legacy=self._models.legacy_static,
+                alphabet=self._models.alphabet if self._mode == "alphabet" else None,
+                vocabulary=vocab,
+                minimum_score=self._stabilization.min_model_score,
+                numbers_v1=self._models.numbers_v1 if self._mode == "numbers" else None,
+            )
+            self._last_pose = dec
+            return dec
+
+        prediction, hands, error = observe_classified_frame(
+            OfflineFrame(frame, self._frame_index, timestamp_ms, None, None, "monotonic"),
+            self._detector,
+            self._extractor,
+            _classify,
+        )
+        hand_ms = (perf_counter() - t_hand) * 1000.0
+        if error is not None and error.fatal:
+            raise HandTrackingError(error.message)
+
+        raw_conf_dec = static_pose_confidence(self._last_pose, vocabulary=vocab, status=prediction.status)
+        conf_dec, promoted_ev = self._conf_acc.update(timestamp_ms, raw_conf_dec, detected_hands=len(hands))
+        accepted = self._stabilizer.update(prediction) or promoted_ev
+        current = accepted or self._stabilizer.current_event
+
+        motion_distance = None
+        if self._dynamic is not None:
+            current, emitted = self._dynamic.update(timestamp_ms, hands, aspect, current, accepted)
+            accepted = emitted[-1] if emitted else accepted
+            if current is not None and current.label in MOTION_LETTERS:
+                motion_distance = self._dynamic.distance
+            if self._dynamic.last_decision is not None and self._dynamic.last_decision.label is not None:
+                conf_dec = dynamic_motion_confidence(self._dynamic.last_decision, self._dynamic.model)
+
+        if current is not None and (
+            current.label in MOTION_LETTERS
+            or (prediction.status == "predicted" and prediction.predicted_label == current.label)
+            or conf_dec.reason == "tentative_promoted"
+        ):
+            if conf_dec.state is not RecognitionState.CONFIRMED:
+                conf_dec = ConfidenceDecision(
+                    state=RecognitionState.CONFIRMED,
+                    label=current.label,
+                    candidate=current.label,
+                    confidence=conf_dec.confidence or current.average_model_score,
+                    raw_score=conf_dec.raw_score,
+                    runner_up=conf_dec.runner_up,
+                    runner_up_confidence=conf_dec.runner_up_confidence,
+                    margin=conf_dec.margin,
+                    reason="confirmed",
+                    promotion_progress=1.0,
+                )
+
+        if valid:
+            self._hybrid_temp.update(timestamp_ms, hands, body=upper_body, face=face_landmarks, aspect=aspect)
+
+        accepted_event = None
+        if accepted is not None:
+            sig = (accepted.label, int(accepted.start_ms))
+            if sig != self._last_emitted_sig:
+                self._last_emitted_sig = sig
+                accepted_event = {
+                    "label": accepted.label,
+                    "category": "Numbers" if self._mode == "numbers" else "Alphabet",
+                    "start_ms": int(accepted.start_ms),
+                    "end_ms": int(accepted.end_ms),
+                    "score": round(float(accepted.average_model_score), 4),
+                }
+
+        finished = perf_counter()
+        total_ms = round((finished - started) * 1000.0, 2)
+        fps = round(self._fps.update(finished), 1) if valid else 0.0
+        modalities = [
+            name
+            for name, ok in (
+                ("hands", bool(hands)),
+                ("body", upper_body is not None),
+                ("face", face_landmarks is not None),
+            )
+            if ok
+        ]
+        state_val = self._derive_state_value(conf_dec, len(hands), current.label if current else None)
+        return {
+            "timestamp_ms": timestamp_ms,
+            "mode": self._mode,
+            "fps": fps,
+            "processing_ms": total_ms,
+            "stage_ms": {
+                "hand_ms": round(hand_ms, 2),
+                "face_ms": round(t_face_pose_ms / 2.0, 2) if t_face_pose_ms else 0.0,
+                "pose_ms": round(t_face_pose_ms / 2.0, 2) if t_face_pose_ms else 0.0,
+                "total_ms": total_ms,
+            },
+            "detected_hands": len(hands),
+            "recognition_state": state_val,
+            "label": (conf_dec.label if conf_dec and conf_dec.state is RecognitionState.CONFIRMED else None)
+            or (current.label if state_val == "CONFIRMED" and current is not None else None),
+            "candidate": conf_dec.candidate if conf_dec else None,
+            "confidence": round(float(conf_dec.confidence), 4) if (conf_dec and conf_dec.confidence is not None) else None,
+            "runner_up": conf_dec.runner_up if conf_dec else None,
+            "margin": round(float(conf_dec.margin), 4) if conf_dec else 0.0,
+            "reason": conf_dec.reason if conf_dec else prediction.status,
+            "promotion_progress": round(float(conf_dec.promotion_progress), 3) if conf_dec else 0.0,
+            "accepted_event": accepted_event,
+            "motion_note": self._dynamic.note if self._dynamic is not None else None,
+            "motion_distance": round(float(motion_distance), 4) if motion_distance is not None else None,
+            "hybrid_modalities": modalities,
+            "word_diagnostics": None,
+            "landmarks": _serialize_landmarks(hands, face_landmarks, upper_body) if self._show_landmarks else None,
+        }
+
+    @staticmethod
+    def _derive_state_value(
+        conf_dec: ConfidenceDecision | None,
+        detected_hands: int,
+        current_label: str | None,
+    ) -> str:
+        if detected_hands <= 0 and current_label is None and (conf_dec is None or conf_dec.state is not RecognitionState.CONFIRMED):
+            return "NO_HAND"
+        if conf_dec is not None:
+            return str(conf_dec.state.value)
+        return "CONFIRMED" if current_label is not None else "UNCERTAIN"
+
+
+def decode_jpeg_or_image_bytes(raw_bytes: bytes) -> NDArray[np.uint8] | None:
+    """Decode JPEG/PNG image bytes into a BGR ndarray safely."""
+    if not raw_bytes:
+        return None
+    buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+    decoded = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    return decoded

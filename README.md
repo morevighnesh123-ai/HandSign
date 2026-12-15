@@ -1,6 +1,36 @@
 # HandSign
 
-HandSign is an AI-powered real-time sign language recognition and translation system for Windows. The planned desktop app will read a webcam or a supported video source, recognize signs, and display readable text in an independent floating overlay. Dynamic sign recognition and continuous translation are long-term goals.
+HandSign is an AI-powered Indian Sign Language (ISL) recognition and communication system featuring both the **HandSign ISL Studio Web & Mobile UI** (`--web`, built on React + TypeScript + Tailwind + PWA) and the **PySide6 Windows desktop app** (`--live-recognition`).
+
+## HandSign ISL Studio Web App (`--web`)
+
+Launch the unified Python API server + built React studio UI with one command:
+
+~~~powershell
+.\.venv\Scripts\python.exe -B .\main.py --web
+~~~
+
+Then open `http://127.0.0.1:8000` in your browser.
+
+For active frontend hot-reload development (`npm run dev` on port `5173` proxied to `8000`):
+
+~~~powershell
+# Terminal 1 — Python recognition engine & API
+.\.venv\Scripts\python.exe -B .\main.py --web --host 0.0.0.0 --port 8000
+
+# Terminal 2 — Vite React frontend
+cd frontend
+npm install
+npm run build   # updates frontend/dist for single-port serving via --web
+npm run dev     # optional hot-reload dev server at http://localhost:5173
+~~~
+
+### Mobile Wi-Fi, Camera Permissions & PWA Install
+
+1. **Connect a phone on the same Wi-Fi network:** Start the backend with `--host 0.0.0.0 --port 8000`. Note the printed LAN IP URL (e.g., `http://192.168.0.101:8000`), open it on your phone browser (or set it under **Settings → Connection**), and tap **Save & Test**.
+2. **Browser camera permissions vs HTTPS:** Chrome on Android and Safari on iOS only allow `navigator.mediaDevices.getUserMedia()` on `https://` origins or `localhost`. Over plain `http://LAN-IP:8000`, switch **Settings → Camera → Camera Source** to **Host PC OpenCV Webcam** (streams your laptop webcam cleanly to your phone) OR launch `--web` with `--ssl-certfile` and `--ssl-keyfile` for direct phone-camera capture.
+3. **Installable PWA:** `frontend/public/manifest.webmanifest` and `sw.js` make HandSign installable onto desktop or mobile home screens (**Settings → Connection → Install App** or browser install menu).
+4. **Native Android / iOS readiness:** All recognition inference runs behind clean typed service modules (`frontend/src/services/apiClient.ts`, `liveSocket.ts`, `cameraService.ts`, `ttsService.ts`) decoupled from UI components. Wrapping with Capacitor/Android/iOS still requires native project initialization (`npx cap add android/ios`), native camera frame bridge permissions (`NSCameraUsageDescription` / `AndroidManifest.xml`), and signing/store builds.
 
 ## Live Recognition
 
@@ -359,7 +389,9 @@ The automated tests exercise the camera and preview with simulated devices, land
 
 | Location | Responsibility |
 | --- | --- |
-| `main.py` | Parses camera options, configures logging, and starts the preview. |
+| `main.py` | Parses CLI flags (`--web`, `--live-recognition`, `--recorded-video`) and starts servers or UI. |
+| `api/` | Starlette + Uvicorn REST & WebSocket server powering live landmarks, image/video analysis, sessions, and offline Windows TTS. |
+| `frontend/` | Modular React + TypeScript + Tailwind + PWA studio interface (`frontend/src/services/`, `components/`, `screens/`, `theme/`). |
 | `config/` | Holds application settings and camera defaults. |
 | `camera/` | Owns live webcam capture and camera resource management. |
 | `video_processing/` | Validates frames, measures FPS, and displays camera frames with optional annotations. |

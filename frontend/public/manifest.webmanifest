@@ -1,0 +1,18 @@
+{
+  "name": "HandSign ISL Studio",
+  "short_name": "HandSign",
+  "description": "Indian Sign Language hybrid hand, face, and body-aware translation studio.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0D0E12",
+  "theme_color": "#6366F1",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
