@@ -18,10 +18,13 @@ BODY_MODEL_VERSION = 2
 BODY_AWARE_WORD_PROFILE = "body_aware"
 DEFAULT_BODY_WORD_MODEL = Path("model/trained/word_signs_body_v1")
 DEFAULT_BODY_V2_MODEL = Path("model/trained/word_signs_body_v2")
+DEFAULT_BODY_V3_MODEL = Path("model/trained/word_signs_body_v3")
 
 
 def default_body_word_model() -> Path:
     """Return the preferred fitted body-aware Word Mode directory for live launch."""
+    if (DEFAULT_BODY_V3_MODEL / "model.json").is_file():
+        return DEFAULT_BODY_V3_MODEL
     if (DEFAULT_BODY_V2_MODEL / "model.json").is_file():
         return DEFAULT_BODY_V2_MODEL
     return DEFAULT_BODY_WORD_MODEL

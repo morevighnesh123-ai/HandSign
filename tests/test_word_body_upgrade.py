@@ -687,17 +687,22 @@ def test_body_aware_word_model_scales_and_rejects_modality_conflict(tmp_path, mo
     decision = model.predict_features(conflict_feat)
     assert decision.label is None and decision.reason == "word_modality_disagreement"
 
-    # default_body_word_model prefers v2 when present and falls back to v1 when absent.
+    # default_body_word_model prefers v3 -> v2 -> v1 rollback chain.
     v1_dir = tmp_path / "v1"
     v2_dir = tmp_path / "v2"
+    v3_dir = tmp_path / "v3"
     v1_dir.mkdir()
     (v1_dir / "model.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_WORD_MODEL", v1_dir)
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V2_MODEL", v2_dir)
+    monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V3_MODEL", v3_dir)
     assert default_body_word_model() == v1_dir
     v2_dir.mkdir()
     (v2_dir / "model.json").write_text("{}", encoding="utf-8")
     assert default_body_word_model() == v2_dir
+    v3_dir.mkdir()
+    (v3_dir / "model.json").write_text("{}", encoding="utf-8")
+    assert default_body_word_model() == v3_dir
 
 
 def test_published_body_v2_artifact_metrics_and_rollback_models():

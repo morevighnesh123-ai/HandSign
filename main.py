@@ -60,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="Initial mode in the Live Recognition window.")
     parser.add_argument(
         "--live-word-model", type=Path,
-        help="Word model directory used in Word Mode (defaults to body-aware v2 when present, with v1/v5 rollback).",
+        help="Word model directory used in Word Mode (defaults to body-aware v3 when present, with v2/v1/v5 rollback).",
     )
     parser.add_argument("--live-word-end-hold", action="store_true",
                         help="Enable a held finish after small movements in phase-based Word Mode.")

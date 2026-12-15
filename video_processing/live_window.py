@@ -309,8 +309,9 @@ class LiveRecognitionWindow(QWidget):
             return
         image, update = latest
         if word_mode:
-            names = ", ".join(update.supported_labels or ())
-            self.motion_status.setText(f"Fitted words · {names}" if names else "Word model pending")
+            labels = tuple(update.supported_labels or ())
+            names = ", ".join(labels)
+            self.motion_status.setText(f"Fitted words ({len(labels)}) · {names}" if names else "Word model pending")
             diag = update.word_diagnostics
             status_line = update.tracking_summary or ("Body-aware active" if update.body_aware_active else "Hand-only word mode")
             if diag and diag.get("stage_ms"):

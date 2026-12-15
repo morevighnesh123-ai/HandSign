@@ -129,18 +129,27 @@ def include_annotations(cache: Path, *, indexes: Path | None = None) -> dict[str
     return selected
 
 
-def _amrita_annotation(path: str) -> Annotation | None:
+def _amrita_annotation(path: str, folders: dict[str, str] | None = None) -> Annotation | None:
+    folder_map = _AMRITA_FOLDERS if folders is None else folders
     parts = PurePosixPath(path).parts
-    if len(parts) != 3 or parts[0] != "sign project" or parts[1] not in _AMRITA_FOLDERS:
+    if len(parts) != 3 or parts[0] != "sign project" or parts[1] not in folder_map:
         return None
     publisher = parts[1].split(".", 1)[1]
     stem = PurePosixPath(parts[2]).stem.lower()
-    # Related recurring filename prefixes are evidence of capture groups only.
-    # Keep unnamed series together because the release lacks a clip-to-signer map.
-    prefix = re.match(rf"([a-z]+){publisher}[-_ ]?\d", stem)
-    token = "0403" if stem.startswith("0403") else prefix[1] if prefix else None
+    # Map explicit Amrita signer handles first (even with misspelled class stems) so one person never splits.
+    if stem.startswith("0403"):
+        token = "0403"
+    elif "krishnaraj" in stem or "krish3naraj" in stem:
+        token = "krishnaraj"
+    elif "manideep" in stem:
+        token = "manideep"
+    elif "nachiketh" in stem:
+        token = "nachiketh"
+    else:
+        prefix = re.match(rf"([a-z]+){re.escape(publisher.lower())}[-_ ]?\d", stem)
+        token = prefix[1] if prefix else None
     group = hashlib.sha256(token.encode()).hexdigest()[:12] if token else "unattributed"
-    return Annotation(path, publisher, _AMRITA_FOLDERS[parts[1]], recording_group=f"amrita-filename-{group}")
+    return Annotation(path, publisher, folder_map[parts[1]], recording_group=f"amrita-filename-{group}")
 
 
 def read_annotations(path: Path) -> dict[str, Annotation]:

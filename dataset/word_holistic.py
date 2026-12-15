@@ -11,7 +11,7 @@ from time import perf_counter
 import numpy as np
 
 from dataset.manifest import file_digest
-from dataset.media import frame_stream
+from dataset.media import MediaError, frame_stream
 from dataset.word_import import load_entries, load_sequence
 from hand_tracking.body import (
     POSE_MODEL, POSE_SHA256, BodyReference, UpperBodyLandmarks, UpperBodyTracker,
@@ -101,10 +101,29 @@ def _decode_body(row) -> UpperBodyLandmarks | None:
 
 
 def _extract_clip(args):
-    dataset, entry, face_interval_ms, pose_interval_ms = args
+    dataset, entry, face_interval_ms, pose_interval_ms, reuse_dir = args
     if file_digest(entry.video.path) != entry.video.sha256:
         raise ValueError(f"Changed source media at {entry.id}.")
     seq = load_sequence(dataset, entry)
+    if reuse_dir is not None:
+        cached_path = reuse_dir / f"{entry.id}.json"
+        if cached_path.is_file():
+            doc = json.loads(cached_path.read_bytes())
+            if doc.get("id") == entry.id and doc.get("sha256") == entry.video.sha256 and doc.get("schema") == 1:
+                stats = Counter()
+                decoded = [(row[0], row[1] is not None, row[2], row[3] is not None) for row in doc["samples"]]
+                for f, (ts, idx) in zip(seq.frames, doc["clock"], strict=True):
+                    f_status, has_f, p_status, has_b = decoded[idx]
+                    stats["frames"] += 1
+                    stats[f"face:{f_status}"] += 1
+                    stats[f"pose:{p_status}"] += 1
+                    if f.valid and f.hands:
+                        stats["hand_frames"] += 1
+                        stats["hand_and_face_frames"] += int(has_f)
+                        stats["hand_and_body_frames"] += int(has_b)
+                        stats["hand_and_both_frames"] += int(has_f and has_b)
+                doc = {**doc, "split": entry.split, "label": entry.label}
+                return entry, doc, stats, [], []
     samples = []
     clock = []
     face_lat = []
@@ -114,7 +133,12 @@ def _extract_clip(args):
     with (FaceTracker(FACE_MODEL, interval_ms=face_interval_ms, full_frame_fallback=True) as face_tracker,
           UpperBodyTracker(POSE_MODEL, interval_ms=pose_interval_ms) as body_tracker,
           closing(frame_stream(entry.video.path)) as video):
-        for f, raw in zip(seq.frames, video, strict=True):
+        video_iter = iter(video)
+        for f in seq.frames:
+            try:
+                raw = next(video_iter)
+            except StopIteration as err:
+                raise ValueError(f"Holistic and hand source frame counts differ at {entry.id}.") from err
             if (f.timestamp_ms != raw.timestamp_ms
                     or raw.bgr is not None and raw.bgr.shape[:2] != (seq.height, seq.width)):
                 raise ValueError(f"Holistic and hand source clocks or dimensions differ at {entry.id}.")
@@ -146,6 +170,15 @@ def _extract_clip(args):
                 ])
                 last_key = key
             clock.append([f.timestamp_ms, len(samples) - 1])
+        try:
+            next(video_iter)
+        except StopIteration:
+            pass
+        except MediaError:
+            # Some public clips raise a trailing timestamp/corrupt error at EOF after all valid frames in seq.frames.
+            pass
+        else:
+            raise ValueError(f"Holistic and hand source frame counts differ at {entry.id}.")
 
     doc = {
         "schema": 1,
@@ -167,6 +200,7 @@ def extract_holistic(
     face_interval_ms: int = DEFAULT_FACE_INTERVAL_MS,
     pose_interval_ms: int = DEFAULT_POSE_INTERVAL_MS,
     workers: int = 2,
+    reuse: Path | None = None,
 ) -> dict:
     if not FACE_MODEL.is_file() or file_digest(FACE_MODEL) != FACE_MODEL_SHA256:
         raise ValueError("Install the pinned face asset in model/assets/README.md.")
@@ -175,13 +209,21 @@ def extract_holistic(
     entries = [e for e in load_entries(dataset) if not e.excluded]
     if not entries:
         raise ValueError("The public word inventory has no active clips.")
+    reuse_dir: Path | None = None
+    if reuse is not None and (reuse / "summary.json").is_file():
+        prev_summary = json.loads((reuse / "summary.json").read_text(encoding="utf-8"))
+        if (prev_summary.get("face_model_sha256") == FACE_MODEL_SHA256
+                and prev_summary.get("pose_model_sha256") == POSE_SHA256
+                and prev_summary.get("face_interval_ms") == face_interval_ms
+                and prev_summary.get("pose_interval_ms") == pose_interval_ms):
+            reuse_dir = reuse
 
     totals = Counter()
     by_source = defaultdict(Counter)
     all_face_lat = []
     all_pose_lat = []
     with staged_output(output) as stage, ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        tasks = [(dataset, entry, face_interval_ms, pose_interval_ms) for entry in entries]
+        tasks = [(dataset, entry, face_interval_ms, pose_interval_ms, reuse_dir) for entry in entries]
         for idx, (entry, doc, stats, face_lat, pose_lat) in enumerate(pool.map(_extract_clip, tasks), 1):
             (stage / f"{entry.id}.json").write_text(
                 json.dumps(doc, separators=(",", ":"), allow_nan=False), encoding="utf-8",
@@ -249,4 +291,5 @@ if __name__ == "__main__":
     cli.add_argument("--face-interval-ms", type=int, default=DEFAULT_FACE_INTERVAL_MS)
     cli.add_argument("--pose-interval-ms", type=int, default=DEFAULT_POSE_INTERVAL_MS)
     cli.add_argument("--workers", type=int, default=2)
+    cli.add_argument("--reuse", type=Path, default=None)
     print(json.dumps(extract_holistic(**vars(cli.parse_args())), indent=2))

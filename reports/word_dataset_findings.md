@@ -535,3 +535,49 @@ No held-out testing clip was used during training, feature selection, or thresho
 - **60% incomplete-sign prefix rejection (76 test clips):** **57/76 (75.0%) withheld** in causal live replay (`THANK YOU`: 12, `HELLO`: 6, `HELP`: 1; `GOOD MORNING`/`WELCOME`/`SORRY`: 0) and `31/76 (40.8%)` withheld in isolated evaluation (note: many long `pes_greetings`/`include` videos finish the core signing stroke before the 60% timestamp).
 - **End-to-end test-media CPU benchmark (89 clips / 8,591 frames):** **30.64 FPS**, **32.64 ms mean** / **29.33 ms median** / **59.36 ms p95** per frame (hand 22.06 ms mean, amortized face 3.40 ms mean, amortized pose 6.64 ms mean).
 - **Known limitations:** Small validation/test support for `GOOD MORNING` (1 val / 4 test), `WELCOME` (3 val / 3 test), and `SORRY` (3 val / 3 test); absence of verified `YES`/`NO`/`PLEASE` public clips; hardware webcam accuracy across varied rooms/angles remains unmeasured offline and should be verified in Live Recognition.
+
+## Expanded Vocabulary Word Mode (`word_signs_body_v3`)
+
+### Dataset audit, sources, licenses, and candidate selection
+
+`dataset/word_expanded_catalog.py` prepared `dataset/processed/words_online_expanded_v2` (741 active public clips across 29 candidate labels and `OTHER`, plus 101 excluded duplicates/split-conflict takes) and `dataset/processed/words_online_holistic_v2` (`57,945` total frames, `40,384` hand frames with `32,159` face + `34,219` body + `32,027` combined frames; `0` shared `sha256` or signer groups across splits):
+
+- **Verified public sources used:**
+  - **INCLUDE** (`Zenodo 4010759`, `CC-BY-4.0`): Official train/val/test partitions (`HELLO`, `THANK YOU`, `GOOD MORNING`, `FAMILY`, `SCHOOL`, plus screened candidates `HOUSE`, `DOCTOR`, `GOOD AFTERNOON`, `GOOD NIGHT`, `HOSPITAL`, `HOW ARE YOU`).
+  - **Amrita SLR v1** (`Mendeley dtg9s785v8/1`, `CC-BY-4.0`): Explicit signer-handle filename binding in `_amrita_annotation` (`0403` in `training`, `manideep`/`nachiketh` in `validation`, `krishnaraj` in `testing`) for `HELLO`, `THANK YOU`, `HELP`, `SORRY`, `WELCOME`, `STUDENT`, `WORK`, `NAME`, `FOOD` (`16.eat`), `DRINK` (`18.drinking`), `YESTERDAY`, `NIGHT`, `GOOD` (`9.good`), and unknown `OTHER` controls (`1.bird`, `2.black`, `47.umberlla`).
+  - **Emergency ISL v1** (`CC-BY-4.0`): 26 source-scoped participant codes split disjointly across training/validation/testing (`HELP`, `call` `OTHER` control).
+  - **PES Indian Sign Language Video Dataset v1** (`MIT`): Source-holdout `testing` (`20 HELLO`, `20 THANK YOU`, zero training/validation presence).
+- **Unavailable external datasets (`HTTP 401 Unauthorized` gated):** `Exploration-Lab/iSign` (`ISLTranslate`) and `Exploration-Lab/CISLR` remained inaccessible; therefore `YES`, `NO`, `PLEASE`, `OKAY`, `WAIT`, `WATER`, `UNDERSTAND`, `DON'T UNDERSTAND`, `WHAT`, `WHERE`, `WHY`, `WHEN`, `WHO`, `NEED`, `WANT`, `FINISHED`, and `NICE TO MEET YOU` could not be sourced with verified ISL labels.
+- **Validation-only vocabulary screening (`29 -> 15` reliable classes):** Before touching `testing`, candidate evaluation rejected classes with low validation accuracy, cross-word collisions, or single-validation-clip fragility:
+  - *Retained `15` words (`BODY_V3_WORDS`):* `HELLO`, `THANK YOU`, `HELP`, `SORRY`, `GOOD MORNING`, `WELCOME`, **`FAMILY`**, **`STUDENT`**, **`SCHOOL`**, **`WORK`**, **`NAME`**, **`FOOD`**, **`DRINK`**, **`YESTERDAY`**, **`NIGHT`**.
+  - *Omitted `14` candidates:* `FRIEND` (`0/6` calibrated val accuracy, false-fired `HELP` at `0.91`), `TODAY` (`0/3` raw/cal val accuracy), `TOMORROW` (`0/3` cal val accuracy), `DOCTOR` (only `4` training / `1` val clip, `0/1` live replay), `GOOD AFTERNOON` / `GOOD NIGHT` / `HOSPITAL` / `HOW ARE YOU` (`1` val clip each, collided with `GOOD MORNING` and `OTHER`), `HOUSE` (`2/7` validation `HELLO -> HOUSE` collision, only `7` train clips), `GOOD` (`2/6` cal val), `BAD` (`3/6` cal val), `BROTHER` (`3/6` cal val), `MOTHER` & `FATHER` (`4/6` val accuracy with mutual chin/mouth confusion).
+
+### Model statistics, evaluation, and baseline comparison
+
+- **Prepared 15-word subset (`model/trained/word_signs_body_v3/evaluation.json`):** **`505` usable videos** (`496` feature-usable; `288` training / `93` validation / `124` testing), **`26` Emergency signer codes**, **`100` unique signer/recording groups**, `0` cross-split leakage.
+- **Selected hyperparameters (validation only):** `C=1.0`, channel weights `(1.0, 0.9, 1.1, 1.1)`, `word_margin=0.06`, `other_margin=0.06`, `balance_power=0.7` (`1 / n^0.7` balanced sampling preventing rare-class inflation), multi-class `OTHER`-first calibration (`base_floor >= 0.45`).
+- **Validation summary (`93` clips: `68` targets + `25` `OTHER` controls):** **91.4%** overall (**88.2%** target, **`0.947` Macro F1**, `0/25` unknown FAs) isolated; **81.7%** overall (**75.0%** target, **`0.871` Macro F1**, `0/25` unknown FAs) causal live replay.
+
+| Held-out Testing (`124` clips: `106` targets + `18` `OTHER`) | `v3` Isolated (`P` / `R` / `F1`) | `v3` Live Replay (`P` / `R` / `F1`) | Shared 6-Word Baseline (`v2` Iso / Live, `86` clips) |
+| --- | ---: | ---: | ---: |
+| **HELLO** (`26` clips) | 19/26 (1.00 / 0.73 / 0.84) | 14/26 (1.00 / 0.54 / 0.70) | **26/26 (100%)** / **23/26 (88.5%)** |
+| **THANK YOU** (`27` clips) | 17/27 (1.00 / 0.63 / 0.77) | 8/27 (1.00 / 0.30 / 0.46) | **27/27 (100%)** / **24/27 (88.9%)** |
+| **HELP** (`13` clips) | **10/13 (1.00 / 0.77 / 0.87)** | **8/13 (1.00 / 0.62 / 0.76)** | 9/13 (69.2%) / 7/13 (53.8%) |
+| **SORRY** (`3` clips) | **3/3 (1.00 / 1.00 / 1.00)** | 2/3 (1.00 / 0.67 / 0.80) | 3/3 (100%) / 2/3 (66.7%) |
+| **GOOD MORNING** (`7` `v3` / `4` `v2`) | 1/7 (1.00 / 0.14 / 0.25) | 2/7 (1.00 / 0.29 / 0.44) | **3/4 (75.0%)** / **4/4 (100%)** |
+| **WELCOME** (`3` clips) | **3/3 (1.00 / 1.00 / 1.00)** | **3/3 (1.00 / 1.00 / 1.00)** | 3/3 (100%) / 3/3 (100%) |
+| **FAMILY** (`2` clips) | **2/2 (1.00 / 1.00 / 1.00)** | 1/2 (1.00 / 0.50 / 0.67) | — |
+| **STUDENT** (`3` clips) | **3/3 (1.00 / 1.00 / 1.00)** | **3/3 (1.00 / 1.00 / 1.00)** | — |
+| **SCHOOL** (`4` clips) | 4/4 (0.36 / 1.00 / 0.53) | 2/4 (0.18 / 0.50 / 0.27) | — |
+| **WORK** (`3` clips) | **3/3 (1.00 / 1.00 / 1.00)** | 2/3 (1.00 / 0.67 / 0.80) | — |
+| **NAME** (`3` clips) | 2/3 (1.00 / 0.67 / 0.80) | 2/3 (1.00 / 0.67 / 0.80) | — |
+| **FOOD** (`3` clips) | **3/3 (1.00 / 1.00 / 1.00)** | **3/3 (1.00 / 1.00 / 1.00)** | — |
+| **DRINK** (`3` clips) | **3/3 (1.00 / 1.00 / 1.00)** | **3/3 (1.00 / 1.00 / 1.00)** | — |
+| **YESTERDAY** (`3` clips) | 0/3 (0.00 / 0.00 / 0.00) | 0/3 (0.00 / 0.00 / 0.00) | — |
+| **NIGHT** (`3` clips) | **3/3 (1.00 / 1.00 / 1.00)** | **3/3 (1.00 / 1.00 / 1.00)** | — |
+| **All targets** (`106` `v3` / `76` `v2`) | **76/106 (71.7%)** | **56/106 (52.8%)** | 71/76 (93.4%) / 63/76 (82.9%) |
+| **Overall & Macro F1** | **75.8% acc · `0.805` F1** | **59.7% acc · `0.713` F1** | **94.2% acc** / **84.9% acc** |
+| **Unknown (`OTHER`) false accepts** | **0/18 (0.0%)** | **0/18 (0.0%)** | 0/10 (0.0%) / 0/10 (0.0%) |
+
+- **Confusion matrix & prefix checks:** In held-out testing, `THANK YOU -> SCHOOL` was the only cross-word error (`7` isolated / `9` live replay; all other non-accepted targets were cleanly withheld as `OTHER`, `FRR = 21.7%` isolated / `38.7%` live replay). On first-60% incomplete-prefix probing (`106` clips), **93/106 (87.7%)** were withheld in causal live replay (`HELLO 6, SCHOOL 3, THANK YOU 2, HELP 1, FOOD 1`) and `50/106` in isolated windows. `participant_disjoint_emergency`: `8/10` targets & `0/10` control FAs in both isolated and live replay (`5` held-out participants).
+- **Latency, memory, and hardware note:** Model load measured **`11.93–32.18 ms`** (`+1.51 MB` RSS delta). Clean uninterrupted offline CPU benchmark across all `124` testing videos (`11,424` frames): **`28.34 FPS`**, **`35.28 ms` mean / `30.55 ms` median / `66.68 ms` p95** per frame (hand `23.56 ms` mean, amortized face `3.89 ms`, amortized pose `7.22 ms`). A brief non-recording `Webcam(0)` capture smoke check ran `60` frames at **`27.2 FPS` reported** (`18.70 ms` median per-frame processing, `body_aware_active=True`, `15` labels, `237.0 MB` live RSS / `388.4 MB` peak RSS) and released cleanly; live human-signer accuracy across all 15 words remains unmeasured until physical webcam rehearsal, and `--live-word-model .\model\trained\word_signs_body_v2` preserves instant rollback to the 6-word model.
