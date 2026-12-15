@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PreferencesPlugin } from '@capacitor/preferences';
+import type { TextToSpeechPlugin } from '@capacitor-community/text-to-speech';
 import {
   buildApiUrl,
   buildWsUrl,
@@ -6,6 +8,7 @@ import {
   saveBackendUrlSync,
   validateBackendUrl,
 } from '../services/backendConnection';
+import { subscribeAppLifecycle } from '../services/lifecycle';
 import {
   detectPlatform,
   getPlatformCapabilities,
@@ -19,9 +22,15 @@ import {
 import {
   appStorage,
   BrowserLocalStorageAdapter,
+  initializePlatformStorage,
   readSyncJson,
   setAppStorageAdapter,
 } from '../services/storage';
+import {
+  setCapacitorTtsPlugin,
+  speakSentenceText,
+  stopAllSpeech,
+} from '../services/ttsService';
 import { registerAppServiceWorker } from '../main';
 
 describe('Phase 1 Frontend Platform & Adapter Layer', () => {
@@ -119,5 +128,100 @@ describe('Phase 1 Frontend Platform & Adapter Layer', () => {
     const res = await recognitionEngine.checkHealth();
     expect(customHealth).toHaveBeenCalledTimes(1);
     expect(res.engine).toBe('OfflineMock');
+  });
+
+  it('migrates legacy localStorage into Capacitor Preferences without overwriting existing native data', async () => {
+    const nativeBacking = new Map<string, string>([
+      ['handsign_theme_id_v1', 'espresso'],
+      ['handsign_backend_url', 'http://192.168.1.50:8000'],
+    ]);
+    const fakePreferences = {
+      configure: vi.fn(),
+      get: vi.fn(async ({ key }: { key: string }) => ({ value: nativeBacking.get(key) ?? null })),
+      set: vi.fn(async ({ key, value }: { key: string; value: string }) => {
+        nativeBacking.set(key, value);
+      }),
+      remove: vi.fn(async ({ key }: { key: string }) => {
+        nativeBacking.delete(key);
+      }),
+      clear: vi.fn(async () => nativeBacking.clear()),
+      keys: vi.fn(async () => ({ keys: [...nativeBacking.keys()] })),
+      migrate: vi.fn(async () => ({ migrated: [], existing: [] })),
+      removeOld: vi.fn(),
+    } as unknown as PreferencesPlugin;
+
+    // Seed localStorage: one empty/stale conflicting value + one unmigrated key.
+    window.localStorage.setItem('handsign_theme_id_v1', '');
+    window.localStorage.setItem('handsign_accent_id_v1', 'sage');
+    const g = window as unknown as Record<string, unknown>;
+    g.Capacitor = { isNativePlatform: () => true };
+
+    const hydrated = await initializePlatformStorage(fakePreferences);
+    // Native Preferences value MUST NOT be overwritten by empty localStorage.
+    expect(nativeBacking.get('handsign_theme_id_v1')).toBe('espresso');
+    expect(hydrated['handsign_backend_url']).toBe('http://192.168.1.50:8000');
+    // Unmigrated non-empty localStorage key safely copied to native storage.
+    expect(nativeBacking.get('handsign_accent_id_v1')).toBe('sage');
+    expect(await appStorage.getItem('handsign_accent_id_v1')).toBe('sage');
+  });
+
+  it('uses Capacitor TextToSpeech on Android without triggering browser speechSynthesis twice', async () => {
+    const g = window as unknown as Record<string, unknown>;
+    g.Capacitor = { isNativePlatform: () => true };
+    const browserSpeakSpy = vi.fn();
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: { speak: browserSpeakSpy, cancel: vi.fn(), getVoices: () => [] },
+    });
+
+    const speakMock = vi.fn().mockResolvedValue(undefined);
+    const stopMock = vi.fn().mockResolvedValue(undefined);
+    const fakeTts = {
+      speak: speakMock,
+      stop: stopMock,
+      getSupportedLanguages: vi.fn(),
+      getSupportedVoices: vi.fn(async () => ({ voices: [] })),
+      isLanguageSupported: vi.fn(),
+      openInstall: vi.fn(),
+      addListener: vi.fn(),
+    } as unknown as TextToSpeechPlugin;
+    setCapacitorTtsPlugin(fakeTts);
+
+    const statuses: string[] = [];
+    await speakSentenceText('THANK YOU', {
+      engine: 'browser',
+      rate: 1.0,
+      lang: 'en-IN',
+      onStatus: (s) => statuses.push(s),
+      onError: vi.fn(),
+    });
+    expect(speakMock).toHaveBeenCalledTimes(1);
+    expect(browserSpeakSpy).not.toHaveBeenCalled();
+
+    stopAllSpeech('browser', (s) => statuses.push(s));
+    expect(stopMock).toHaveBeenCalled();
+  });
+
+  it('invokes lifecycle background/foreground/offline/online callbacks safely', () => {
+    const onBackground = vi.fn();
+    const onForeground = vi.fn();
+    const onOffline = vi.fn();
+    const onOnline = vi.fn();
+    const unsub = subscribeAppLifecycle({ onBackground, onForeground, onOffline, onOnline });
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(onBackground).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(onForeground).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    expect(onOffline).toHaveBeenCalledTimes(1);
+    expect(onOnline).toHaveBeenCalledTimes(1);
+
+    unsub();
   });
 });

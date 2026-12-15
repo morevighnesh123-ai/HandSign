@@ -84,7 +84,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
             <button
               type="button"
               onClick={onStart}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold hs-press ${accent.solid}`}
+              className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold hs-press ${accent.solid}`}
             >
               <Camera className="w-3.5 h-3.5" />
               <span>{cameraState === 'initializing' ? 'Starting...' : 'Start Camera'}</span>
@@ -93,7 +93,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
             <button
               type="button"
               onClick={onStop}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold hs-press"
+              className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold hs-press"
             >
               <CameraOff className="w-3.5 h-3.5" />
               <span>Stop Camera</span>
@@ -164,7 +164,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
       {/* Viewfinder Surface */}
       <div
-        className="relative rounded-xl overflow-hidden bg-[#070709] border border-white/[0.08] aspect-video flex items-center justify-center"
+        className="relative rounded-xl overflow-hidden bg-[#070709] border border-white/[0.08] aspect-[4/3] sm:aspect-video min-h-[210px] flex items-center justify-center"
         style={{ backgroundImage: 'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)', backgroundSize: '18px 18px' }}
       >
         {cameraSource === 'browser' ? (

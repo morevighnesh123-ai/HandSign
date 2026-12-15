@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        LAN companion development config: permits HTTP and WS traffic to a laptop Python backend
+        over private Wi-Fi subnets. Production remote deployments should disable cleartext and use HTTPS/WSS.
+    -->
+    <!-- capacitor:cleartext orig=true -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

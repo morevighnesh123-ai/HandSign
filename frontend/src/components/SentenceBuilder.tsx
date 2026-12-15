@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { AudioWaveformDiagramSVG } from './StudioDiagrams';
 import type { AccentInk, StudioSettings, StudioTheme } from '../types/handsign';
-import type { TtsStatus } from '../services/ttsService';
+import type { TtsStatus, TtsVoiceItem } from '../services/ttsService';
 
 export interface SentenceBuilderProps {
   theme: StudioTheme;
@@ -43,7 +43,7 @@ export interface SentenceBuilderProps {
   onStopSpeech: () => void;
   settings: StudioSettings;
   setSettings: React.Dispatch<React.SetStateAction<StudioSettings>>;
-  voices: SpeechSynthesisVoice[];
+  voices: TtsVoiceItem[];
   hostVoices: Array<{ name: string; lang: string }>;
   selectedVoiceURI: string;
   setSelectedVoiceURI: (uri: string) => void;
@@ -168,10 +168,10 @@ export const SentenceBuilder: React.FC<SentenceBuilderProps> = ({
 
       {/* Editing & Punctuation Controls */}
       <div className="flex flex-wrap items-center gap-1.5">
-        <button type="button" onClick={onAddSpace} className={`px-3 py-1.5 rounded-lg border text-xs font-medium hs-press ${theme.btnSecondary}`}>
+        <button type="button" onClick={onAddSpace} className={`min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-lg border text-xs font-medium hs-press ${theme.btnSecondary}`}>
           Space
         </button>
-        <button type="button" onClick={onBackspace} className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium hs-press ${theme.btnSecondary}`}>
+        <button type="button" onClick={onBackspace} className={`min-h-[38px] sm:min-h-[34px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium hs-press ${theme.btnSecondary}`}>
           <Delete className="w-3.5 h-3.5" /> Backspace
         </button>
         <div className="inline-flex items-center gap-1">

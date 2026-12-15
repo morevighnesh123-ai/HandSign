@@ -172,9 +172,9 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
   it('allows configuring a LAN backend URL for mobile Wi-Fi connectivity', async () => {
     render(<App />);
     fireEvent.click(screen.getAllByRole('button', { name: /Settings/i })[0]);
-    const input = screen.getByPlaceholderText(/Same origin/i) as HTMLInputElement;
+    const input = screen.getByLabelText(/Backend server address/i) as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'http://192.168.0.101:8000' } });
-    fireEvent.click(screen.getByRole('button', { name: /Save & Test/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Connect & Test/i }));
     await waitFor(() => {
       expect(window.localStorage.getItem('handsign_backend_url')).toBe('http://192.168.0.101:8000');
     });

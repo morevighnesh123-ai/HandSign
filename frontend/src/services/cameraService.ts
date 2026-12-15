@@ -34,6 +34,17 @@ export async function listBrowserCameras(): Promise<BrowserCameraDevice[]> {
   }
 }
 
+export function getRecommendedStreamProfile(isMobile: boolean): {
+  maxWidth: number;
+  jpegQuality: number;
+  maxFps: number;
+} {
+  if (isMobile) {
+    return { maxWidth: 480, jpegQuality: 0.65, maxFps: 14 };
+  }
+  return { maxWidth: 640, jpegQuality: 0.72, maxFps: 24 };
+}
+
 export async function openBrowserCamera(opts: {
   deviceId?: string;
   facingMode?: 'user' | 'environment';
@@ -45,13 +56,13 @@ export async function openBrowserCamera(opts: {
         ok: false,
         errorType: 'https_required',
         message:
-          'Mobile browsers require HTTPS for device camera access over Wi-Fi. Either open HandSign over HTTPS or switch Camera Source to Host PC Webcam.',
+          'Mobile browsers require HTTPS for device camera access over Wi-Fi. Either open HandSign over HTTPS, use the HandSign Android app, or switch Camera Source to Host PC Webcam.',
       };
     }
     return {
       ok: false,
       errorType: 'unsupported',
-      message: 'This browser does not expose camera capture (getUserMedia). Try Host PC Webcam or an updated browser.',
+      message: 'This runtime does not expose camera capture (getUserMedia). Try Host PC Webcam or an updated browser.',
     };
   }
 
@@ -71,7 +82,8 @@ export async function openBrowserCamera(opts: {
       return {
         ok: false,
         errorType: 'permission_denied',
-        message: 'Camera permission was denied. Allow camera access in your browser site settings and retry.',
+        message:
+          'Camera permission was denied. Allow camera access in browser site settings or Android App Permissions (Settings → Apps → HandSign → Permissions → Camera), then tap Retry.',
       };
     }
     if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {

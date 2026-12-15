@@ -39,14 +39,23 @@ import { SettingsScreen } from './screens/SettingsScreen';
 import { getSavedBackendUrl } from './services/backendConnection';
 import {
   captureVideoFrameJpeg,
+  getRecommendedStreamProfile,
   openBrowserCamera,
   stopMediaStream,
 } from './services/cameraService';
+import { subscribeAppLifecycle } from './services/lifecycle';
 import type { SocketConnectionStatus } from './services/liveSocket';
+import { detectPlatform } from './services/platform';
 import { recognitionEngine, type LiveRecognitionConnection } from './services/recognitionEngine';
-import { appStorage, readSyncJson, readSyncStorage } from './services/storage';
+import {
+  appStorage,
+  initializePlatformStorage,
+  parseJsonValue,
+  readSyncJson,
+  readSyncStorage,
+} from './services/storage';
 import { resolveTtsAvailability, ttsAdapter } from './services/ttsAdapter';
-import type { TtsStatus } from './services/ttsService';
+import type { TtsStatus, TtsVoiceItem } from './services/ttsService';
 import { ACCENT_INKS, STUDIO_THEMES } from './theme/studioTokens';
 import type {
   AccentId,
@@ -200,12 +209,12 @@ export function HandSignStudioApp() {
   const [practiceLaunchMode, setPracticeLaunchMode] = useState<'webcam' | 'media'>('webcam');
 
   // TTS State
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voices, setVoices] = useState<TtsVoiceItem[]>([]);
   const [hostVoices, setHostVoices] = useState<Array<{ name: string; lang: string }>>([]);
   const [selectedVoiceURI, setSelectedVoiceURI] = useState('');
   const [ttsStatus, setTtsStatus] = useState<TtsStatus>('idle');
 
-  // Refs for High-Frequency Video & WebSocket Streaming
+  // Refs for High-Frequency Video, Navigation History, & Lifecycle Safety
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fullscreenVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -213,6 +222,13 @@ export function HandSignStudioApp() {
   const framePumpTimerRef = useRef<number | null>(null);
   const socketRef = useRef<LiveRecognitionConnection | null>(null);
   const lastAcceptedEventSigRef = useRef<string | null>(null);
+  const cameraLaunchSeqRef = useRef(0);
+  const resumeCameraOnForegroundRef = useRef(false);
+  const pageHistoryRef = useRef<PageId[]>([]);
+  const cameraStateRef = useRef<CameraConnectionState>('idle');
+  cameraStateRef.current = cameraState;
+  const activePageRef = useRef<PageId>('dashboard');
+  activePageRef.current = activePage;
   const autoSpeakRef = useRef(settings.autoSpeak);
   autoSpeakRef.current = settings.autoSpeak;
 
@@ -223,6 +239,44 @@ export function HandSignStudioApp() {
   const accentText = darkMode ? accent.textDark : accent.textLight;
   const accentSoft = darkMode ? accent.softDark : accent.softLight;
   const padCard = settings.density === 'compact' ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5';
+
+  const navigateTo = useCallback((next: PageId) => {
+    setActivePage((prev) => {
+      if (prev !== next) {
+        pageHistoryRef.current = [...pageHistoryRef.current.slice(-15), prev];
+      }
+      return next;
+    });
+  }, []);
+
+  // Hydrate native Capacitor Preferences (migrating non-empty localStorage once safely)
+  useEffect(() => {
+    let active = true;
+    void initializePlatformStorage().then((hydrated) => {
+      if (!active) return;
+      const savedTheme = hydrated[STORAGE_THEME_KEY] as ThemeId | undefined;
+      if (savedTheme && savedTheme in STUDIO_THEMES) setThemeId(savedTheme);
+      const savedAccent = hydrated[STORAGE_ACCENT_KEY] as AccentId | undefined;
+      if (savedAccent && savedAccent in ACCENT_INKS) setAccentId(savedAccent);
+      const savedSettingsRaw = hydrated[STORAGE_SETTINGS_KEY];
+      const savedUrl = hydrated['handsign_backend_url'];
+      if (savedSettingsRaw || savedUrl) {
+        setSettings((prev) => {
+          const merged = savedSettingsRaw ? parseJsonValue(savedSettingsRaw, prev) : prev;
+          return savedUrl ? { ...merged, backendUrl: savedUrl } : merged;
+        });
+      }
+      if (hydrated['handsign_mastered_alpha']) {
+        setMasteredAlphabets(parseJsonValue(hydrated['handsign_mastered_alpha'], []));
+      }
+      if (hydrated['handsign_mastered_nums']) {
+        setMasteredNumbers(parseJsonValue(hydrated['handsign_mastered_nums'], []));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Persist user preferences cleanly via platform storage adapter
   useEffect(() => {
@@ -257,6 +311,12 @@ export function HandSignStudioApp() {
 
   // Load real capabilities + sessions from recognition engine adapter
   const loadBackendData = useCallback(async () => {
+    if (detectPlatform() === 'capacitor' && !settings.backendUrl.trim()) {
+      setBackendError(
+        'Enter your Windows laptop Wi-Fi IP (for example http://192.168.1.100:8000) under Settings → Connection.'
+      );
+      return;
+    }
     try {
       const [caps, sessData] = await Promise.all([
         recognitionEngine.getCapabilities(settings.backendUrl),
@@ -281,15 +341,24 @@ export function HandSignStudioApp() {
     loadBackendData();
   }, [loadBackendData]);
 
-  // Load Browser Voices & cleanup speech on unmount
+  // Load Device Voices (Browser SpeechSynthesis or Capacitor Android TTS) & cleanup on unmount
   useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const sync = () => setVoices(ttsAdapter.getBrowserVoices());
+    let mounted = true;
+    const sync = () => {
+      void ttsAdapter.listDeviceVoices().then((list) => {
+        if (mounted) setVoices(list);
+      });
+    };
     sync();
-    window.speechSynthesis.onvoiceschanged = sync;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.onvoiceschanged = sync;
+    }
     return () => {
-      window.speechSynthesis.onvoiceschanged = null;
-      window.speechSynthesis.cancel();
+      mounted = false;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.onvoiceschanged = null;
+        window.speechSynthesis.cancel();
+      }
     };
   }, []);
 
@@ -355,8 +424,9 @@ export function HandSignStudioApp() {
     [pushUndo, currentWordLetters, handleSpeak]
   );
 
-  // Stop & cleanup live WebSocket + Camera stream cleanly
+  // Stop & cleanup live WebSocket + Camera stream cleanly (invalidating pending launches)
   const stopCamera = useCallback(() => {
+    cameraLaunchSeqRef.current += 1;
     if (framePumpTimerRef.current !== null) {
       window.clearInterval(framePumpTimerRef.current);
       framePumpTimerRef.current = null;
@@ -391,10 +461,23 @@ export function HandSignStudioApp() {
     }
   }, [isCameraFullscreen, cameraState, settings.cameraSource, activePage]);
 
-  // Start Real Recognition Session (Browser WebRTC OR Host PC Webcam)
+  // Release camera cleanly when leaving active recognition screens (Dashboard, Translate, Practice)
+  useEffect(() => {
+    const usesCamera =
+      isCameraFullscreen ||
+      activePage === 'dashboard' ||
+      activePage === 'translate' ||
+      activePage === 'practice';
+    if (!usesCamera && (cameraState === 'connected' || cameraState === 'initializing')) {
+      stopCamera();
+    }
+  }, [activePage, isCameraFullscreen, cameraState, stopCamera]);
+
+  // Start Real Recognition Session (Browser WebRTC OR Host PC Webcam) with overlap protection
   const startCamera = useCallback(
     async (overrideSource?: 'browser' | 'host') => {
       stopCamera();
+      const launchSeq = cameraLaunchSeqRef.current;
       const source = overrideSource || settings.cameraSource;
       setCameraErrorMsg(null);
       setCameraState('initializing');
@@ -406,6 +489,11 @@ export function HandSignStudioApp() {
           facingMode: settings.facingMode,
           resolution: settings.resolution,
         });
+        // Prevent leaked parallel streams if Stop Camera or another Start ran during permission prompt.
+        if (launchSeq !== cameraLaunchSeqRef.current) {
+          stopMediaStream(res.stream || null);
+          return;
+        }
         if (!res.ok || !res.stream) {
           setCameraErrorMsg(res.message || 'Unable to start camera.');
           if (res.errorType === 'https_required') setCameraState('https_required');
@@ -419,6 +507,9 @@ export function HandSignStudioApp() {
         if (videoRef.current) videoRef.current.srcObject = stream;
         if (fullscreenVideoRef.current) fullscreenVideoRef.current.srcObject = stream;
       }
+
+      const streamProfile = getRecommendedStreamProfile(detectPlatform() === 'capacitor');
+      const effectiveFps = Math.max(5, Math.min(streamProfile.maxFps, settings.targetFps));
 
       const socket = recognitionEngine.createLiveConnection({
         onStatusChange: (status, detail) => {
@@ -460,7 +551,7 @@ export function HandSignStudioApp() {
         enableHybridTracking: settings.enableHybridTracking,
         source,
         cameraIndex: settings.hostCameraIndex,
-        targetFps: settings.targetFps,
+        targetFps: effectiveFps,
         backendUrl: settings.backendUrl,
       });
 
@@ -469,12 +560,17 @@ export function HandSignStudioApp() {
 
       if (source === 'browser') {
         if (!captureCanvasRef.current) captureCanvasRef.current = document.createElement('canvas');
-        const intervalMs = Math.max(35, Math.round(1000 / Math.max(5, settings.targetFps)));
+        const intervalMs = Math.max(35, Math.round(1000 / effectiveFps));
         framePumpTimerRef.current = window.setInterval(() => {
           if (!socketRef.current?.canSendFrame()) return;
           const activeEl = fullscreenVideoRef.current?.srcObject ? fullscreenVideoRef.current : videoRef.current;
           if (!activeEl || !captureCanvasRef.current) return;
-          const frameDataUrl = captureVideoFrameJpeg(activeEl, captureCanvasRef.current, 640, 0.72);
+          const frameDataUrl = captureVideoFrameJpeg(
+            activeEl,
+            captureCanvasRef.current,
+            streamProfile.maxWidth,
+            streamProfile.jpegQuality
+          );
           if (frameDataUrl) socketRef.current.sendFrame(frameDataUrl);
         }, intervalMs);
       }
@@ -680,6 +776,85 @@ export function HandSignStudioApp() {
     }
   }, [settings.backendUrl, addToast]);
 
+  // Subscribe to native & web lifecycle events (background/pause/screen lock, foreground, network, Android back)
+  useEffect(() => {
+    return subscribeAppLifecycle({
+      onBackground: () => {
+        const wasActive =
+          cameraStateRef.current === 'connected' || cameraStateRef.current === 'initializing';
+        resumeCameraOnForegroundRef.current = wasActive;
+        if (wasActive) {
+          stopCamera();
+        }
+        handleStopSpeech();
+      },
+      onForeground: () => {
+        void loadBackendData();
+        if (resumeCameraOnForegroundRef.current) {
+          resumeCameraOnForegroundRef.current = false;
+          const page = activePageRef.current;
+          if (page === 'dashboard' || page === 'translate' || page === 'practice') {
+            void startCamera();
+          }
+        }
+      },
+      onOffline: () => {
+        setBackendError('Device appears offline. Reconnect to the same Wi-Fi network as your laptop.');
+      },
+      onOnline: () => {
+        void loadBackendData();
+      },
+      onAndroidBack: () => {
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+          return true;
+        }
+        if (quickRefOpen) {
+          setQuickRefOpen(false);
+          return true;
+        }
+        if (shortcutsModalOpen) {
+          setShortcutsModalOpen(false);
+          return true;
+        }
+        if (themeMenuOpen) {
+          setThemeMenuOpen(false);
+          return true;
+        }
+        if (isCameraFullscreen) {
+          setIsCameraFullscreen(false);
+          return true;
+        }
+        if (sidebarOpen) {
+          setSidebarOpen(false);
+          return true;
+        }
+        const prev = pageHistoryRef.current.pop();
+        if (prev && prev !== activePageRef.current) {
+          setActivePage(prev);
+          return true;
+        }
+        if (activePageRef.current !== 'dashboard') {
+          setActivePage('dashboard');
+          return true;
+        }
+        stopCamera();
+        return false;
+      },
+    });
+  }, [
+    stopCamera,
+    startCamera,
+    handleStopSpeech,
+    loadBackendData,
+    commandPaletteOpen,
+    quickRefOpen,
+    shortcutsModalOpen,
+    themeMenuOpen,
+    isCameraFullscreen,
+    sidebarOpen,
+  ]);
+
   // Global keyboard shortcuts (paused during active typing)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -742,7 +917,7 @@ export function HandSignStudioApp() {
   const openPracticeWith = (category: RecognitionMode, value: string) => {
     setPracticeTarget({ category, value });
     setPracticeLaunchMode('webcam');
-    setActivePage('practice');
+    navigateTo('practice');
     setQuickRefOpen(false);
     setIsCameraFullscreen(false);
     setSidebarOpen(false);
@@ -796,7 +971,7 @@ export function HandSignStudioApp() {
             <button
               type="button"
               onClick={() => {
-                setActivePage('dashboard');
+                navigateTo('dashboard');
                 setSidebarOpen(false);
               }}
               className="flex items-center gap-2.5 text-left"
@@ -818,14 +993,14 @@ export function HandSignStudioApp() {
           </div>
 
           <nav className="space-y-1">
-            <button type="button" onClick={() => { setActivePage('dashboard'); setSidebarOpen(false); }} className={navItemClass(activePage === 'dashboard')}>
+            <button type="button" onClick={() => { navigateTo('dashboard'); setSidebarOpen(false); }} className={navItemClass(activePage === 'dashboard')}>
               <span className="flex items-center gap-2.5">
                 <LayoutDashboard className="w-4 h-4" style={{ color: activePage === 'dashboard' ? accent.hexPrimary : undefined }} />
                 <span>Dashboard</span>
               </span>
             </button>
 
-            <button type="button" onClick={() => { setActivePage('translate'); setSidebarOpen(false); }} className={navItemClass(activePage === 'translate')}>
+            <button type="button" onClick={() => { navigateTo('translate'); setSidebarOpen(false); }} className={navItemClass(activePage === 'translate')}>
               <span className="flex items-center gap-2.5">
                 <Video className="w-4 h-4" style={{ color: activePage === 'translate' ? accent.hexPrimary : undefined }} />
                 <span>Live Translate</span>
@@ -833,7 +1008,7 @@ export function HandSignStudioApp() {
               {cameraState === 'connected' && <span className="w-2 h-2 rounded-full bg-emerald-500" />}
             </button>
 
-            <button type="button" onClick={() => { setActivePage('practice'); setSidebarOpen(false); }} className={navItemClass(activePage === 'practice')}>
+            <button type="button" onClick={() => { navigateTo('practice'); setSidebarOpen(false); }} className={navItemClass(activePage === 'practice')}>
               <span className="flex items-center gap-2.5">
                 <Target className="w-4 h-4" style={{ color: activePage === 'practice' ? accent.hexPrimary : undefined }} />
                 <span>Practice &amp; Media</span>
@@ -855,7 +1030,7 @@ export function HandSignStudioApp() {
                 <div className={`ml-5 pl-3 mt-1 space-y-1 border-l ${activeTheme.borderHairline}`}>
                   <button
                     type="button"
-                    onClick={() => { setActivePage('alphabet'); setSidebarOpen(false); }}
+                    onClick={() => { navigateTo('alphabet'); setSidebarOpen(false); }}
                     className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs ${
                       activePage === 'alphabet' ? `${accentSoft} border` : `${activeTheme.textMuted} ${activeTheme.hoverRow}`
                     }`}
@@ -865,7 +1040,7 @@ export function HandSignStudioApp() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setActivePage('numbers'); setSidebarOpen(false); }}
+                    onClick={() => { navigateTo('numbers'); setSidebarOpen(false); }}
                     className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs ${
                       activePage === 'numbers' ? `${accentSoft} border` : `${activeTheme.textMuted} ${activeTheme.hoverRow}`
                     }`}
@@ -877,14 +1052,14 @@ export function HandSignStudioApp() {
               )}
             </div>
 
-            <button type="button" onClick={() => { setActivePage('gestures'); setSidebarOpen(false); }} className={navItemClass(activePage === 'gestures')}>
+            <button type="button" onClick={() => { navigateTo('gestures'); setSidebarOpen(false); }} className={navItemClass(activePage === 'gestures')}>
               <span className="flex items-center gap-2.5">
                 <Sparkles className="w-4 h-4" style={{ color: activePage === 'gestures' ? accent.hexPrimary : undefined }} />
                 <span>Word Vocabulary</span>
               </span>
             </button>
 
-            <button type="button" onClick={() => { setActivePage('history'); setSidebarOpen(false); }} className={navItemClass(activePage === 'history')}>
+            <button type="button" onClick={() => { navigateTo('history'); setSidebarOpen(false); }} className={navItemClass(activePage === 'history')}>
               <span className="flex items-center gap-2.5">
                 <History className="w-4 h-4" style={{ color: activePage === 'history' ? accent.hexPrimary : undefined }} />
                 <span>History</span>
@@ -892,14 +1067,14 @@ export function HandSignStudioApp() {
               <span className="font-mono text-[10px] opacity-70">{sessions.length}</span>
             </button>
 
-            <button type="button" onClick={() => { setActivePage('settings'); setSidebarOpen(false); }} className={navItemClass(activePage === 'settings')}>
+            <button type="button" onClick={() => { navigateTo('settings'); setSidebarOpen(false); }} className={navItemClass(activePage === 'settings')}>
               <span className="flex items-center gap-2.5">
                 <Settings className="w-4 h-4" style={{ color: activePage === 'settings' ? accent.hexPrimary : undefined }} />
                 <span>Settings</span>
               </span>
             </button>
 
-            <button type="button" onClick={() => { setActivePage('help'); setSidebarOpen(false); }} className={navItemClass(activePage === 'help')}>
+            <button type="button" onClick={() => { navigateTo('help'); setSidebarOpen(false); }} className={navItemClass(activePage === 'help')}>
               <span className="flex items-center gap-2.5">
                 <HelpCircle className="w-4 h-4" style={{ color: activePage === 'help' ? accent.hexPrimary : undefined }} />
                 <span>Help &amp; Mobile Setup</span>
@@ -1055,7 +1230,7 @@ export function HandSignStudioApp() {
               </button>
               <button
                 type="button"
-                onClick={() => setActivePage('settings')}
+                onClick={() => navigateTo('settings')}
                 className="px-2.5 py-1 rounded border border-amber-400/40 text-xs font-medium hover:bg-amber-500/20"
               >
                 Configure Host
@@ -1082,10 +1257,10 @@ export function HandSignStudioApp() {
               latestPrediction={latestPrediction}
               recognitionState={recognitionState}
               fullComposedText={fullComposedText}
-              onNavigate={setActivePage}
+              onNavigate={navigateTo}
               onOpenMediaUpload={() => {
                 setPracticeLaunchMode('media');
-                setActivePage('practice');
+                navigateTo('practice');
               }}
               onSpeak={() => handleSpeak()}
             />
@@ -1148,7 +1323,7 @@ export function HandSignStudioApp() {
               onAppendExternalText={(txt, mode) => {
                 pushUndo();
                 setSentence((prev) => [prev, txt].filter(Boolean).join(' '));
-                setActivePage('translate');
+                navigateTo('translate');
                 addToast(`Added ${mode} analysis text to Sentence Builder.`, 'success');
               }}
               addToast={addToast}
@@ -1279,7 +1454,7 @@ export function HandSignStudioApp() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActivePage(item.id)}
+                onClick={() => navigateTo(item.id)}
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-medium hs-press ${
                   active ? accentText : activeTheme.textMuted
                 }`}
@@ -1441,9 +1616,9 @@ export function HandSignStudioApp() {
               {[
                 { label: cameraState === 'connected' ? 'Stop Camera' : 'Start Camera', tag: 'Camera', run: () => (cameraState === 'connected' ? stopCamera() : startCamera()) },
                 { label: 'Speak Current Sentence', tag: 'Speech', run: () => handleSpeak() },
-                { label: 'Open Live Translate Studio', tag: 'Page', run: () => setActivePage('translate') },
-                { label: 'Open Image & Video Analyzer', tag: 'Media', run: () => { setPracticeLaunchMode('media'); setActivePage('practice'); } },
-                { label: 'Open Connection & Wi-Fi Setup', tag: 'Settings', run: () => setActivePage('settings') },
+                { label: 'Open Live Translate Studio', tag: 'Page', run: () => navigateTo('translate') },
+                { label: 'Open Image & Video Analyzer', tag: 'Media', run: () => { setPracticeLaunchMode('media'); navigateTo('practice'); } },
+                { label: 'Open Connection & Wi-Fi Setup', tag: 'Settings', run: () => navigateTo('settings') },
                 ...ALPHABET_DATA.map((a) => ({ label: `Practice Letter ${a.letter}`, tag: 'A–Z', run: () => openPracticeWith('alphabet', a.letter) })),
                 ...(capabilities?.supported.words || []).map((w) => ({ label: `Practice Word: ${w}`, tag: 'Word', run: () => openPracticeWith('word', w) })),
               ]
