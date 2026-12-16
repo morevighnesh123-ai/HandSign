@@ -19,9 +19,11 @@ import type {
   AccentInk,
   CameraConnectionState,
   CameraSourceMode,
+  LandmarkPayload,
   LivePredictionMessage,
   RecognitionMode,
   RecognitionState,
+  RuntimePipelineMetrics,
   StudioSettings,
   StudioTheme,
   TimelineEvent,
@@ -38,6 +40,7 @@ export function LiveTranslateScreen({
   setSettings,
   cameraProps,
   latestPrediction,
+  pipelineMetrics,
   recognitionState,
   recentTimeline,
   sentenceProps,
@@ -63,6 +66,7 @@ export function LiveTranslateScreen({
     mirrorCamera: boolean;
     showLandmarks: boolean;
     showLinks: boolean;
+    landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
     onStart: () => void;
     onStop: () => void;
     onToggleSource: () => void;
@@ -72,6 +76,7 @@ export function LiveTranslateScreen({
     onFlipBrowserCamera: () => void;
   };
   latestPrediction: LivePredictionMessage | null;
+  pipelineMetrics?: RuntimePipelineMetrics;
   recognitionState: RecognitionState;
   recentTimeline: TimelineEvent[];
   sentenceProps: Omit<SentenceBuilderProps, 'theme' | 'accent' | 'padCard' | 'tentativeCandidate' | 'onAcceptTentative'> & {
@@ -192,6 +197,7 @@ export function LiveTranslateScreen({
                 accent={accent}
                 {...cameraProps}
                 latestPrediction={latestPrediction}
+                pipelineMetrics={pipelineMetrics}
                 recognitionState={recognitionState}
               />
 
@@ -242,8 +248,43 @@ export function LiveTranslateScreen({
                 {latestPrediction ? (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono">
                     <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
-                      <div className={theme.textMuted}>STATE</div>
-                      <div className="font-semibold mt-0.5">{latestPrediction.recognition_state}</div>
+                      <div className={theme.textMuted}>MODE · STATE</div>
+                      <div className="font-semibold mt-0.5 uppercase">
+                        {latestPrediction.mode} · {latestPrediction.recognition_state}
+                      </div>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
+                      <div className={theme.textMuted}>CAM / PROC FPS</div>
+                      <div className="font-semibold mt-0.5">
+                        {pipelineMetrics ? `${pipelineMetrics.cameraFps.toFixed(1)} / ${pipelineMetrics.processedFps.toFixed(1)}` : `${latestPrediction.fps.toFixed(1)}`} FPS
+                      </div>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
+                      <div className={theme.textMuted}>DROPPED · WS RTT</div>
+                      <div className="font-semibold mt-0.5">
+                        {pipelineMetrics?.droppedFrames ?? 0} drop · {pipelineMetrics?.wsLatencyMs != null ? `${pipelineMetrics.wsLatencyMs} ms` : '—'}
+                      </div>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
+                      <div className={theme.textMuted}>AVG BACKEND · RES</div>
+                      <div className="font-semibold mt-0.5 truncate">
+                        {(pipelineMetrics?.avgBackendMs ?? latestPrediction.avg_processing_ms ?? latestPrediction.processing_ms).toFixed(1)} ms ·{' '}
+                        {pipelineMetrics?.resolution || (latestPrediction.resolution ? `${latestPrediction.resolution[0]}x${latestPrediction.resolution[1]}` : settings.resolution)}
+                      </div>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
+                      <div className={theme.textMuted}>MEDIAPIPE / ML</div>
+                      <div className="font-semibold mt-0.5 truncate">
+                        H:{latestPrediction.stage_ms.hand_ms.toFixed(0)} F:{latestPrediction.stage_ms.face_ms.toFixed(0)} P:{latestPrediction.stage_ms.pose_ms.toFixed(0)} · ML:{(latestPrediction.stage_ms.inference_ms ?? 0).toFixed(1)}ms
+                      </div>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
+                      <div className={theme.textMuted}>TEMPORAL WINDOW</div>
+                      <div className="font-semibold mt-0.5 truncate" title={latestPrediction.temporal_status?.segment_state || ''}>
+                        {latestPrediction.temporal_status
+                          ? `${latestPrediction.temporal_status.window_frames}/${latestPrediction.temporal_status.min_frames}f · ${latestPrediction.temporal_status.window_duration_ms}ms (${latestPrediction.temporal_status.ready ? 'READY' : 'COLLECT'})`
+                          : latestPrediction.hybrid_modalities.join(', ') || 'hands only'}
+                      </div>
                     </div>
                     <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
                       <div className={theme.textMuted}>CANDIDATE / 2ND</div>
@@ -259,20 +300,6 @@ export function LiveTranslateScreen({
                       <div className={theme.textMuted}>REASON</div>
                       <div className="font-semibold mt-0.5 truncate" title={latestPrediction.reason}>
                         {latestPrediction.reason}
-                      </div>
-                    </div>
-                    <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
-                      <div className={theme.textMuted}>STAGE TIMING</div>
-                      <div className="font-semibold mt-0.5">
-                        H:{latestPrediction.stage_ms.hand_ms.toFixed(0)} F:{latestPrediction.stage_ms.face_ms.toFixed(0)} P:{latestPrediction.stage_ms.pose_ms.toFixed(0)}ms
-                      </div>
-                    </div>
-                    <div className={`p-2.5 rounded-lg border ${theme.bgInset}`}>
-                      <div className={theme.textMuted}>WORD / BODY</div>
-                      <div className="font-semibold mt-0.5 truncate">
-                        {latestPrediction.word_diagnostics
-                          ? `${latestPrediction.word_diagnostics.segment_state} · face:${latestPrediction.word_diagnostics.face_status}`
-                          : latestPrediction.hybrid_modalities.join(', ') || 'hands only'}
                       </div>
                     </div>
                   </div>

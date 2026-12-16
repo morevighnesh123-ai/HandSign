@@ -22,9 +22,11 @@ import type {
   CameraConnectionState,
   CameraSourceMode,
   CapabilitiesResponse,
+  LandmarkPayload,
   LivePredictionMessage,
   RecognitionMode,
   RecognitionState,
+  RuntimePipelineMetrics,
   StudioTheme,
 } from '../types/handsign';
 import type { SocketConnectionStatus } from '../services/liveSocket';
@@ -64,6 +66,8 @@ export function PracticeScreen({
     mirrorCamera: boolean;
     showLandmarks: boolean;
     showLinks: boolean;
+    landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
+    pipelineMetrics?: RuntimePipelineMetrics;
     onStart: () => void;
     onStop: () => void;
     onToggleSource: () => void;

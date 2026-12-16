@@ -3,7 +3,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { ConfidenceBadge } from '../components/ConfidenceBadge';
+import { LiveTranslateScreen } from '../screens/LiveTranslateScreen';
 import { ALPHABET_DATA, NUMBERS_DATA } from '../data/signCatalog';
+import { ACCENT_INKS, STUDIO_THEMES } from '../theme/studioTokens';
+import type { LivePredictionMessage, StudioSettings } from '../types/handsign';
 
 const MOCK_CAPABILITIES = {
   engine: 'HandSign ISL Studio Backend',
@@ -279,5 +282,172 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(screen.getByText(/Managed Windows Desktop Recognition Engine/i)).toBeInTheDocument();
     expect(screen.getByText('http://127.0.0.1:59123')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Restart Managed Backend/i })).toBeInTheDocument();
+  });
+
+  it('opens full-bleed safe-area Fullscreen Studio and displays expanded diagnostics telemetry', async () => {
+    render(<App />);
+    fireEvent.click(screen.getAllByRole('button', { name: /Live Translate/i })[0]);
+
+    // Toggling Diagnostics reveals telemetry panel cleanly before stream starts
+    fireEvent.click(screen.getByRole('button', { name: /Diagnostics/i }));
+    expect(screen.getByText(/Start the camera to stream per-frame landmark timings/i)).toBeInTheDocument();
+
+    // Open Fullscreen Camera Studio and verify safe-area full-viewport container without max-w-4xl box
+    fireEvent.click(screen.getByRole('button', { name: /Fullscreen camera/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Fullscreen Camera Studio' });
+    expect(dialog.className).toContain('h-dvh-full');
+    expect(dialog.className).toContain('pt-safe');
+    expect(dialog.className).toContain('pb-safe');
+    expect(dialog.querySelector('.max-w-4xl')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Exit$/i }));
+    expect(screen.queryByRole('dialog', { name: 'Fullscreen Camera Studio' })).not.toBeInTheDocument();
+
+    // Verify expanded pipeline metrics + temporal readiness tiles when a live prediction arrives
+    const liveSample: LivePredictionMessage = {
+      type: 'prediction',
+      timestamp_ms: 1200,
+      mode: 'word',
+      fps: 26,
+      processing_ms: 24.5,
+      avg_processing_ms: 25.2,
+      resolution: [640, 480],
+      stage_ms: {
+        decode_ms: 0.7,
+        hand_ms: 18.4,
+        face_ms: 5.1,
+        pose_ms: 8.2,
+        mediapipe_ms: 18.6,
+        inference_ms: 4.9,
+        total_ms: 24.5,
+      },
+      detected_hands: 1,
+      recognition_state: 'TENTATIVE',
+      label: null,
+      candidate: 'HELLO',
+      confidence: 0.88,
+      runner_up: 'WELCOME',
+      margin: 0.42,
+      reason: 'word_collecting',
+      promotion_progress: 0.65,
+      accepted_event: null,
+      motion_note: null,
+      motion_distance: null,
+      hybrid_modalities: ['hands', 'face', 'upper_body'],
+      temporal_status: {
+        window_frames: 14,
+        window_duration_ms: 560,
+        min_frames: 12,
+        min_duration_ms: 520,
+        ready: true,
+        segment_state: 'active',
+        in_progress: true,
+        continuous_active: true,
+      },
+      word_diagnostics: null,
+      landmarks: null,
+    };
+    const diagSettings: StudioSettings = {
+      backendUrl: '',
+      cameraSource: 'browser',
+      hostCameraIndex: 0,
+      browserDeviceId: '',
+      facingMode: 'user',
+      targetFps: 30,
+      resolution: '640x480',
+      mirrorCamera: true,
+      showLandmarks: true,
+      showHandBodyLinks: true,
+      showConfidence: true,
+      showDiagnostics: true,
+      enableHybridTracking: true,
+      autoFullscreenCamera: false,
+      ttsEngine: 'browser',
+      speechRate: 1.0,
+      speechLang: 'en-IN',
+      autoSpeak: false,
+      density: 'comfortable',
+      reducedMotion: false,
+    };
+    const videoRef = { current: null };
+    render(
+      <LiveTranslateScreen
+        theme={STUDIO_THEMES.obsidian}
+        accent={ACCENT_INKS.indigo}
+        padCard="p-4"
+        recognitionMode="word"
+        onModeChange={vi.fn()}
+        settings={diagSettings}
+        setSettings={vi.fn()}
+        cameraProps={{
+          videoRef,
+          cameraState: 'connected',
+          cameraSource: 'browser',
+          socketStatus: 'connected',
+          hostPreviewUrl: null,
+          errorMessage: null,
+          mirrorCamera: true,
+          showLandmarks: true,
+          showLinks: true,
+          onStart: vi.fn(),
+          onStop: vi.fn(),
+          onToggleSource: vi.fn(),
+          onToggleLandmarks: vi.fn(),
+          onToggleMirror: vi.fn(),
+          onFullscreen: vi.fn(),
+          onFlipBrowserCamera: vi.fn(),
+        }}
+        latestPrediction={liveSample}
+        pipelineMetrics={{
+          cameraFps: 30,
+          processedFps: 26,
+          droppedFrames: 2,
+          wsLatencyMs: 28,
+          avgBackendMs: 25.2,
+          resolution: '640x480',
+        }}
+        recognitionState="TENTATIVE"
+        recentTimeline={[]}
+        sentenceProps={{
+          currentWordLetters: [],
+          sentence: '',
+          fullComposedText: '',
+          isManualEdit: false,
+          setIsManualEdit: vi.fn(),
+          onManualTextChange: vi.fn(),
+          onAddSpace: vi.fn(),
+          onBackspace: vi.fn(),
+          onClearWord: vi.fn(),
+          onClearSentence: vi.fn(),
+          onUndo: vi.fn(),
+          undoCount: 0,
+          onInsertPunctuation: vi.fn(),
+          onCopy: vi.fn(),
+          onDownload: vi.fn(),
+          onSaveSession: vi.fn(),
+          ttsStatus: 'idle',
+          onSpeak: vi.fn(),
+          onPauseResume: vi.fn(),
+          onStopSpeech: vi.fn(),
+          settings: diagSettings,
+          setSettings: vi.fn(),
+          voices: [],
+          hostVoices: [],
+          selectedVoiceURI: '',
+          setSelectedVoiceURI: vi.fn(),
+          onAcceptCandidate: vi.fn(),
+        }}
+        onResetRecognition={vi.fn()}
+        onOpenQuickRef={vi.fn()}
+        onAppendExternalText={vi.fn()}
+        addToast={vi.fn()}
+      />
+    );
+    expect(screen.getByText('CAM / PROC FPS')).toBeInTheDocument();
+    expect(screen.getByText('DROPPED · WS RTT')).toBeInTheDocument();
+    expect(screen.getByText('AVG BACKEND · RES')).toBeInTheDocument();
+    expect(screen.getByText('MEDIAPIPE / ML')).toBeInTheDocument();
+    expect(screen.getByText('TEMPORAL WINDOW')).toBeInTheDocument();
+    expect(screen.getByText(/30\.0 \/ 26\.0 FPS/)).toBeInTheDocument();
+    expect(screen.getByText(/14\/12f · 560ms \(READY\)/)).toBeInTheDocument();
   });
 });

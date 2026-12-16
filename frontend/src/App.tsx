@@ -39,6 +39,7 @@ import { SettingsScreen } from './screens/SettingsScreen';
 import { getSavedBackendUrl } from './services/backendConnection';
 import {
   captureVideoFrameJpeg,
+  captureVideoFrameJpegBlob,
   getRecommendedStreamProfile,
   openBrowserCamera,
   stopMediaStream,
@@ -71,15 +72,68 @@ import type {
   AccentId,
   CameraConnectionState,
   CapabilitiesResponse,
+  LandmarkPayload,
   LivePredictionMessage,
   PageId,
   RecognitionMode,
   RecognitionState,
+  RuntimePipelineMetrics,
   SessionRecord,
   StudioSettings,
   ThemeId,
   TimelineEvent,
 } from './types/handsign';
+
+function getDefaultTargetFps(): number {
+  return detectPlatform() === 'capacitor' ? 24 : 30;
+}
+
+const DEFAULT_PIPELINE_METRICS: RuntimePipelineMetrics = {
+  cameraFps: 0,
+  processedFps: 0,
+  droppedFrames: 0,
+  wsLatencyMs: null,
+  avgBackendMs: null,
+  resolution: null,
+};
+
+function normalizeLoadedSettings(loaded: StudioSettings): StudioSettings {
+  const recommended = getDefaultTargetFps();
+  const rawFps = Number.isFinite(loaded.targetFps) ? loaded.targetFps : recommended;
+  // Upgrade legacy 18 FPS default silently while keeping user-customized values within 8..30 FPS.
+  const upgradedFps = rawFps === 18 ? recommended : rawFps;
+  return {
+    ...loaded,
+    targetFps: Math.max(8, Math.min(30, Math.round(upgradedFps))),
+  };
+}
+
+function commitShouldTriggerImmediately(
+  prev: LivePredictionMessage | null,
+  next: LivePredictionMessage
+): boolean {
+  if (!prev) return true;
+  if (next.accepted_event !== null) return true;
+  if (prev.recognition_state !== next.recognition_state) return true;
+  if (prev.label !== next.label) return true;
+  if (prev.candidate !== next.candidate) return true;
+  if (prev.mode !== next.mode) return true;
+  if (prev.detected_hands !== next.detected_hands) return true;
+  if (prev.word_diagnostics?.segment_state !== next.word_diagnostics?.segment_state) return true;
+  if (prev.temporal_status?.ready !== next.temporal_status?.ready) return true;
+  if (Boolean(next.preview) && next.preview !== prev.preview) return true;
+  return false;
+}
+
+function updateRollingFps(samples: number[], nowMs: number): number {
+  samples.push(nowMs);
+  while (samples.length > 0 && nowMs - samples[0] > 1500) {
+    samples.shift();
+  }
+  if (samples.length < 2) return samples.length;
+  const elapsed = nowMs - samples[0];
+  return elapsed > 80 ? Math.min(60, Math.round(((samples.length - 1) * 1000) / elapsed)) : 0;
+}
 
 const STORAGE_SETTINGS_KEY = 'handsign_studio_settings_v1';
 const STORAGE_THEME_KEY = 'handsign_theme_id_v1';
@@ -95,7 +149,7 @@ const DEFAULT_SETTINGS: StudioSettings = {
   hostCameraIndex: 0,
   browserDeviceId: '',
   facingMode: 'user',
-  targetFps: 18,
+  targetFps: getDefaultTargetFps(),
   resolution: '640x480',
   mirrorCamera: true,
   showLandmarks: true,
@@ -163,7 +217,7 @@ export function HandSignStudioApp() {
     return raw && raw in ACCENT_INKS ? raw : 'indigo';
   });
   const [settings, setSettings] = useState<StudioSettings>(() => {
-    const loaded = loadSavedJson(STORAGE_SETTINGS_KEY, DEFAULT_SETTINGS);
+    const loaded = normalizeLoadedSettings(loadSavedJson(STORAGE_SETTINGS_KEY, DEFAULT_SETTINGS));
     if (detectPlatform() === 'tauri') {
       return { ...loaded, backendUrl: getRuntimeInjectedBackendUrl() || '' };
     }
@@ -173,6 +227,7 @@ export function HandSignStudioApp() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [signsMenuOpen, setSignsMenuOpen] = useState(true);
   const [isCameraFullscreen, setIsCameraFullscreen] = useState(false);
+  const [nativeWindowFullscreen, setNativeWindowFullscreen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
   const [quickRefOpen, setQuickRefOpen] = useState(false);
@@ -225,6 +280,7 @@ export function HandSignStudioApp() {
   const [cameraErrorMsg, setCameraErrorMsg] = useState<string | null>(null);
   const [socketStatus, setSocketStatus] = useState<SocketConnectionStatus>('disconnected');
   const [latestPrediction, setLatestPrediction] = useState<LivePredictionMessage | null>(null);
+  const [pipelineMetrics, setPipelineMetrics] = useState<RuntimePipelineMetrics>(DEFAULT_PIPELINE_METRICS);
   const [hostPreviewUrl, setHostPreviewUrl] = useState<string | null>(null);
   const [recentTimeline, setRecentTimeline] = useState<TimelineEvent[]>([]);
 
@@ -253,6 +309,22 @@ export function HandSignStudioApp() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const framePumpTimerRef = useRef<number | null>(null);
+  const framePumpCleanupRef = useRef<(() => void) | null>(null);
+  const landmarkSubRef = useRef<((payload: LandmarkPayload | null) => void) | null>(null);
+  const latestPredictionRef = useRef<LivePredictionMessage | null>(null);
+  const pipelineMetricsRef = useRef<RuntimePipelineMetrics>(DEFAULT_PIPELINE_METRICS);
+  const lastUiCommitMsRef = useRef<number>(0);
+  const effectiveTargetFpsRef = useRef<number>(settings.targetFps);
+  effectiveTargetFpsRef.current = settings.targetFps;
+  const pumpStatsRef = useRef({
+    seq: 0,
+    encodingInFlight: false,
+    lastSentPerfMs: 0,
+    lastVideoTime: -1,
+    cameraFrameTimes: [] as number[],
+    processedFrameTimes: [] as number[],
+    droppedFrames: 0,
+  });
   const socketRef = useRef<LiveRecognitionConnection | null>(null);
   const lastAcceptedEventSigRef = useRef<string | null>(null);
   const cameraLaunchSeqRef = useRef(0);
@@ -295,7 +367,9 @@ export function HandSignStudioApp() {
       const savedUrl = hydrated['handsign_backend_url'];
       if (savedSettingsRaw || savedUrl) {
         setSettings((prev) => {
-          const merged = savedSettingsRaw ? parseJsonValue(savedSettingsRaw, prev) : prev;
+          const merged = normalizeLoadedSettings(
+            savedSettingsRaw ? parseJsonValue(savedSettingsRaw, prev) : prev
+          );
           if (detectPlatform() === 'tauri') {
             return { ...merged, backendUrl: getRuntimeInjectedBackendUrl() || prev.backendUrl || '' };
           }
@@ -504,9 +578,47 @@ export function HandSignStudioApp() {
     [pushUndo, currentWordLetters, handleSpeak]
   );
 
+  // Toggle OS/Browser fullscreen safely when inside Fullscreen Studio
+  const toggleNativeWindowFullscreen = useCallback(async (forceState?: boolean) => {
+    const platform = detectPlatform();
+    if (platform === 'capacitor') return;
+    try {
+      if (platform === 'tauri') {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const win = getCurrentWindow();
+        const currentlyFs = await win.isFullscreen();
+        const nextFs = forceState !== undefined ? forceState : !currentlyFs;
+        await win.setFullscreen(nextFs);
+        setNativeWindowFullscreen(nextFs);
+      } else if (typeof document !== 'undefined') {
+        const nextFs = forceState !== undefined ? forceState : !document.fullscreenElement;
+        if (nextFs && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+          setNativeWindowFullscreen(true);
+        } else if (!nextFs && document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+          setNativeWindowFullscreen(false);
+        }
+      }
+    } catch {
+      // Non-fatal: CSS full-viewport modal remains active if OS fullscreen is disallowed
+    }
+  }, []);
+
+  const closeCameraFullscreen = useCallback(() => {
+    setIsCameraFullscreen(false);
+    if (nativeWindowFullscreen) {
+      void toggleNativeWindowFullscreen(false);
+    }
+  }, [nativeWindowFullscreen, toggleNativeWindowFullscreen]);
+
   // Stop & cleanup live WebSocket + Camera stream cleanly (invalidating pending launches)
   const stopCamera = useCallback(() => {
     cameraLaunchSeqRef.current += 1;
+    if (framePumpCleanupRef.current) {
+      framePumpCleanupRef.current();
+      framePumpCleanupRef.current = null;
+    }
     if (framePumpTimerRef.current !== null) {
       window.clearInterval(framePumpTimerRef.current);
       framePumpTimerRef.current = null;
@@ -520,9 +632,22 @@ export function HandSignStudioApp() {
     mediaStreamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     if (fullscreenVideoRef.current) fullscreenVideoRef.current.srcObject = null;
+    landmarkSubRef.current?.(null);
+    latestPredictionRef.current = null;
+    pipelineMetricsRef.current = DEFAULT_PIPELINE_METRICS;
+    pumpStatsRef.current = {
+      seq: 0,
+      encodingInFlight: false,
+      lastSentPerfMs: 0,
+      lastVideoTime: -1,
+      cameraFrameTimes: [],
+      processedFrameTimes: [],
+      droppedFrames: 0,
+    };
     setHostPreviewUrl(null);
     setCameraState('idle');
     setLatestPrediction(null);
+    setPipelineMetrics(DEFAULT_PIPELINE_METRICS);
     setSocketStatus('disconnected');
   }, []);
 
@@ -589,7 +714,10 @@ export function HandSignStudioApp() {
       }
 
       const streamProfile = getRecommendedStreamProfile(detectPlatform() === 'capacitor');
-      const effectiveFps = Math.max(5, Math.min(streamProfile.maxFps, settings.targetFps));
+      const effectiveFps = Math.max(8, Math.min(streamProfile.maxFps, settings.targetFps));
+      effectiveTargetFpsRef.current = effectiveFps;
+
+      let pumpTrigger: (() => void) | null = null;
 
       const socket = recognitionEngine.createLiveConnection({
         onStatusChange: (status, detail) => {
@@ -598,16 +726,45 @@ export function HandSignStudioApp() {
             setBackendError(detail);
           } else if (status === 'connected') {
             setBackendError(null);
+            pumpTrigger?.();
           }
         },
         onReady: (msg) => {
           if (msg.warnings && msg.warnings.length > 0) {
             addToast(msg.warnings[0], 'warning');
           }
+          pumpTrigger?.();
+        },
+        onSlotFree: () => {
+          pumpTrigger?.();
         },
         onPrediction: (pred) => {
-          setLatestPrediction(pred);
-          if (pred.preview) setHostPreviewUrl(pred.preview);
+          const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          // Always draw landmarks imperatively at native frame cadence without triggering React churn.
+          landmarkSubRef.current?.(pred.landmarks || null);
+
+          const procFps = updateRollingFps(pumpStatsRef.current.processedFrameTimes, nowPerf);
+          const wsRtt =
+            typeof pred.client_sent_ms === 'number' && Number.isFinite(pred.client_sent_ms)
+              ? Math.max(0, Math.min(9999, Math.round(Date.now() - pred.client_sent_ms)))
+              : null;
+          const resText =
+            Array.isArray(pred.resolution) && pred.resolution.length >= 2
+              ? `${pred.resolution[0]}x${pred.resolution[1]}`
+              : pipelineMetricsRef.current.resolution;
+
+          pipelineMetricsRef.current = {
+            cameraFps: pipelineMetricsRef.current.cameraFps,
+            processedFps: source === 'host' ? Math.round(pred.fps || procFps) : procFps,
+            droppedFrames: pumpStatsRef.current.droppedFrames,
+            wsLatencyMs: wsRtt,
+            avgBackendMs:
+              typeof pred.avg_processing_ms === 'number'
+                ? pred.avg_processing_ms
+                : pred.processing_ms,
+            resolution: resText,
+          };
+
           if (pred.accepted_event) {
             const sig = `${pred.accepted_event.label}:${pred.accepted_event.start_ms}`;
             if (lastAcceptedEventSigRef.current !== sig) {
@@ -615,9 +772,20 @@ export function HandSignStudioApp() {
               appendConfirmedToken(
                 pred.accepted_event.label,
                 pred.accepted_event.category,
-                pred.confidence !== null ? Math.round(pred.confidence * 100) : Math.round(pred.accepted_event.score * 100)
+                pred.confidence !== null
+                  ? Math.round(pred.confidence * 100)
+                  : Math.round(pred.accepted_event.score * 100)
               );
             }
+          }
+
+          const shouldCommitNow = commitShouldTriggerImmediately(latestPredictionRef.current, pred);
+          latestPredictionRef.current = pred;
+          if (shouldCommitNow || nowPerf - lastUiCommitMsRef.current >= 180) {
+            lastUiCommitMsRef.current = nowPerf;
+            setLatestPrediction(pred);
+            setPipelineMetrics(pipelineMetricsRef.current);
+            if (pred.preview) setHostPreviewUrl(pred.preview);
           }
         },
         onError: (message) => {
@@ -640,19 +808,164 @@ export function HandSignStudioApp() {
 
       if (source === 'browser') {
         if (!captureCanvasRef.current) captureCanvasRef.current = document.createElement('canvas');
-        const intervalMs = Math.max(35, Math.round(1000 / effectiveFps));
+        let pumpDisposed = false;
+        let rafId: number | null = null;
+        let vfcId: number | null = null;
+        let lastObservedVideoEl: HTMLVideoElement | null = null;
+
+        type VideoWithVfc = HTMLVideoElement & {
+          requestVideoFrameCallback?: (cb: () => void) => number;
+          cancelVideoFrameCallback?: (id: number) => void;
+        };
+
+        const pumpLatestFrame = () => {
+          if (pumpDisposed || launchSeq !== cameraLaunchSeqRef.current) return;
+          const sock = socketRef.current;
+          const activeEl = (fullscreenVideoRef.current?.srcObject
+            ? fullscreenVideoRef.current
+            : videoRef.current) as VideoWithVfc | null;
+          if (!sock || !activeEl || !captureCanvasRef.current) return;
+          if (activeEl.readyState < 2 || activeEl.videoWidth <= 0 || activeEl.videoHeight <= 0) return;
+
+          const stats = pumpStatsRef.current;
+          const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const videoTime = activeEl.currentTime;
+          const isNewCameraFrame = Number.isFinite(videoTime) && videoTime !== stats.lastVideoTime;
+
+          if (isNewCameraFrame) {
+            stats.lastVideoTime = videoTime;
+            pipelineMetricsRef.current = {
+              ...pipelineMetricsRef.current,
+              cameraFps: updateRollingFps(stats.cameraFrameTimes, nowPerf),
+              resolution: `${activeEl.videoWidth}x${activeEl.videoHeight}`,
+            };
+          } else if (stats.lastSentPerfMs > 0) {
+            // Skip duplicate still video frames that have already been sent unless element switched.
+            return;
+          }
+
+          const cappedTarget = Math.max(8, Math.min(streamProfile.maxFps, effectiveTargetFpsRef.current));
+          const minIntervalMs = Math.max(16, Math.round(1000 / cappedTarget) - 4);
+          if (nowPerf - stats.lastSentPerfMs < minIntervalMs) {
+            return;
+          }
+
+          if (!sock.canSendFrame() || stats.encodingInFlight) {
+            if (isNewCameraFrame) {
+              stats.droppedFrames += 1;
+              pipelineMetricsRef.current = {
+                ...pipelineMetricsRef.current,
+                droppedFrames: stats.droppedFrames,
+              };
+            }
+            return;
+          }
+
+          stats.encodingInFlight = true;
+          stats.lastSentPerfMs = nowPerf;
+          const seq = ++stats.seq;
+          const sentEpochMs = Date.now();
+          const canvas = captureCanvasRef.current;
+
+          const sendBin = typeof sock.sendBinaryFrame === 'function' ? sock.sendBinaryFrame.bind(sock) : null;
+          if (sendBin) {
+            void captureVideoFrameJpegBlob(
+              activeEl,
+              canvas,
+              streamProfile.maxWidth,
+              streamProfile.jpegQuality
+            )
+              .then(async (captured) => {
+                if (pumpDisposed || !socketRef.current) return;
+                if (captured) {
+                  await sendBin(captured.blob, {
+                    seq,
+                    sentMs: sentEpochMs,
+                  });
+                } else {
+                  const dataUrl = captureVideoFrameJpeg(
+                    activeEl,
+                    canvas,
+                    streamProfile.maxWidth,
+                    streamProfile.jpegQuality
+                  );
+                  if (dataUrl) {
+                    socketRef.current.sendFrame(dataUrl, {
+                      seq,
+                      sentMs: sentEpochMs,
+                    });
+                  }
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                stats.encodingInFlight = false;
+              });
+          } else {
+            try {
+              const dataUrl = captureVideoFrameJpeg(
+                activeEl,
+                canvas,
+                streamProfile.maxWidth,
+                streamProfile.jpegQuality
+              );
+              if (dataUrl) {
+                sock.sendFrame(dataUrl, { seq, sentMs: sentEpochMs });
+              }
+            } finally {
+              stats.encodingInFlight = false;
+            }
+          }
+        };
+
+        const bindVideoFrameCallback = () => {
+          const activeEl = (fullscreenVideoRef.current?.srcObject
+            ? fullscreenVideoRef.current
+            : videoRef.current) as VideoWithVfc | null;
+          if (!activeEl || activeEl === lastObservedVideoEl) return;
+          if (lastObservedVideoEl && vfcId !== null) {
+            (lastObservedVideoEl as VideoWithVfc).cancelVideoFrameCallback?.(vfcId);
+            vfcId = null;
+          }
+          lastObservedVideoEl = activeEl;
+          if (typeof activeEl.requestVideoFrameCallback === 'function') {
+            const onVfc = () => {
+              if (pumpDisposed) return;
+              pumpLatestFrame();
+              if (typeof activeEl.requestVideoFrameCallback === 'function') {
+                vfcId = activeEl.requestVideoFrameCallback(onVfc);
+              }
+            };
+            vfcId = activeEl.requestVideoFrameCallback(onVfc);
+          }
+        };
+
+        const onRafTick = () => {
+          if (pumpDisposed) return;
+          bindVideoFrameCallback();
+          pumpLatestFrame();
+          rafId = window.requestAnimationFrame(onRafTick);
+        };
+
+        pumpTrigger = pumpLatestFrame;
+        bindVideoFrameCallback();
+        rafId = window.requestAnimationFrame(onRafTick);
         framePumpTimerRef.current = window.setInterval(() => {
-          if (!socketRef.current?.canSendFrame()) return;
-          const activeEl = fullscreenVideoRef.current?.srcObject ? fullscreenVideoRef.current : videoRef.current;
-          if (!activeEl || !captureCanvasRef.current) return;
-          const frameDataUrl = captureVideoFrameJpeg(
-            activeEl,
-            captureCanvasRef.current,
-            streamProfile.maxWidth,
-            streamProfile.jpegQuality
-          );
-          if (frameDataUrl) socketRef.current.sendFrame(frameDataUrl);
-        }, intervalMs);
+          bindVideoFrameCallback();
+          pumpLatestFrame();
+        }, 120);
+
+        framePumpCleanupRef.current = () => {
+          pumpDisposed = true;
+          if (rafId !== null) window.cancelAnimationFrame(rafId);
+          if (lastObservedVideoEl && vfcId !== null) {
+            (lastObservedVideoEl as VideoWithVfc).cancelVideoFrameCallback?.(vfcId);
+          }
+          if (framePumpTimerRef.current !== null) {
+            window.clearInterval(framePumpTimerRef.current);
+            framePumpTimerRef.current = null;
+          }
+        };
       }
     },
     [
@@ -673,14 +986,18 @@ export function HandSignStudioApp() {
     ]
   );
 
-  // Sync live mode / overlay toggles cleanly to open WebSocket without stopping camera
+  // Sync live mode / overlay / FPS toggles cleanly to open WebSocket without stopping camera
   useEffect(() => {
+    const profile = getRecommendedStreamProfile(detectPlatform() === 'capacitor');
+    const cappedFps = Math.max(8, Math.min(profile.maxFps, settings.targetFps));
+    effectiveTargetFpsRef.current = cappedFps;
     socketRef.current?.updateConfig({
       mode: recognitionMode,
       showLandmarks: settings.showLandmarks,
       enableHybridTracking: settings.enableHybridTracking,
+      targetFps: cappedFps,
     });
-  }, [recognitionMode, settings.showLandmarks, settings.enableHybridTracking]);
+  }, [recognitionMode, settings.showLandmarks, settings.enableHybridTracking, settings.targetFps]);
 
   const handleSwitchCameraSource = useCallback(() => {
     const next = settings.cameraSource === 'browser' ? 'host' : 'browser';
@@ -948,7 +1265,7 @@ export function HandSignStudioApp() {
       if (e.key === 'Escape') {
         setCommandPaletteOpen(false);
         setQuickRefOpen(false);
-        setIsCameraFullscreen(false);
+        closeCameraFullscreen();
         setShortcutsModalOpen(false);
         setThemeMenuOpen(false);
         return;
@@ -956,7 +1273,8 @@ export function HandSignStudioApp() {
       if (editing) return;
       if (e.key.toLowerCase() === 'f' && (activePage === 'translate' || activePage === 'dashboard' || isCameraFullscreen)) {
         e.preventDefault();
-        setIsCameraFullscreen((v) => !v);
+        if (isCameraFullscreen) closeCameraFullscreen();
+        else setIsCameraFullscreen(true);
       } else if (e.code === 'Space' && (activePage === 'translate' || isCameraFullscreen)) {
         e.preventDefault();
         if (cameraState === 'connected') stopCamera();
@@ -968,7 +1286,7 @@ export function HandSignStudioApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activePage, isCameraFullscreen, cameraState, startCamera, stopCamera, handleUndo]);
+  }, [activePage, isCameraFullscreen, cameraState, startCamera, stopCamera, handleUndo, closeCameraFullscreen]);
 
   const recognitionState: RecognitionState =
     cameraState !== 'connected'
@@ -985,6 +1303,8 @@ export function HandSignStudioApp() {
     mirrorCamera: settings.mirrorCamera,
     showLandmarks: settings.showLandmarks,
     showLinks: settings.showHandBodyLinks,
+    landmarkSubRef,
+    pipelineMetrics,
     onStart: () => startCamera(),
     onStop: stopCamera,
     onToggleSource: handleSwitchCameraSource,
@@ -1030,7 +1350,7 @@ export function HandSignStudioApp() {
 
   return (
     <div
-      className={`min-h-screen flex ${activeTheme.bgPage} ${settings.reducedMotion ? 'reduced-motion' : ''} pt-safe`}
+      className={`min-h-dvh-full flex ${activeTheme.bgPage} ${settings.reducedMotion ? 'reduced-motion' : ''} pt-safe`}
     >
       {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
@@ -1042,7 +1362,7 @@ export function HandSignStudioApp() {
 
       {/* SIDEBAR (Desktop persistent / Mobile drawer) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 border-r flex flex-col justify-between transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 border-r pt-safe pb-safe flex flex-col justify-between transition-transform duration-200 lg:sticky lg:top-0 lg:h-dvh-full lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         } ${activeTheme.bgSidebar}`}
       >
@@ -1361,6 +1681,7 @@ export function HandSignStudioApp() {
               recognitionMode={recognitionMode}
               onModeChange={setRecognitionMode}
               latestPrediction={latestPrediction}
+              pipelineMetrics={pipelineMetrics}
               recognitionState={recognitionState}
               fullComposedText={fullComposedText}
               onNavigate={navigateTo}
@@ -1383,6 +1704,7 @@ export function HandSignStudioApp() {
               setSettings={setSettings}
               cameraProps={cameraProps}
               latestPrediction={latestPrediction}
+              pipelineMetrics={pipelineMetrics}
               recognitionState={recognitionState}
               recentTimeline={recentTimeline}
               sentenceProps={{
@@ -1494,6 +1816,8 @@ export function HandSignStudioApp() {
                 mirrorCamera: settings.mirrorCamera,
                 showLandmarks: settings.showLandmarks,
                 showLinks: settings.showHandBodyLinks,
+                landmarkSubRef,
+                pipelineMetrics,
                 onStart: () => startCamera(),
                 onStop: stopCamera,
                 onToggleSource: handleSwitchCameraSource,
@@ -1575,66 +1899,117 @@ export function HandSignStudioApp() {
         </nav>
       </div>
 
-      {/* FULLSCREEN CAMERA MODAL */}
+      {/* FULLSCREEN CAMERA MODAL — full-bleed responsive edge-to-edge on Desktop, Android & Web */}
       {isCameraFullscreen && (
-        <div className="fixed inset-0 z-50 bg-black/95 text-white p-3 sm:p-6 flex flex-col gap-4 hs-pop">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className={`w-2.5 h-2.5 rounded-full ${cameraState === 'connected' ? 'bg-emerald-500' : 'bg-zinc-500'}`} />
-              <span className="text-sm font-semibold">HandSign Fullscreen Studio · {recognitionMode.toUpperCase()}</span>
-              <ConfidenceBadge state={cameraState === 'connected' ? recognitionState : 'DISCONNECTED'} compact />
+        <div
+          role="dialog"
+          aria-label="Fullscreen Camera Studio"
+          className="fixed inset-0 z-50 h-dvh-full w-full bg-[#070709] text-white pt-safe pb-safe px-2.5 sm:px-5 py-2 sm:py-3 flex flex-col gap-2.5 overflow-hidden hs-pop"
+        >
+          <div className="flex items-center justify-between gap-2 min-h-[40px] shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  cameraState === 'connected' ? 'bg-emerald-500' : 'bg-zinc-500'
+                }`}
+              />
+              <span className="text-xs sm:text-sm font-semibold truncate">
+                HandSign Studio · {recognitionMode.toUpperCase()}
+              </span>
+              <ConfidenceBadge
+                state={cameraState === 'connected' ? recognitionState : 'DISCONNECTED'}
+                compact
+              />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => handleSpeak()}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold ${accent.solid}`}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold ${accent.solid}`}
               >
-                <Volume2 className="w-3.5 h-3.5" /> Speak Sentence
+                <Volume2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Speak Sentence</span>
+                <span className="sm:hidden">Speak</span>
               </button>
+              {detectPlatform() !== 'capacitor' && (
+                <button
+                  type="button"
+                  onClick={() => void toggleNativeWindowFullscreen()}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/20 text-xs hover:bg-white/10"
+                  title={nativeWindowFullscreen ? 'Restore window size' : 'Expand OS window fullscreen'}
+                  aria-label="Toggle OS fullscreen"
+                >
+                  {nativeWindowFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden md:inline">
+                    {nativeWindowFullscreen ? 'Restore' : 'OS Full'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setIsCameraFullscreen(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/20 text-xs hover:bg-white/10"
+                onClick={closeCameraFullscreen}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-white/20 text-xs hover:bg-white/10"
               >
-                <Minimize2 className="w-3.5 h-3.5" /> Exit
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>Exit</span>
               </button>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 flex items-center justify-center">
-            <div className="w-full max-w-4xl">
-              <CameraViewfinder
-                theme={STUDIO_THEMES.obsidian}
-                accent={accent}
-                videoRef={fullscreenVideoRef}
-                cameraState={cameraState}
-                cameraSource={settings.cameraSource}
-                socketStatus={socketStatus}
-                hostPreviewUrl={hostPreviewUrl}
-                errorMessage={cameraErrorMsg}
-                mirrorCamera={settings.mirrorCamera}
-                showLandmarks={settings.showLandmarks}
-                showLinks={settings.showHandBodyLinks}
-                latestPrediction={latestPrediction}
-                recognitionState={recognitionState}
-                onStart={() => startCamera()}
-                onStop={stopCamera}
-                onToggleSource={handleSwitchCameraSource}
-                onToggleLandmarks={() => setSettings((s) => ({ ...s, showLandmarks: !s.showLandmarks }))}
-                onToggleMirror={() => setSettings((s) => ({ ...s, mirrorCamera: !s.mirrorCamera }))}
-                onFlipBrowserCamera={handleFlipBrowserCamera}
-              />
-            </div>
+          <div className="flex-1 min-h-0 w-full flex flex-col">
+            <CameraViewfinder
+              theme={STUDIO_THEMES.obsidian}
+              accent={accent}
+              videoRef={fullscreenVideoRef}
+              cameraState={cameraState}
+              cameraSource={settings.cameraSource}
+              socketStatus={socketStatus}
+              hostPreviewUrl={hostPreviewUrl}
+              errorMessage={cameraErrorMsg}
+              mirrorCamera={settings.mirrorCamera}
+              showLandmarks={settings.showLandmarks}
+              showLinks={settings.showHandBodyLinks}
+              latestPrediction={latestPrediction}
+              pipelineMetrics={pipelineMetrics}
+              landmarkSubRef={landmarkSubRef}
+              recognitionState={recognitionState}
+              onStart={() => startCamera()}
+              onStop={stopCamera}
+              onToggleSource={handleSwitchCameraSource}
+              onToggleLandmarks={() => setSettings((s) => ({ ...s, showLandmarks: !s.showLandmarks }))}
+              onToggleMirror={() => setSettings((s) => ({ ...s, mirrorCamera: !s.mirrorCamera }))}
+              onFlipBrowserCamera={handleFlipBrowserCamera}
+              compactToolbar
+              fillContainer
+            />
           </div>
 
-          <div className="rounded-xl border border-white/15 bg-white/[0.04] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="truncate font-medium">
-              Sentence: {fullComposedText || <span className="text-zinc-400">Waiting for confirmed signs...</span>}
+          <div className="shrink-0 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="min-w-0 flex-1 truncate font-medium">
+              Sentence:{' '}
+              {fullComposedText || (
+                <span className="text-zinc-400">Waiting for confirmed signs...</span>
+              )}
             </div>
-            <div className="font-mono text-zinc-300">
-              Candidate: {latestPrediction?.candidate || '—'}
-              {latestPrediction?.confidence != null ? ` (${Math.round(latestPrediction.confidence * 100)}%)` : ''}
+            <div className="shrink-0 font-mono text-zinc-300 text-[11px] flex items-center gap-2.5">
+              <span>
+                Candidate: {latestPrediction?.candidate || '—'}
+                {latestPrediction?.confidence != null
+                  ? ` (${Math.round(latestPrediction.confidence * 100)}%)`
+                  : ''}
+              </span>
+              {cameraState === 'connected' && pipelineMetrics.processedFps > 0 && (
+                <span className="hidden sm:inline text-zinc-400">
+                  · {pipelineMetrics.processedFps} FPS
+                  {pipelineMetrics.avgBackendMs != null
+                    ? ` (${Math.round(pipelineMetrics.avgBackendMs)} ms)`
+                    : ''}
+                </span>
+              )}
             </div>
           </div>
         </div>

@@ -17,8 +17,10 @@ import type {
   AccentInk,
   CameraConnectionState,
   CameraSourceMode,
+  LandmarkPayload,
   LivePredictionMessage,
   RecognitionState,
+  RuntimePipelineMetrics,
   StudioTheme,
 } from '../types/handsign';
 import type { SocketConnectionStatus } from '../services/liveSocket';
@@ -36,6 +38,8 @@ export interface CameraViewfinderProps {
   showLandmarks: boolean;
   showLinks: boolean;
   latestPrediction: LivePredictionMessage | null;
+  pipelineMetrics?: RuntimePipelineMetrics;
+  landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
   recognitionState: RecognitionState;
   onStart: () => void;
   onStop: () => void;
@@ -45,6 +49,7 @@ export interface CameraViewfinderProps {
   onFullscreen?: () => void;
   onFlipBrowserCamera?: () => void;
   compactToolbar?: boolean;
+  fillContainer?: boolean;
 }
 
 export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
@@ -60,6 +65,8 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   showLandmarks,
   showLinks,
   latestPrediction,
+  pipelineMetrics,
+  landmarkSubRef,
   recognitionState,
   onStart,
   onStop,
@@ -69,16 +76,21 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   onFullscreen,
   onFlipBrowserCamera,
   compactToolbar = false,
+  fillContainer = false,
 }) => {
   const accentSoft = theme.mode === 'dark' ? accent.softDark : accent.softLight;
   const isConnected = cameraState === 'connected';
   const handsCount = latestPrediction?.detected_hands ?? 0;
   const modalities = latestPrediction?.hybrid_modalities ?? [];
+  const displayedFps =
+    pipelineMetrics && pipelineMetrics.processedFps > 0
+      ? pipelineMetrics.processedFps
+      : latestPrediction?.fps ?? null;
 
   return (
-    <div className="space-y-3">
+    <div className={fillContainer ? 'flex-1 min-h-0 w-full h-full flex flex-col gap-2.5' : 'space-y-3'}>
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-1.5">
           {!isConnected ? (
             <button
@@ -164,7 +176,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
 
       {/* Viewfinder Surface */}
       <div
-        className="relative rounded-xl overflow-hidden bg-[#070709] border border-white/[0.08] aspect-[4/3] sm:aspect-video min-h-[210px] flex items-center justify-center"
+        className={`relative rounded-xl overflow-hidden bg-[#070709] border border-white/[0.08] flex items-center justify-center ${
+          fillContainer ? 'flex-1 min-h-0 w-full h-full' : 'aspect-[4/3] sm:aspect-video min-h-[210px]'
+        }`}
         style={{ backgroundImage: 'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)', backgroundSize: '18px 18px' }}
       >
         {cameraSource === 'browser' ? (
@@ -192,6 +206,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
             showLinks={showLinks}
             mirrored={mirrorCamera}
             accentHex={accent.hexPrimary}
+            frameWidth={latestPrediction?.resolution?.[0]}
+            frameHeight={latestPrediction?.resolution?.[1]}
+            landmarkSubRef={landmarkSubRef}
           />
         )}
 
@@ -213,7 +230,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
           <div className="flex items-center gap-1.5">
             {isConnected && (
               <span className="px-2 py-0.5 rounded-md bg-black/65 border border-white/10 text-[10px] font-mono text-zinc-300 backdrop-blur-sm">
-                {latestPrediction?.fps?.toFixed(0) || '—'} FPS · {latestPrediction?.processing_ms?.toFixed(0) || '—'} ms
+                {displayedFps != null ? displayedFps.toFixed(0) : '—'} FPS · {latestPrediction?.processing_ms?.toFixed(0) || '—'} ms
               </span>
             )}
             <ConfidenceBadge state={isConnected ? recognitionState : 'DISCONNECTED'} compact />

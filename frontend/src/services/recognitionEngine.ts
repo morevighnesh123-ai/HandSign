@@ -44,7 +44,8 @@ export interface LiveRecognitionConnection {
     }>
   ): void;
   canSendFrame(): boolean;
-  sendFrame(dataUrl: string): boolean;
+  sendFrame(dataUrl: string, meta?: { seq?: number; sentMs?: number }): boolean;
+  sendBinaryFrame?(blob: Blob, meta?: { seq?: number; sentMs?: number }): Promise<boolean>;
   stopHostCamera(): void;
   reset(): void;
   disconnect(): void;

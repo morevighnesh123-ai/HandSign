@@ -385,3 +385,25 @@ def test_main_passes_word_mode_and_model_path(tmp_path, monkeypatch, hold):
     settings = start.call_args.kwargs["settings"]
     assert settings.mode is live.LiveMode.WORD and settings.word_model == tmp_path
     assert settings.word_end_hold is hold
+
+
+def test_continuous_live_words_rearms_and_emits_consecutive_signs_without_hand_release():
+    model = Mock(profile=PHASE_WORD_PROFILE, face_context=None)
+    model.predict.side_effect = [
+        WordDecision("HELLO", "HELLO", 0.12, None, None, "recognized"),
+        WordDecision("SORRY", "SORRY", 0.14, None, None, "recognized"),
+    ]
+    words = live._LiveWords(model, False, end_hold=True, continuous=True)
+    first_stroke = _held_finish()
+    t_gap_start = first_stroke[-1].timestamp_ms + 40
+    # Second stroke starts with continuous tracking (hands stay visible, no 400 ms empty gap).
+    second_stroke = [
+        replace(frame, timestamp_ms=t_gap_start + idx * 40)
+        for idx, frame in enumerate(_held_finish())
+    ]
+    emitted_labels: list[str] = []
+    for frame in [*first_stroke, *second_stroke]:
+        _, event, _, _ = words.update(frame.timestamp_ms, frame.hands, 0.75, valid=True)
+        if event is not None:
+            emitted_labels.append(event.label)
+    assert emitted_labels == ["HELLO", "SORRY"]

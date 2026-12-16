@@ -40,9 +40,9 @@ export function getRecommendedStreamProfile(isMobile: boolean): {
   maxFps: number;
 } {
   if (isMobile) {
-    return { maxWidth: 480, jpegQuality: 0.65, maxFps: 14 };
+    return { maxWidth: 480, jpegQuality: 0.68, maxFps: 24 };
   }
-  return { maxWidth: 640, jpegQuality: 0.72, maxFps: 24 };
+  return { maxWidth: 640, jpegQuality: 0.72, maxFps: 30 };
 }
 
 export async function openBrowserCamera(opts: {
@@ -70,6 +70,7 @@ export async function openBrowserCamera(opts: {
   const videoConstraint: MediaTrackConstraints = {
     width: { ideal: w || 640 },
     height: { ideal: h || 480 },
+    frameRate: { ideal: 30, max: 30 },
     ...(opts.deviceId ? { deviceId: { exact: opts.deviceId } } : { facingMode: opts.facingMode || 'user' }),
   };
 
@@ -112,24 +113,68 @@ export function stopMediaStream(stream: MediaStream | null): void {
   });
 }
 
+function computeScaledDims(video: HTMLVideoElement, maxWidth: number): { width: number; height: number } | null {
+  if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    return null;
+  }
+  const longest = Math.max(video.videoWidth, video.videoHeight);
+  const scale = Math.min(1, maxWidth / longest);
+  return {
+    width: Math.max(160, Math.round(video.videoWidth * scale)),
+    height: Math.max(120, Math.round(video.videoHeight * scale)),
+  };
+}
+
 export function captureVideoFrameJpeg(
   video: HTMLVideoElement,
   scratchCanvas: HTMLCanvasElement,
   maxWidth = 640,
   quality = 0.72
 ): string | null {
-  if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
-    return null;
+  const dims = computeScaledDims(video, maxWidth);
+  if (!dims) return null;
+  if (scratchCanvas.width !== dims.width || scratchCanvas.height !== dims.height) {
+    scratchCanvas.width = dims.width;
+    scratchCanvas.height = dims.height;
   }
-  const scale = Math.min(1, maxWidth / video.videoWidth);
-  const targetW = Math.max(160, Math.round(video.videoWidth * scale));
-  const targetH = Math.max(120, Math.round(video.videoHeight * scale));
-  if (scratchCanvas.width !== targetW || scratchCanvas.height !== targetH) {
-    scratchCanvas.width = targetW;
-    scratchCanvas.height = targetH;
-  }
-  const ctx = scratchCanvas.getContext('2d');
+  const ctx = scratchCanvas.getContext('2d', { alpha: false, desynchronized: true }) || scratchCanvas.getContext('2d');
   if (!ctx) return null;
-  ctx.drawImage(video, 0, 0, targetW, targetH);
+  ctx.drawImage(video, 0, 0, dims.width, dims.height);
   return scratchCanvas.toDataURL('image/jpeg', quality);
+}
+
+/**
+ * Asynchronous binary JPEG encoder avoiding main-thread base64 conversion overhead.
+ */
+export function captureVideoFrameJpegBlob(
+  video: HTMLVideoElement,
+  scratchCanvas: HTMLCanvasElement,
+  maxWidth = 640,
+  quality = 0.72
+): Promise<{ blob: Blob; width: number; height: number } | null> {
+  const dims = computeScaledDims(video, maxWidth);
+  if (!dims) return Promise.resolve(null);
+  if (scratchCanvas.width !== dims.width || scratchCanvas.height !== dims.height) {
+    scratchCanvas.width = dims.width;
+    scratchCanvas.height = dims.height;
+  }
+  const ctx = scratchCanvas.getContext('2d', { alpha: false, desynchronized: true }) || scratchCanvas.getContext('2d');
+  if (!ctx) return Promise.resolve(null);
+  ctx.drawImage(video, 0, 0, dims.width, dims.height);
+  if (typeof scratchCanvas.toBlob !== 'function') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      scratchCanvas.toBlob(
+        (blob) => {
+          resolve(blob ? { blob, width: dims.width, height: dims.height } : null);
+        },
+        'image/jpeg',
+        quality
+      );
+    } catch {
+      resolve(null);
+    }
+  });
 }

@@ -321,3 +321,21 @@ def test_dynamic_jz_switching_duplicate_suppression_and_text_output():
     finally:
         output.deleteLater()
         qapp.processEvents()
+
+
+def test_live_motion_clears_stale_prediction_after_feedback_window():
+    model = _model()
+    motion_rec = live._LiveMotion(model, diagnostics=False)
+    emitted_all = []
+    j_take = _take("J")
+    for frame in j_take.frames:
+        _, emitted = motion_rec.update(frame.timestamp_ms, frame.hands, 0.75, None, None)
+        emitted_all.extend(emitted)
+    assert [e.label for e in emitted_all] == ["J"]
+
+    t_last = j_take.frames[-1].timestamp_ms
+    assert motion_rec.is_feedback_active(t_last + 100) is True
+    # Well after feedback window expires, subsequent idle/static frames must NOT emit stale J prediction.
+    cur_after, _ = motion_rec.update(t_last + 3000, (), 0.75, None, None)
+    assert cur_after is None
+    assert motion_rec.is_feedback_active(t_last + 3000) is False

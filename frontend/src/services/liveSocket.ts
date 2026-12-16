@@ -7,6 +7,7 @@ export interface LiveSocketCallbacks {
   onStatusChange: (status: SocketConnectionStatus, detail?: string) => void;
   onReady?: (payload: { warnings?: string[]; models?: Record<string, boolean> }) => void;
   onPrediction: (prediction: LivePredictionMessage) => void;
+  onSlotFree?: () => void;
   onError?: (message: string) => void;
 }
 
@@ -47,7 +48,7 @@ export class LiveRecognitionSocket {
       enable_hybrid_tracking: opts.enableHybridTracking,
       source: opts.source || 'browser',
       camera_index: opts.cameraIndex ?? 0,
-      target_fps: opts.targetFps ?? 18,
+      target_fps: opts.targetFps ?? 28,
     };
     this.openSocket();
   }
@@ -91,11 +92,13 @@ export class LiveRecognitionSocket {
           if (msg.type === 'prediction') {
             this.inFlight = false;
             this.callbacks.onPrediction(msg as LivePredictionMessage);
+            this.callbacks.onSlotFree?.();
           } else if (msg.type === 'ready') {
             this.callbacks.onReady?.(msg);
           } else if (msg.type === 'error') {
             this.inFlight = false;
             this.callbacks.onError?.(msg.error || 'Recognition stream error.');
+            this.callbacks.onSlotFree?.();
           }
         } catch {
           this.inFlight = false;
@@ -141,10 +144,52 @@ export class LiveRecognitionSocket {
     return this.isConnected() && !this.inFlight;
   }
 
-  public sendFrame(dataUrl: string): boolean {
+  public sendFrame(dataUrl: string, meta?: { seq?: number; sentMs?: number }): boolean {
     if (!this.canSendFrame()) return false;
     this.inFlight = true;
-    return this.sendJson({ type: 'frame', image: dataUrl });
+    return this.sendJson({
+      type: 'frame',
+      image: dataUrl,
+      ...(meta?.seq !== undefined ? { frame_seq: meta.seq } : {}),
+      ...(meta?.sentMs !== undefined ? { client_sent_ms: meta.sentMs } : {}),
+    });
+  }
+
+  public async sendBinaryFrame(blob: Blob, meta?: { seq?: number; sentMs?: number }): Promise<boolean> {
+    if (!this.canSendFrame() || !this.ws) return false;
+    this.inFlight = true;
+    try {
+      const jpegBuf =
+        typeof blob.arrayBuffer === 'function'
+          ? await blob.arrayBuffer()
+          : await new Promise<ArrayBuffer>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result as ArrayBuffer);
+              reader.onerror = () => reject(reader.error || new Error('Blob read failed'));
+              reader.readAsArrayBuffer(blob);
+            });
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.inFlight = false;
+        return false;
+      }
+      const header = new ArrayBuffer(16);
+      const view = new DataView(header);
+      // Magic "HSF2" + uint32 frame_seq + float64 client_sent_ms
+      view.setUint8(0, 0x48);
+      view.setUint8(1, 0x53);
+      view.setUint8(2, 0x46);
+      view.setUint8(3, 0x32);
+      view.setUint32(4, meta?.seq ?? 0, true);
+      view.setFloat64(8, meta?.sentMs ?? performance.now(), true);
+      const combined = new Uint8Array(16 + jpegBuf.byteLength);
+      combined.set(new Uint8Array(header), 0);
+      combined.set(new Uint8Array(jpegBuf), 16);
+      this.ws.send(combined.buffer);
+      return true;
+    } catch {
+      this.inFlight = false;
+      return false;
+    }
   }
 
   public updateConfig(config: Partial<{

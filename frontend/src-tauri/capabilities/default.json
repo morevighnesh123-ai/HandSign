@@ -4,6 +4,7 @@
   "description": "Minimal scoped capabilities for HandSign Windows Desktop Studio.",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-set-fullscreen"
   ]
 }

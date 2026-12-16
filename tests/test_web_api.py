@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import socket
+import struct
 from threading import Thread
 import time
 import urllib.error
@@ -96,7 +97,7 @@ def _multipart_upload(url: str, field_name: str, filename: str, content: bytes, 
 
 def test_health_capabilities_and_sessions_crud(tmp_path: Path) -> None:
     store = tmp_path / "sessions.json"
-    with _running_server(store) as (base_url, _ws_url):
+    with _running_server(store) as (base_url, ws_base):
         code, health = _http_json(f"{base_url}/api/health")
         assert code == 200
         assert health["status"] == "ok"
@@ -214,7 +215,7 @@ def test_live_websocket_alphabet_numbers_word_and_error_handling(tmp_path: Path)
 def test_image_and_video_analysis_endpoints_and_tts(tmp_path: Path) -> None:
     store = tmp_path / "media_sessions.json"
     sample_img = Path("dataset/raw/alphabet-candidates/multimodal/v2/Dataset/English/RGB/C/1.jpg")
-    with _running_server(store) as (base_url, _ws_url):
+    with _running_server(store) as (base_url, ws_base):
         # Built SPA index & PWA manifest served cleanly when frontend/dist exists.
         dist_index = Path("frontend/dist/index.html")
         if dist_index.is_file():
@@ -289,3 +290,26 @@ def test_image_and_video_analysis_endpoints_and_tts(tmp_path: Path) -> None:
         code, stop_res = _http_json(f"{base_url}/api/tts/stop", method="POST", body={})
         assert code == 200
         assert stop_res["ok"] is True
+
+        # Binary HSF2 JPEG frames with seq + RTT timestamp & Word Mode temporal diagnostics.
+        with ws_connect(f"{ws_base}/ws/live?mode=word", open_timeout=20) as sock:
+            ready_word = json.loads(sock.recv(timeout=20))
+            assert ready_word["type"] == "ready"
+            assert ready_word["mode"] == "word"
+            sock.send(json.dumps({"type": "config", "mode": "word", "target_fps": 30}))
+            ack = json.loads(sock.recv(timeout=10))
+            assert ack["type"] == "config_ack"
+
+            sent_ms = 1_760_000_000_123.5
+            header = struct.pack("<4sId", b"HSF2", 42, sent_ms)
+            sock.send(header + enc.tobytes())
+            pred = json.loads(sock.recv(timeout=20))
+            assert pred["type"] == "prediction"
+            assert pred["mode"] == "word"
+            assert pred["frame_seq"] == 42
+            assert pred["client_sent_ms"] == pytest.approx(sent_ms)
+            assert pred["resolution"] == [160, 160]
+            assert pred["avg_processing_ms"] >= 0.0
+            assert "mediapipe_ms" in pred["stage_ms"]
+            assert "inference_ms" in pred["stage_ms"]
+            assert pred["temporal_status"]["continuous_active"] is True

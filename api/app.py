@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from pathlib import Path
+import struct
 import time
 from typing import Any
 
@@ -29,6 +31,14 @@ from config.paths import resource_path
 def _decode_base64_frame(payload: str) -> bytes:
     cleaned = payload.split(",", 1)[1] if "," in payload else payload
     return base64.b64decode(cleaned)
+
+
+def _parse_binary_frame(raw_bytes: bytes) -> tuple[bytes, int | None, float | None]:
+    """Extract optional 16-byte HSF2 header (seq uint32 + client_sent_ms float64) + JPEG payload."""
+    if len(raw_bytes) > 16 and raw_bytes[:4] == b"HSF2":
+        frame_seq, client_sent_ms = struct.unpack("<Id", raw_bytes[4:16])
+        return raw_bytes[16:], int(frame_seq), float(client_sent_ms)
+    return raw_bytes, None, None
 
 
 def create_app(
@@ -194,17 +204,21 @@ def create_app(
                 await websocket.send_json({"type": "error", "error": str(exc)})
                 return
             interval = 1.0 / max(5, min(30, target_fps))
+            seq = 0
             try:
                 while not host_cam_stop.is_set():
                     t0 = time.perf_counter()
                     frame = await asyncio.to_thread(webcam.read)
                     if frame is None:
-                        await asyncio.sleep(0.05)
+                        await asyncio.sleep(0.03)
                         continue
+                    seq += 1
                     telemetry = await asyncio.to_thread(session.process_bgr_frame, frame)
-                    ok, enc = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+                    ok, enc = await asyncio.to_thread(
+                        cv2.imencode, ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70]
+                    )
                     preview_b64 = ("data:image/jpeg;base64," + base64.b64encode(enc.tobytes()).decode("ascii")) if ok else None
-                    await websocket.send_json({"type": "prediction", "preview": preview_b64, **telemetry})
+                    await websocket.send_json({"type": "prediction", "preview": preview_b64, "frame_seq": seq, **telemetry})
                     elapsed = time.perf_counter() - t0
                     await asyncio.sleep(max(0.0, interval - elapsed))
             except (WebSocketDisconnect, RuntimeError):
@@ -227,7 +241,35 @@ def create_app(
                 }
             )
             while True:
-                msg = await websocket.receive_json()
+                raw_msg = await websocket.receive()
+                if raw_msg.get("type") == "websocket.disconnect":
+                    break
+
+                bin_data = raw_msg.get("bytes")
+                if bin_data is not None:
+                    jpg_bytes, frame_seq, client_sent_ms = _parse_binary_frame(bin_data)
+                    t_dec = time.perf_counter()
+                    bgr = decode_jpeg_or_image_bytes(jpg_bytes)
+                    decode_ms = (time.perf_counter() - t_dec) * 1000.0
+                    if bgr is None:
+                        await websocket.send_json({"type": "error", "error": "Could not decode uploaded video frame."})
+                        continue
+                    telemetry = await asyncio.to_thread(session.process_bgr_frame, bgr, decode_ms=decode_ms)
+                    if frame_seq is not None:
+                        telemetry["frame_seq"] = frame_seq
+                    if client_sent_ms is not None:
+                        telemetry["client_sent_ms"] = client_sent_ms
+                    await websocket.send_json({"type": "prediction", **telemetry})
+                    continue
+
+                text_data = raw_msg.get("text")
+                if not text_data:
+                    continue
+                try:
+                    msg = json.loads(text_data)
+                except ValueError:
+                    continue
+
                 kind = msg.get("type")
                 if kind == "ping":
                     await websocket.send_json({"type": "pong", "ts": msg.get("ts")})
@@ -244,7 +286,7 @@ def create_app(
                     if source == "host":
                         await _stop_host_stream()
                         cam_idx = int(msg.get("camera_index") or 0)
-                        fps = int(msg.get("target_fps") or 18)
+                        fps = int(msg.get("target_fps") or 24)
                         host_cam_task = asyncio.create_task(_run_host_camera(cam_idx, fps))
                     elif source == "browser":
                         await _stop_host_stream()
@@ -255,15 +297,21 @@ def create_app(
                     raw_img = msg.get("image")
                     if not isinstance(raw_img, str):
                         continue
+                    t_dec = time.perf_counter()
                     try:
                         img_bytes = _decode_base64_frame(raw_img)
                         bgr = decode_jpeg_or_image_bytes(img_bytes)
                     except (ValueError, TypeError):
                         bgr = None
+                    decode_ms = (time.perf_counter() - t_dec) * 1000.0
                     if bgr is None:
                         await websocket.send_json({"type": "error", "error": "Could not decode uploaded video frame."})
                         continue
-                    telemetry = await asyncio.to_thread(session.process_bgr_frame, bgr)
+                    telemetry = await asyncio.to_thread(session.process_bgr_frame, bgr, decode_ms=decode_ms)
+                    if msg.get("frame_seq") is not None:
+                        telemetry["frame_seq"] = msg.get("frame_seq")
+                    if msg.get("client_sent_ms") is not None:
+                        telemetry["client_sent_ms"] = msg.get("client_sent_ms")
                     await websocket.send_json({"type": "prediction", **telemetry})
         except WebSocketDisconnect:
             pass

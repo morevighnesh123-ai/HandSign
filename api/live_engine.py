@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from functools import partial
 from threading import Lock
 from time import monotonic_ns, perf_counter
 from typing import Any
@@ -199,6 +200,8 @@ class LiveRecognitionSession:
         self._anchor_stabilizer = AnchorStabilizer()
         self._extractor = FeatureExtractor()
         self._fps = FrameRate()
+        self._aux_pool: ThreadPoolExecutor | None = None
+        self._recent_ms: deque[float] = deque(maxlen=24)
 
         self._origin_ms = monotonic_ns() // 1_000_000
         self._last_ts_ms = -1
@@ -234,12 +237,18 @@ class LiveRecognitionSession:
             except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
                 self._body_tracker = None
 
+        if self._face_tracker is not None or self._body_tracker is not None:
+            self._aux_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="handsign-aux")
+
         self._configure_mode(self._mode)
         return self
 
     def close(self) -> None:
         if not self._closed:
             self._closed = True
+            pool, self._aux_pool = self._aux_pool, None
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=False)
             self._stack.close()
 
     def __enter__(self) -> "LiveRecognitionSession":
@@ -256,7 +265,7 @@ class LiveRecognitionSession:
         self._last_emitted_sig = None
 
         if self._mode == "word":
-            self._words = _LiveWords(self._models.word_model, diagnostics=True, end_hold=False)
+            self._words = _LiveWords(self._models.word_model, diagnostics=True, end_hold=False, continuous=True)
             self._dynamic = None
             self._stabilizer = None
             self._counts = {}
@@ -295,7 +304,7 @@ class LiveRecognitionSession:
         self._configure_mode(self._mode)
         self._anchor_stabilizer.reset()
 
-    def process_bgr_frame(self, frame: NDArray[np.uint8]) -> dict[str, Any]:
+    def process_bgr_frame(self, frame: NDArray[np.uint8], *, decode_ms: float = 0.0) -> dict[str, Any]:
         """Run one synchronized recognition tick on a BGR frame and return serializable telemetry."""
         if self._detector is None or self._closed:
             raise RuntimeError("LiveRecognitionSession must be opened before processing frames.")
@@ -307,37 +316,96 @@ class LiveRecognitionSession:
         aspect = (frame.shape[0] / frame.shape[1]) if valid else 0.75
 
         if self._mode == "word":
-            payload = self._process_word_frame(frame, timestamp_ms, aspect, valid, started)
+            payload = self._process_word_frame(frame, timestamp_ms, aspect, valid, started, decode_ms=decode_ms)
         else:
-            payload = self._process_alphabet_or_numbers_frame(frame, timestamp_ms, aspect, valid, started)
+            payload = self._process_alphabet_or_numbers_frame(frame, timestamp_ms, aspect, valid, started, decode_ms=decode_ms)
 
         self._frame_index += 1
         return payload
 
-    def _observe_face_and_body(
+    def _run_face(self, frame: NDArray[np.uint8], timestamp_ms: int, valid: bool) -> tuple[FaceLandmarks | None, str, float]:
+        t0 = perf_counter()
+        if not valid or self._face_tracker is None:
+            return None, ("invalid_frame" if not valid else "unavailable"), 0.0
+        raw = self._face_tracker.observe_landmarks(frame, timestamp_ms)
+        return raw, self._face_tracker.status, (perf_counter() - t0) * 1000.0
+
+    def _run_body(self, frame: NDArray[np.uint8], timestamp_ms: int, valid: bool) -> tuple[UpperBodyLandmarks | None, str, float]:
+        t0 = perf_counter()
+        if not valid or self._body_tracker is None:
+            return None, ("invalid_frame" if not valid else "unavailable"), 0.0
+        raw = self._body_tracker.observe(frame, timestamp_ms)
+        return raw, self._body_tracker.status, (perf_counter() - t0) * 1000.0
+
+    def _observe_synchronized(
         self,
         frame: NDArray[np.uint8],
         timestamp_ms: int,
         valid: bool,
-    ) -> tuple[FaceLandmarks | None, str, bool, UpperBodyLandmarks | None, str, bool, float, float]:
-        t_face = perf_counter()
-        raw_face = self._face_tracker.observe_landmarks(frame, timestamp_ms) if (valid and self._face_tracker) else None
-        raw_f_status = self._face_tracker.status if (valid and self._face_tracker) else ("invalid_frame" if not valid else "unavailable")
-        face_ms = (perf_counter() - t_face) * 1000.0
+        *,
+        with_aux: bool,
+    ) -> tuple[
+        tuple[TrackedHand, ...],
+        float,
+        FaceLandmarks | None,
+        str,
+        bool,
+        UpperBodyLandmarks | None,
+        str,
+        bool,
+        float,
+        float,
+        float,
+    ]:
+        t_mp = perf_counter()
+        fut_face = None
+        fut_body = None
+        if with_aux and valid:
+            if self._aux_pool is not None:
+                if self._face_tracker is not None:
+                    fut_face = self._aux_pool.submit(self._run_face, frame, timestamp_ms, True)
+                if self._body_tracker is not None:
+                    fut_body = self._aux_pool.submit(self._run_body, frame, timestamp_ms, True)
 
-        t_pose = perf_counter()
-        raw_body = self._body_tracker.observe(frame, timestamp_ms) if (valid and self._body_tracker) else None
-        raw_p_status = self._body_tracker.status if (valid and self._body_tracker) else ("invalid_frame" if not valid else "unavailable")
-        pose_ms = (perf_counter() - t_pose) * 1000.0
+        t_hand = perf_counter()
+        hands = self._detector.detect(frame, timestamp_ms=timestamp_ms) if valid else ()
+        hand_ms = (perf_counter() - t_hand) * 1000.0
+
+        raw_face: FaceLandmarks | None = None
+        raw_f_status = "invalid_frame" if not valid else "unavailable"
+        face_ms = 0.0
+        raw_body: UpperBodyLandmarks | None = None
+        raw_p_status = "invalid_frame" if not valid else "unavailable"
+        pose_ms = 0.0
+
+        if with_aux and valid:
+            if fut_face is not None:
+                raw_face, raw_f_status, face_ms = fut_face.result()
+            elif self._face_tracker is not None:
+                raw_face, raw_f_status, face_ms = self._run_face(frame, timestamp_ms, True)
+            if fut_body is not None:
+                raw_body, raw_p_status, pose_ms = fut_body.result()
+            elif self._body_tracker is not None:
+                raw_body, raw_p_status, pose_ms = self._run_body(frame, timestamp_ms, True)
 
         shape = frame.shape if valid else None
-        face_landmarks, f_status, f_held = self._anchor_stabilizer.stabilize_face(
-            raw_face, raw_f_status, timestamp_ms, shape, valid=valid
-        )
-        upper_body, p_status, p_held = self._anchor_stabilizer.stabilize_body(
-            raw_body, raw_p_status, timestamp_ms, shape, valid=valid
-        )
-        return face_landmarks, f_status, f_held, upper_body, p_status, p_held, face_ms, pose_ms
+        if with_aux:
+            face_landmarks, f_status, f_held = self._anchor_stabilizer.stabilize_face(
+                raw_face, raw_f_status, timestamp_ms, shape, valid=valid
+            )
+            upper_body, p_status, p_held = self._anchor_stabilizer.stabilize_body(
+                raw_body, raw_p_status, timestamp_ms, shape, valid=valid
+            )
+        else:
+            face_landmarks, f_status, f_held = None, "off", False
+            upper_body, p_status, p_held = None, "off", False
+
+        mediapipe_ms = (perf_counter() - t_mp) * 1000.0
+        return hands, hand_ms, face_landmarks, f_status, f_held, upper_body, p_status, p_held, face_ms, pose_ms, mediapipe_ms
+
+    def _record_avg_ms(self, total_ms: float) -> float:
+        self._recent_ms.append(total_ms)
+        return round(sum(self._recent_ms) / len(self._recent_ms), 2)
 
     def _process_word_frame(
         self,
@@ -346,28 +414,25 @@ class LiveRecognitionSession:
         aspect: float,
         valid: bool,
         started: float,
+        *,
+        decode_ms: float = 0.0,
     ) -> dict[str, Any]:
         assert self._words is not None
-        t_hand = perf_counter()
-        hands = self._detector.detect(frame, timestamp_ms=timestamp_ms) if valid else ()
-        hand_ms = (perf_counter() - t_hand) * 1000.0
+        (
+            hands,
+            hand_ms,
+            face_landmarks,
+            f_status,
+            f_held,
+            upper_body,
+            p_status,
+            p_held,
+            face_ms,
+            pose_ms,
+            mediapipe_ms,
+        ) = self._observe_synchronized(frame, timestamp_ms, valid, with_aux=self._words.is_body_aware)
 
-        face_landmarks = upper_body = None
-        f_status = p_status = "unavailable"
-        f_held = p_held = False
-        face_ms = pose_ms = 0.0
-        if self._words.is_body_aware:
-            (
-                face_landmarks,
-                f_status,
-                f_held,
-                upper_body,
-                p_status,
-                p_held,
-                face_ms,
-                pose_ms,
-            ) = self._observe_face_and_body(frame, timestamp_ms, valid)
-
+        t_inf = perf_counter()
         face_anchors = face_landmarks.anchors if face_landmarks is not None else None
         current, accepted, status, motion_distance = self._words.update(
             timestamp_ms,
@@ -378,6 +443,8 @@ class LiveRecognitionSession:
             face_landmarks=face_landmarks,
             upper_body=upper_body,
         )
+        inference_ms = (perf_counter() - t_inf) * 1000.0
+
         conf_dec = self._words.last_confidence_decision
         accepted_event = None
         if accepted is not None:
@@ -393,7 +460,8 @@ class LiveRecognitionSession:
                 }
 
         finished = perf_counter()
-        total_ms = round((finished - started) * 1000.0, 2)
+        total_ms = round((finished - started) * 1000.0 + decode_ms, 2)
+        avg_ms = self._record_avg_ms(total_ms)
         fps = round(self._fps.update(finished), 1) if valid else 0.0
         modalities = [
             name
@@ -410,10 +478,15 @@ class LiveRecognitionSession:
             "mode": "word",
             "fps": fps,
             "processing_ms": total_ms,
+            "avg_processing_ms": avg_ms,
+            "resolution": [int(frame.shape[1]), int(frame.shape[0])] if valid else None,
             "stage_ms": {
+                "decode_ms": round(decode_ms, 2),
                 "hand_ms": round(hand_ms, 2),
                 "face_ms": round(face_ms, 2),
                 "pose_ms": round(pose_ms, 2),
+                "mediapipe_ms": round(mediapipe_ms, 2),
+                "inference_ms": round(inference_ms, 2),
                 "total_ms": total_ms,
             },
             "detected_hands": len(hands),
@@ -429,6 +502,7 @@ class LiveRecognitionSession:
             "motion_note": None,
             "motion_distance": round(float(motion_distance), 4) if motion_distance is not None else None,
             "hybrid_modalities": modalities,
+            "temporal_status": self._words.temporal_snapshot(),
             "word_diagnostics": {
                 "body_aware_active": bool(self._words.is_body_aware and self._face_tracker and self._body_tracker),
                 "face_status": f_status,
@@ -450,16 +524,26 @@ class LiveRecognitionSession:
         aspect: float,
         valid: bool,
         started: float,
+        *,
+        decode_ms: float = 0.0,
     ) -> dict[str, Any]:
         vocab = LiveVocabulary.NUMBERS if self._mode == "numbers" else LiveVocabulary.LETTERS
-        t_face_pose_ms = 0.0
-        face_landmarks = upper_body = None
-        if self._enable_hybrid_tracking:
-            face_landmarks, _, _, upper_body, _, _, f_ms, p_ms = self._observe_face_and_body(frame, timestamp_ms, valid)
-            t_face_pose_ms = f_ms + p_ms
+        (
+            hands,
+            hand_ms,
+            face_landmarks,
+            _f_status,
+            _f_held,
+            upper_body,
+            _p_status,
+            _p_held,
+            face_ms,
+            pose_ms,
+            mediapipe_ms,
+        ) = self._observe_synchronized(frame, timestamp_ms, valid, with_aux=self._enable_hybrid_tracking)
 
         self._last_pose = None
-        t_hand = perf_counter()
+        t_inf = perf_counter()
 
         def _classify(frame_feat):
             dec = classify_live_pose(
@@ -473,13 +557,17 @@ class LiveRecognitionSession:
             self._last_pose = dec
             return dec
 
-        prediction, hands, error = observe_classified_frame(
+        class _PreTrackedDetector:
+            @staticmethod
+            def detect(_frame: Any, *, timestamp_ms: int | None = None) -> tuple[TrackedHand, ...]:
+                return hands
+
+        prediction, _, error = observe_classified_frame(
             OfflineFrame(frame, self._frame_index, timestamp_ms, None, None, "monotonic"),
-            self._detector,
+            _PreTrackedDetector(),  # type: ignore[arg-type]
             self._extractor,
             _classify,
         )
-        hand_ms = (perf_counter() - t_hand) * 1000.0
         if error is not None and error.fatal:
             raise HandTrackingError(error.message)
 
@@ -491,11 +579,14 @@ class LiveRecognitionSession:
         motion_distance = None
         if self._dynamic is not None:
             current, emitted = self._dynamic.update(timestamp_ms, hands, aspect, current, accepted)
-            accepted = emitted[-1] if emitted else accepted
+            accepted = emitted[-1] if emitted else None
             if current is not None and current.label in MOTION_LETTERS:
                 motion_distance = self._dynamic.distance
-            if self._dynamic.last_decision is not None and self._dynamic.last_decision.label is not None:
-                conf_dec = dynamic_motion_confidence(self._dynamic.last_decision, self._dynamic.model)
+            if self._dynamic.is_feedback_active(timestamp_ms) and self._dynamic.last_decision is not None:
+                dyn_dec = self._dynamic.last_decision
+                if dyn_dec.label is not None or current is None:
+                    conf_dec = dynamic_motion_confidence(dyn_dec, self._dynamic.model)
+                    motion_distance = dyn_dec.distance
 
         if current is not None and (
             current.label in MOTION_LETTERS
@@ -518,6 +609,7 @@ class LiveRecognitionSession:
 
         if valid:
             self._hybrid_temp.update(timestamp_ms, hands, body=upper_body, face=face_landmarks, aspect=aspect)
+        inference_ms = (perf_counter() - t_inf) * 1000.0
 
         accepted_event = None
         if accepted is not None:
@@ -533,7 +625,8 @@ class LiveRecognitionSession:
                 }
 
         finished = perf_counter()
-        total_ms = round((finished - started) * 1000.0, 2)
+        total_ms = round((finished - started) * 1000.0 + decode_ms, 2)
+        avg_ms = self._record_avg_ms(total_ms)
         fps = round(self._fps.update(finished), 1) if valid else 0.0
         modalities = [
             name
@@ -550,10 +643,15 @@ class LiveRecognitionSession:
             "mode": self._mode,
             "fps": fps,
             "processing_ms": total_ms,
+            "avg_processing_ms": avg_ms,
+            "resolution": [int(frame.shape[1]), int(frame.shape[0])] if valid else None,
             "stage_ms": {
+                "decode_ms": round(decode_ms, 2),
                 "hand_ms": round(hand_ms, 2),
-                "face_ms": round(t_face_pose_ms / 2.0, 2) if t_face_pose_ms else 0.0,
-                "pose_ms": round(t_face_pose_ms / 2.0, 2) if t_face_pose_ms else 0.0,
+                "face_ms": round(face_ms, 2),
+                "pose_ms": round(pose_ms, 2),
+                "mediapipe_ms": round(mediapipe_ms, 2),
+                "inference_ms": round(inference_ms, 2),
                 "total_ms": total_ms,
             },
             "detected_hands": len(hands),
@@ -570,6 +668,7 @@ class LiveRecognitionSession:
             "motion_note": self._dynamic.note if self._dynamic is not None else None,
             "motion_distance": round(float(motion_distance), 4) if motion_distance is not None else None,
             "hybrid_modalities": modalities,
+            "temporal_status": self._dynamic.temporal_snapshot() if self._dynamic is not None else None,
             "word_diagnostics": None,
             "landmarks": _serialize_landmarks(hands, face_landmarks, upper_body) if self._show_landmarks else None,
         }

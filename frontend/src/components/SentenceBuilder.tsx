@@ -51,7 +51,7 @@ export interface SentenceBuilderProps {
   onAcceptTentative?: () => void;
 }
 
-export const SentenceBuilder: React.FC<SentenceBuilderProps> = ({
+export const SentenceBuilder: React.FC<SentenceBuilderProps> = React.memo(({
   theme,
   accent,
   padCard,
@@ -330,4 +330,5 @@ export const SentenceBuilder: React.FC<SentenceBuilderProps> = ({
       </div>
     </div>
   );
-};
+});
+SentenceBuilder.displayName = 'SentenceBuilder';

@@ -165,6 +165,19 @@ class WordSegmenter:
         self._awaiting_release = True
         self.status = "word_wait_release"
 
+    def rearm_continuous(self, *, keep_recent_ms: int = 0, now_ms: int | None = None) -> None:
+        """Reset lockout state in continuous live sessions without requiring hands to leave camera view."""
+        kept: list[RecordingFrame] = []
+        if keep_recent_ms > 0 and now_ms is not None and self._rows:
+            cutoff = now_ms - keep_recent_ms
+            kept = [row for row in self._rows if row[0] >= cutoff]
+        self._reset()
+        self._armed = self._temporal
+        self._awaiting_release = False
+        if kept:
+            self._rows.extend(kept)
+        self.status = "word_collecting" if kept else "word_ready"
+
     def _finish(self, aspect: float, *, boundary: str, rearm: bool) -> WordClip | None:
         if not self._rows:
             self._armed = rearm

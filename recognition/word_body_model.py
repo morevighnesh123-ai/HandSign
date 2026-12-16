@@ -261,17 +261,24 @@ class BodyAwareWordModel:
         ood_ceil = self.max_ood.get(best, self.default_max_ood)
 
         # Generalized modality consistency guard across any expanded vocabulary:
-        # withhold when face/body strongly votes OTHER, when face strongly favors a conflicting word,
-        # or when face and body agree on a conflicting word against hands.
+        # withhold when face/body strongly votes OTHER, when face strongly favors a conflicting word
+        # (unless body explicitly corroborates the fused prediction), or when face and body agree on
+        # a conflicting word against hands.
         disagreement = False
+        body_confirms = False
+        if "body" in channel_probs:
+            top_body = max(self.labels, key=lambda c: channel_probs["body"].get(c, 0.0))
+            body_confirms = top_body == best and channel_probs["body"].get(best, 0.0) >= 0.40
+            if channel_probs["body"].get("OTHER", 0.0) > 0.80 and channel_probs["body"].get(best, 0.0) < 0.08:
+                disagreement = True
         if "face" in channel_probs:
             top_face = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0))
-            if top_face != best and channel_probs["face"].get(top_face, 0.0) > 0.68 and channel_probs["face"].get(best, 0.0) < 0.12:
+            if (not body_confirms and top_face != best
+                    and channel_probs["face"].get(top_face, 0.0) > 0.68
+                    and channel_probs["face"].get(best, 0.0) < 0.12):
                 disagreement = True
             if channel_probs["face"].get("OTHER", 0.0) > 0.80 and channel_probs["face"].get(best, 0.0) < 0.08:
                 disagreement = True
-        if "body" in channel_probs and channel_probs["body"].get("OTHER", 0.0) > 0.80 and channel_probs["body"].get(best, 0.0) < 0.08:
-            disagreement = True
         if "face" in channel_probs and "body" in channel_probs:
             top_f = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0))
             top_b = max(self.labels, key=lambda c: channel_probs["body"].get(c, 0.0))

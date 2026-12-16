@@ -118,16 +118,43 @@ export interface WordDiagnosticsPayload {
   rejection_reason: string | null;
 }
 
+export interface TemporalStatusPayload {
+  window_frames: number;
+  window_duration_ms: number;
+  min_frames: number;
+  min_duration_ms: number;
+  ready: boolean;
+  segment_state: string;
+  in_progress: boolean;
+  continuous_active: boolean;
+}
+
+export interface RuntimePipelineMetrics {
+  cameraFps: number;
+  processedFps: number;
+  droppedFrames: number;
+  wsLatencyMs: number | null;
+  avgBackendMs: number | null;
+  resolution: string | null;
+}
+
 export interface LivePredictionMessage {
   type: 'prediction';
   timestamp_ms: number;
   mode: RecognitionMode;
   fps: number;
   processing_ms: number;
+  avg_processing_ms?: number;
+  resolution?: [number, number] | null;
+  frame_seq?: number;
+  client_sent_ms?: number;
   stage_ms: {
+    decode_ms?: number;
     hand_ms: number;
     face_ms: number;
     pose_ms: number;
+    mediapipe_ms?: number;
+    inference_ms?: number;
     total_ms: number;
   };
   detected_hands: number;
@@ -143,6 +170,7 @@ export interface LivePredictionMessage {
   motion_note: string | null;
   motion_distance: number | null;
   hybrid_modalities: string[];
+  temporal_status?: TemporalStatusPayload | null;
   word_diagnostics: WordDiagnosticsPayload | null;
   landmarks: LandmarkPayload | null;
   preview?: string | null;

@@ -479,13 +479,16 @@ export function SettingsScreen({
                 <input
                   type="range"
                   min={8}
-                  max={28}
-                  step={2}
+                  max={30}
+                  step={1}
                   value={settings.targetFps}
                   onChange={(e) => setSettings((s) => ({ ...s, targetFps: Number(e.target.value) }))}
                   className="w-full"
                   style={{ accentColor: accent.hexPrimary }}
                 />
+                <div className={`text-[10px] mt-1 ${theme.textMuted}`}>
+                  Recommended: {detectPlatform() === 'capacitor' ? '20–24 FPS on Android' : '24–30 FPS on Desktop'} (adaptive backpressure prevents queue lag).
+                </div>
               </div>
             </div>
 

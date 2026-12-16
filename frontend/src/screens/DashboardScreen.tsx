@@ -24,10 +24,12 @@ import type {
   CameraConnectionState,
   CameraSourceMode,
   CapabilitiesResponse,
+  LandmarkPayload,
   LivePredictionMessage,
   PageId,
   RecognitionMode,
   RecognitionState,
+  RuntimePipelineMetrics,
   SessionRecord,
   StudioTheme,
 } from '../types/handsign';
@@ -46,6 +48,7 @@ export function DashboardScreen({
   recognitionMode,
   onModeChange,
   latestPrediction,
+  pipelineMetrics,
   recognitionState,
   fullComposedText,
   onNavigate,
@@ -70,6 +73,7 @@ export function DashboardScreen({
     mirrorCamera: boolean;
     showLandmarks: boolean;
     showLinks: boolean;
+    landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
     onStart: () => void;
     onStop: () => void;
     onToggleSource: () => void;
@@ -81,6 +85,7 @@ export function DashboardScreen({
   recognitionMode: RecognitionMode;
   onModeChange: (m: RecognitionMode) => void;
   latestPrediction: LivePredictionMessage | null;
+  pipelineMetrics?: RuntimePipelineMetrics;
   recognitionState: RecognitionState;
   fullComposedText: string;
   onNavigate: (page: PageId) => void;
@@ -146,6 +151,7 @@ export function DashboardScreen({
               accent={accent}
               {...cameraProps}
               latestPrediction={latestPrediction}
+              pipelineMetrics={pipelineMetrics}
               recognitionState={recognitionState}
               compactToolbar
             />

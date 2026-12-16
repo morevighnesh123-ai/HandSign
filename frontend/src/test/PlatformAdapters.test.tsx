@@ -8,6 +8,8 @@ import {
   saveBackendUrlSync,
   validateBackendUrl,
 } from '../services/backendConnection';
+import { getRecommendedStreamProfile } from '../services/cameraService';
+import { LiveRecognitionSocket } from '../services/liveSocket';
 import { subscribeAppLifecycle } from '../services/lifecycle';
 import {
   detectPlatform,
@@ -279,5 +281,68 @@ describe('Phase 1 Frontend Platform & Adapter Layer', () => {
     expect(restarted?.phase).toBe('starting');
     const unlisten = subscribeTauriBackendStatus(() => {});
     unlisten();
+  });
+
+  it('uses higher desktop/mobile FPS targets and packs 16-byte HSF2 header on binary WebSocket frames', async () => {
+    expect(getRecommendedStreamProfile(false)).toMatchObject({ maxFps: 30, maxWidth: 640 });
+    expect(getRecommendedStreamProfile(true)).toMatchObject({ maxFps: 24, maxWidth: 480 });
+
+    const sentPayloads: Array<unknown> = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = 'blob';
+      bufferedAmount = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      send = vi.fn((payload: unknown) => {
+        sentPayloads.push(payload);
+      });
+      close = vi.fn();
+      constructor(_url: string) {
+        queueMicrotask(() => {
+          this.onopen?.();
+        });
+      }
+    }
+
+    vi.stubGlobal('WebSocket', MockWebSocket as unknown as typeof WebSocket);
+    try {
+      const sock = new LiveRecognitionSocket({
+        onStatusChange: vi.fn(),
+        onReady: vi.fn(),
+        onPrediction: vi.fn(),
+        onError: vi.fn(),
+      });
+      sock.connect({
+        mode: 'word',
+        showLandmarks: true,
+        enableHybridTracking: true,
+        source: 'browser',
+        cameraIndex: 0,
+        targetFps: 30,
+        backendUrl: 'http://127.0.0.1:8000',
+      });
+      await Promise.resolve();
+
+      const fakeJpeg = new Uint8Array([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]);
+      const fakeBlob = new Blob([fakeJpeg], { type: 'image/jpeg' });
+      const ok = await sock.sendBinaryFrame(fakeBlob, { seq: 17, sentMs: 123456.5 });
+      expect(ok).toBe(true);
+
+      // First send is config JSON, second is HSF2 header + JPEG bytes
+      const binaryBuf = sentPayloads.find((p) => p instanceof ArrayBuffer) as ArrayBuffer | undefined;
+      expect(binaryBuf).toBeDefined();
+      const view = new DataView(binaryBuf!);
+      expect(String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3))).toBe('HSF2');
+      expect(view.getUint32(4, true)).toBe(17);
+      expect(view.getFloat64(8, true)).toBe(123456.5);
+      expect(Array.from(new Uint8Array(binaryBuf!, 16))).toEqual(Array.from(fakeJpeg));
+      sock.disconnect();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
