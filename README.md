@@ -1,6 +1,6 @@
 # HandSign
 
-HandSign is an AI-powered Indian Sign Language (ISL) recognition and communication system featuring both the **HandSign ISL Studio Web & Mobile UI** (`--web`, built on React + TypeScript + Tailwind + PWA) and the **PySide6 Windows desktop app** (`--live-recognition`).
+HandSign is an AI-powered Indian Sign Language (ISL) recognition and communication system built around a shared React + TypeScript UI (`frontend/`) and Python recognition engine across **Windows Desktop (Tauri 2)**, **Android Companion (Capacitor)**, **Web/PWA (`--web`)**, and the legacy **PySide6 fallback app (`--live-recognition`)**.
 
 ## HandSign ISL Studio Web App (`--web`)
 
@@ -79,6 +79,47 @@ Alternatively run `cd frontend; npm run cap:open:android` to open the project in
 - On **Live Camera**, grant Android Camera permission when prompted. Switch front/rear lenses in **Settings → Camera** or the viewfinder lens toggle. Android uses conservative streaming (`480px`, JPEG quality `0.65`, up to `14 FPS`, 1-frame-in-flight `/ws/live` backpressure) and automatically stops/suspends camera & WebSocket streams when switching screens, pausing/locking the phone (`@capacitor/app`), or losing Wi-Fi.
 - **Native TTS & Navigation:** Android speech uses `@capacitor-community/text-to-speech` exclusively (without double browser `speechSynthesis` playback). Hardware Back navigates screen history and minimizes the app on Home.
 - **Troubleshooting:** If connection fails, verify neither `localhost` nor `127.0.0.1` is entered, confirm phone & laptop share the same subnet (disable AP/client isolation if on guest Wi-Fi), check Windows Firewall on TCP `8000`, and re-test `/api/health` from **Settings → Connection**.
+
+### Windows Desktop App (Tauri 2 + Bundled Backend, Phase 3)
+
+HandSign Desktop wraps the shared React + Vite UI (`frontend/dist`) in a Tauri 2 (`2.13.1`) Windows native shell under `frontend/src-tauri/` (`ai.handsign.studio`) and manages the packaged Python backend lifecycle automatically with zero terminal windows required.
+
+- **Architecture & Lifecycle ([lib.rs](frontend/src-tauri/src/lib.rs)):** On launch, Rust spawns the bundled PyInstaller sidecar directly (`handsign-backend.exe --host 127.0.0.1 --port 0`, never via CMD/PowerShell), reads `HANDSIGN_SERVER_READY` for the ephemeral loopback port, waits for `/api/health` HTTP `200`, injects `window.__HANDSIGN_BACKEND_URL__`, and emits `handsign://backend-state` to React. A Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and `ExitRequested`/`Exit` shutdown hooks guarantee the Python sidecar stops cleanly when HandSign closes.
+- **Security & Permissions ([tauri.conf.json](frontend/src-tauri/tauri.conf.json), [default.json](frontend/src-tauri/capabilities/default.json)):** Backend binds strictly to `127.0.0.1`, Tauri capabilities use minimal `core:default` without shell/filesystem plugins, CSP restricts connections to `'self'` and loopback (`127.0.0.1` / `localhost` / IPC), and `on_permission_request` grants `PermissionKind::Camera` cleanly for WebView2 webcam capture.
+- **Model & Asset Packaging ([package_backend.py](packaging/package_backend.py), [paths.py](config/paths.py), [api/\_\_main\_\_.py](api/__main__.py)):** PyInstaller `--onedir` bundles `api` (`starlette`, `uvicorn`, `websockets`, `mediapipe`, `opencv-contrib-python`, `numpy`, `av`, `matplotlib` Agg) plus the 3 MediaPipe `.task` files and runtime `model/trained/*` `model.json` artifacts (`static_alphabet_v2`/`v1`, `dynamic_jz_v1`, `static_numbers_v1`, `static_signs`, `word_signs_body_v3`/`v2`) into `frontend/src-tauri/resources/backend/` (`393 MiB`), excluding `PySide6`, `scikit-learn`, `pandas`, `pyarrow`, `scipy`, datasets, and `evaluation.json` files. Relative asset lookup resolves cleanly via `sys._MEIPASS` when frozen.
+
+**Windows Build Prerequisites:** Node.js (`v24+`) + npm, Rust & Cargo (`rustc`/`cargo`, tested with `1.100.1`), Microsoft Edge WebView2 Runtime, Python `.venv` with `PyInstaller>=6,<7` (already in `requirements.txt`), NSIS `3.13` (cached automatically by Tauri or in `%LOCALAPPDATA%\tauri\NSIS`), plus Visual Studio 2022 **Desktop development with C++** & Windows SDK (or portable LLVM `clang-cl`/`lld-link`/`llvm-rc` paired with `xwin` CRT/WinSDK libs).
+
+**1. Package the standalone Python sidecar:**
+
+~~~powershell
+.\.venv\Scripts\python.exe .\packaging\package_backend.py
+~~~
+
+**2. Run Tauri Desktop in development (uses `.venv\Scripts\python.exe -B -u -m api --host 127.0.0.1 --port 0` live):**
+
+~~~powershell
+cd frontend
+npm run tauri:dev
+~~~
+
+**3. Build the Release Desktop binary & Windows NSIS Installer:**
+
+~~~powershell
+# Optional if using portable LLVM + xwin instead of Visual Studio C++ Build Tools:
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\llvm\LLVM\bin;$env:LOCALAPPDATA\tauri\NSIS;$env:PATH"
+$env:RC = "$env:LOCALAPPDATA\llvm\LLVM\bin\llvm-rc.exe"
+$env:CC_x86_64_pc_windows_msvc = "$env:LOCALAPPDATA\llvm\LLVM\bin\clang-cl.exe"
+$env:CXX_x86_64_pc_windows_msvc = "$env:LOCALAPPDATA\llvm\LLVM\bin\clang-cl.exe"
+$env:INCLUDE = "$env:USERPROFILE\.xwin\crt\include;$env:USERPROFILE\.xwin\sdk\include\ucrt;$env:USERPROFILE\.xwin\sdk\include\um;$env:USERPROFILE\.xwin\sdk\include\shared;$env:USERPROFILE\.xwin\sdk\include\winrt;$env:USERPROFILE\.xwin\sdk\include\cppwinrt"
+$env:LIB = "$env:USERPROFILE\.xwin\crt\lib\x86_64;$env:USERPROFILE\.xwin\sdk\lib\um\x86_64;$env:USERPROFILE\.xwin\sdk\lib\ucrt\x86_64"
+
+cd frontend
+npm run tauri:build
+~~~
+
+- **Installer Output:** `frontend/src-tauri/target/release/bundle/nsis/HandSign_1.0.0_x64-setup.exe` (`114.47 MiB`). Installs per-user into `%LOCALAPPDATA%\HandSign\` (`handsign-studio.exe`, `backend\handsign-backend.exe`, `uninstall.exe`) with zero dependency on development `.venv` or source directories. [hooks.nsh](frontend/src-tauri/windows/hooks.nsh) stops any running `handsign-backend.exe` cleanly prior to upgrade or uninstall.
+- **Troubleshooting:** If backend startup fails, inspect the top error banner and click **Restart Backend** (or check **Settings → Connection**). If WebView2 camera capture fails, verify Windows **Settings → Privacy & security → Camera → Let desktop apps access your camera** is enabled, close other camera apps, or switch Camera Source in **Settings → Camera** to **Host PC OpenCV Webcam**. The legacy PySide6 desktop interface remains available anytime via `.\.venv\Scripts\python.exe -B .\main.py --live-recognition`.
 
 ### Cross-Platform Architecture & Environments (Phase 1 Foundation)
 
@@ -453,10 +494,11 @@ The automated tests exercise the camera and preview with simulated devices, land
 | Location | Responsibility |
 | --- | --- |
 | `main.py` | Parses CLI flags (`--web --port 0`, `--live-recognition`, `--recorded-video`) and starts servers or UI. |
-| `api/` | Starlette + Uvicorn REST & WebSocket server, dynamic port binding (`server.py`), live landmarks, media analysis, sessions, and cross-platform host TTS (`tts_bridge.py`). |
+| `api/` | Starlette + Uvicorn REST & WebSocket server, dynamic port binding (`server.py`), standalone sidecar entry (`__main__.py`), live landmarks, media analysis, sessions, and cross-platform host TTS (`tts_bridge.py`). |
+| `packaging/` | Reproducible PyInstaller sidecar packaging script (`package_backend.py`) bundling headless runtime deps, MediaPipe `.task` assets, and runtime models. |
 | `requirements-server.txt` | Lightweight headless Python server dependency profile excluding PySide6 GUI, Streamlit, scikit-learn, and test dev packages. |
-| `frontend/` | Modular React + TypeScript + Tailwind + PWA studio interface (`frontend/src/services/`, `components/`, `screens/`, `theme/`) and Capacitor Android shell (`frontend/capacitor.config.ts`, `frontend/android/`). |
-| `config/` | Holds application settings and camera defaults. |
+| `frontend/` | Shared React + TypeScript + Tailwind + PWA studio (`frontend/src/`), Capacitor Android app (`frontend/android/`), and Tauri 2 Windows Desktop shell (`frontend/src-tauri/`). |
+| `config/` | Application defaults (`settings.py`) and frozen/dev resource path helpers (`paths.py`). |
 | `camera/` | Owns live webcam capture and camera resource management. |
 | `video_processing/` | Validates frames, measures FPS, and displays camera frames with optional annotations. |
 | `hand_tracking/` | Runs MediaPipe inference, exposes normalized landmark data, associates observations with IDs, and draws the tracking annotations. |

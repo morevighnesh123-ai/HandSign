@@ -70,11 +70,17 @@ export function validateBackendUrl(
 export function getSavedBackendUrl(): string {
   const injected = getRuntimeInjectedBackendUrl();
   if (injected) return injected;
+  if (detectPlatform() === 'tauri') {
+    return '';
+  }
   return normalizeBackendUrl(readSyncStorage(BACKEND_URL_STORAGE_KEY) || '');
 }
 
 export function saveBackendUrlSync(rawUrl: string): string {
   const normalized = normalizeBackendUrl(rawUrl);
+  if (detectPlatform() === 'tauri') {
+    return normalized;
+  }
   if (typeof window !== 'undefined') {
     try {
       if (normalized) {

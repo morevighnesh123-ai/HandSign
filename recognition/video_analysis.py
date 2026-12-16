@@ -8,6 +8,7 @@ from time import monotonic
 
 import cv2
 
+from config.paths import model_path
 from config.settings import HAND_MODEL_PATH
 from dataset.media import VIDEO_EXTENSIONS, MediaError, OfflineFrame, frame_stream
 from hand_features import FeatureExtractor, FrameFeatures
@@ -22,7 +23,7 @@ from recognition.sign_events import (
 )
 from video_processing.frames import is_valid_frame
 
-MODEL_PATH = Path(__file__).resolve().parents[1] / "model/trained/static_signs"
+MODEL_PATH = model_path("trained", "static_signs")
 _PROCESSED = {"predicted", "incompatible_hand_count", "no_hands", "unsupported_pose", "ambiguous_model_vote"}
 
 

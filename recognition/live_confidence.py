@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from config.paths import model_path
 from recognition.classifier import StaticClassifier
 from recognition.confidence_state import (
     DEFAULT_DYNAMIC_JZ_PROFILE,
@@ -28,7 +29,7 @@ from recognition.word_body_model import BodyAwareWordModel, BodyWordDecision
 from recognition.word_recognition import WordDecision, WordModel
 
 DIGITS_0_9 = frozenset("0123456789")
-DEFAULT_NUMBERS_V1_MODEL = Path("model/trained/static_numbers_v1")
+DEFAULT_NUMBERS_V1_MODEL = model_path("trained", "static_numbers_v1")
 
 
 def load_numbers_v1_model(directory: Path = DEFAULT_NUMBERS_V1_MODEL) -> StaticClassifier | None:

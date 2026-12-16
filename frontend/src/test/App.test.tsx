@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { ConfidenceBadge } from '../components/ConfidenceBadge';
@@ -99,6 +99,12 @@ function setupFetchMock() {
 describe('HandSign Studio Frontend Integration & Responsiveness', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    const g = window as unknown as Record<string, unknown>;
+    delete g.__TAURI__;
+    delete g.__TAURI_INTERNALS__;
+    delete g.__TAURI_EVENT_PLUGIN_INTERNALS__;
+    delete g.__HANDSIGN_BACKEND_URL__;
+    delete g.Capacitor;
     setupFetchMock();
   });
 
@@ -206,5 +212,72 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     buttons.forEach((btn) => {
       expect(btn.className).toContain('min-h-[44px]');
     });
+  });
+
+  it('auto-connects Tauri Windows desktop frontend to managed sidecar without manual URL', async () => {
+    const g = window as unknown as Record<string, unknown>;
+    let eventHandler: ((ev: { payload: unknown }) => void) | null = null;
+    g.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: vi.fn(),
+    };
+    g.__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async (cmd: string) => {
+        if (cmd === 'get_backend_status') {
+          return {
+            phase: 'starting',
+            url: null,
+            wsUrl: null,
+            port: null,
+            message: 'Starting local HandSign recognition backend...',
+            detail: null,
+            mode: 'Bundled Sidecar',
+            pid: null,
+            startupMs: null,
+          };
+        }
+        if (cmd === 'plugin:event|listen') {
+          return 1;
+        }
+        if (cmd === 'plugin:event|unlisten') {
+          return null;
+        }
+        return null;
+      }),
+      transformCallback: vi.fn((cb: (ev: { payload: unknown }) => void) => {
+        eventHandler = cb;
+        return 1;
+      }),
+    };
+
+    render(<App />);
+    expect(screen.getByText(/Starting local HandSign recognition backend/i)).toBeInTheDocument();
+
+    // Simulate backend ready emission from Rust
+    if (eventHandler) {
+      await act(async () => {
+        (eventHandler as (ev: { payload: unknown }) => void)({
+          payload: {
+            phase: 'ready',
+            url: 'http://127.0.0.1:59123',
+            wsUrl: 'ws://127.0.0.1:59123/ws/live',
+            port: 59123,
+            message: 'Connected on 127.0.0.1:59123',
+            detail: null,
+            mode: 'Bundled Sidecar',
+            pid: 4321,
+            startupMs: 850,
+          },
+        });
+      });
+    }
+
+    await waitFor(() => {
+      expect(screen.getByText('static_alphabet_v2')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Settings/i })[0]);
+    expect(screen.getByText(/Managed Windows Desktop Recognition Engine/i)).toBeInTheDocument();
+    expect(screen.getByText('http://127.0.0.1:59123')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Restart Managed Backend/i })).toBeInTheDocument();
   });
 });

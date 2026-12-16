@@ -66,3 +66,10 @@ frontend/dist/
 frontend/coverage/
 frontend/.vitest/
 frontend/*.tsbuildinfo
+
+# Packaging & Tauri 2 build outputs
+build/
+dist/
+frontend/src-tauri/target/
+frontend/src-tauri/resources/
+frontend/src-tauri/gen/schemas/

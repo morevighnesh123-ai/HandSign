@@ -12,8 +12,14 @@ import { subscribeAppLifecycle } from '../services/lifecycle';
 import {
   detectPlatform,
   getPlatformCapabilities,
+  setRuntimeInjectedBackendUrl,
   shouldRegisterServiceWorker,
 } from '../services/platform';
+import {
+  fetchTauriBackendStatus,
+  restartTauriBackend,
+  subscribeTauriBackendStatus,
+} from '../services/tauriBackend';
 import {
   recognitionEngine,
   setRecognitionEngineAdapter,
@@ -39,6 +45,7 @@ describe('Phase 1 Frontend Platform & Adapter Layer', () => {
     const g = window as unknown as Record<string, unknown>;
     delete g.__TAURI__;
     delete g.__TAURI_INTERNALS__;
+    delete g.__TAURI_EVENT_PLUGIN_INTERNALS__;
     delete g.__HANDSIGN_BACKEND_URL__;
     delete g.Capacitor;
     setAppStorageAdapter(new BrowserLocalStorageAdapter());
@@ -223,5 +230,54 @@ describe('Phase 1 Frontend Platform & Adapter Layer', () => {
     expect(onOnline).toHaveBeenCalledTimes(1);
 
     unsub();
+  });
+
+  it('ignores stale saved URLs on Tauri desktop and queries/restarts managed backend cleanly', async () => {
+    window.localStorage.setItem('handsign_backend_url', 'http://192.168.1.99:8000');
+    const g = window as unknown as Record<string, unknown>;
+    g.__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async (cmd: string) => {
+        if (cmd === 'get_backend_status') {
+          return {
+            phase: 'ready',
+            url: 'http://127.0.0.1:55111',
+            wsUrl: 'ws://127.0.0.1:55111/ws/live',
+            port: 55111,
+            message: 'Connected',
+            detail: null,
+            mode: 'Bundled Sidecar',
+            pid: 1234,
+            startupMs: 920,
+          };
+        }
+        if (cmd === 'restart_backend') {
+          return {
+            phase: 'starting',
+            url: null,
+            wsUrl: null,
+            port: null,
+            message: 'Starting...',
+            detail: null,
+            mode: 'Bundled Sidecar',
+            pid: null,
+            startupMs: null,
+          };
+        }
+        return null;
+      }),
+    };
+
+    expect(getSavedBackendUrl()).toBe('');
+    const snap = await fetchTauriBackendStatus();
+    expect(snap?.phase).toBe('ready');
+    expect(snap?.port).toBe(55111);
+    setRuntimeInjectedBackendUrl(snap?.url ?? null);
+    expect(getSavedBackendUrl()).toBe('http://127.0.0.1:55111');
+    expect(buildWsUrl('/ws/live')).toBe('ws://127.0.0.1:55111/ws/live');
+
+    const restarted = await restartTauriBackend();
+    expect(restarted?.phase).toBe('starting');
+    const unlisten = subscribeTauriBackendStatus(() => {});
+    unlisten();
   });
 });

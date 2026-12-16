@@ -8,10 +8,11 @@ from typing import Literal
 
 import cv2
 
+from config.paths import model_path
 from video_processing.frames import is_valid_frame
 
 
-POSE_MODEL = Path(__file__).resolve().parents[1] / "model/assets/pose_landmarker_lite.task"
+POSE_MODEL = model_path("assets", "pose_landmarker_lite.task")
 POSE_SHA256 = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
 POSE_INTERVAL_MS = 200
 UPPER_BODY_INTERVAL_MS = 100

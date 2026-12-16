@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal scoped capabilities for HandSign Windows Desktop Studio.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

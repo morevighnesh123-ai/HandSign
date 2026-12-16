@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
+from config.paths import model_path
 from hand_features.geometry import FINGERTIP_IDS
 from hand_tracking.landmarks import TrackedHand
 from recognition.word_phases import describe_phases, phase_distance
@@ -29,7 +30,7 @@ WORDS = (
 )
 WORD_CONTROLS = ("OTHER", "INCOMPLETE")
 WORD_PROMPTS = (*WORDS, *WORD_CONTROLS)
-DEFAULT_WORD_MODEL = Path("model/trained/word_signs_v1")
+DEFAULT_WORD_MODEL = model_path("trained", "word_signs_v1")
 LEGACY_WORD_PROFILE = "legacy"
 TEMPORAL_WORD_PROFILE = "temporal"
 PHASE_WORD_PROFILE = "phases"

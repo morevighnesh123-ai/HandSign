@@ -58,11 +58,13 @@ export function HelpScreen({
       <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-3`}>
         <div className="flex items-center gap-2 text-xs font-semibold">
           <Smartphone className={`w-4 h-4 ${accentText}`} />
-          <span>Phone-to-Laptop Wi-Fi Setup</span>
+          <span>Desktop &amp; Phone-to-Laptop Wi-Fi Setup</span>
         </div>
         <div className={`text-xs space-y-1.5 ${theme.textMuted}`}>
-          <p>1. Launch HandSign on your Windows PC: <code className="px-1.5 py-0.5 rounded bg-black/20 font-mono">python main.py --web --host 0.0.0.0 --port 8000</code></p>
-          <p>2. Open the printed LAN IP URL on your phone browser (or configure the backend address under Settings → Connection).</p>
+          <p><strong>Windows Desktop App (Tauri):</strong> Starts its own bundled local backend on an available <code className="px-1 py-0.5 rounded bg-black/20 font-mono">127.0.0.1</code> port automatically with no terminal needed.</p>
+          <p><strong>Android Companion App (Wi-Fi LAN):</strong></p>
+          <p>1. Launch HandSign server on your Windows PC: <code className="px-1.5 py-0.5 rounded bg-black/20 font-mono">python main.py --web --host 0.0.0.0 --port 8000</code></p>
+          <p>2. Enter your laptop&apos;s IPv4 URL (for example <code className="px-1 py-0.5 rounded bg-black/20 font-mono">http://192.168.1.100:8000</code>) in Settings → Connection on Android.</p>
           <p className="flex items-center gap-1.5">
             <Wifi className="w-3.5 h-3.5 shrink-0" />
             <span>Keep both devices on the same Wi-Fi network and allow TCP port 8000 through Windows Defender Firewall if prompted.</span>

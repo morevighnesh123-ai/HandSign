@@ -7,10 +7,11 @@ from time import perf_counter
 
 import cv2
 
+from config.paths import model_path
 from video_processing.frames import is_valid_frame
 
 
-FACE_MODEL = Path(__file__).resolve().parents[1] / "model/assets/face_landmarker.task"
+FACE_MODEL = model_path("assets", "face_landmarker.task")
 FACE_MODEL_SHA256 = "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
 FACE_INTERVAL_MS = 100
 type Point = tuple[float, float]

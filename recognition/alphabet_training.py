@@ -8,6 +8,7 @@ import numpy as np
 from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
 from sklearn.metrics import classification_report, confusion_matrix, f1_score
 
+from config.paths import model_path
 from config.settings import HAND_MODEL_PATH
 from dataset.manifest import file_digest
 from recognition.alphabet_data import (
@@ -18,8 +19,8 @@ from recognition.static_features import FEATURE_COLUMNS, TWO_HAND_COLUMNS, read_
 from recognition.training import DEFAULT_SEED, write_static_model
 from utils.artifacts import staged_output
 
-DEFAULT_MODEL = Path("model/trained/static_alphabet_v1")
-DEFAULT_V2_MODEL = Path("model/trained/static_alphabet_v2")
+DEFAULT_MODEL = model_path("trained", "static_alphabet_v1")
+DEFAULT_V2_MODEL = model_path("trained", "static_alphabet_v2")
 DEFAULT_EXTRA_STATIC = Path("dataset/processed/alphabet_static")
 _EXTRA_STATIC_SOURCES = ("multimodal", "islan")
 CANDIDATE_DEPTHS = (12, 20, None)

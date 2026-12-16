@@ -59,6 +59,17 @@ export function getRuntimeInjectedBackendUrl(): string | null {
   return null;
 }
 
+export function setRuntimeInjectedBackendUrl(url: string | null): void {
+  const globals = getRuntimeGlobals();
+  if (!globals) return;
+  const cleaned = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
+  if (cleaned) {
+    globals.__HANDSIGN_BACKEND_URL__ = cleaned;
+  } else {
+    delete globals.__HANDSIGN_BACKEND_URL__;
+  }
+}
+
 function checkLocalStorage(): boolean {
   if (typeof window === 'undefined') return false;
   try {

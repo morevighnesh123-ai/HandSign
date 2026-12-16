@@ -1,0 +1,21 @@
+[package]
+name = "handsign-studio"
+version = "1.0.0"
+description = "HandSign Indian Sign Language Studio Desktop App"
+authors = ["HandSign"]
+edition = "2021"
+
+[lib]
+name = "handsign_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

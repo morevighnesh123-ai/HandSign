@@ -9,6 +9,7 @@ import sys
 
 import cv2
 
+from config.paths import model_path
 from config.settings import HAND_MODEL_PATH
 from dataset.manifest import file_digest
 from hand_tracking.body import POSE_MODEL, POSE_SHA256
@@ -197,7 +198,7 @@ def collect_capabilities() -> dict[str, object]:
     numbers = _check_numbers_model()
     words = _check_word_model()
     v2_word_ready = (DEFAULT_WORD_MODEL.with_name("word_signs_body_v2") / "model.json").is_file() or (
-        Path("model/trained/word_signs_body_v2") / "model.json"
+        model_path("trained", "word_signs_body_v2") / "model.json"
     ).is_file()
 
     hand_ready = HAND_MODEL_PATH.is_file()

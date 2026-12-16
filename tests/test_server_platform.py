@@ -17,6 +17,7 @@ import pytest
 
 from api.server import prepare_web_server, serve_web_app
 from api.tts_bridge import HostTTSManager, detect_host_tts_engine
+from config import paths as config_paths
 from dataset import media
 
 
@@ -182,3 +183,30 @@ def test_headless_server_modules_do_not_require_heavy_dev_dependencies() -> None
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert "HEADLESS_IMPORTS_OK" in proc.stdout
+
+
+def test_resource_path_resolves_source_and_frozen_meipass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HANDSIGN_ROOT", raising=False)
+    monkeypatch.delenv("HANDSIGN_MODELS_DIR", raising=False)
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+
+    repo_hand_task = config_paths.model_path("assets", "hand_landmarker.task")
+    assert repo_hand_task.is_file()
+
+    fake_bundle = tmp_path / "meipass_bundle"
+    (fake_bundle / "model" / "assets").mkdir(parents=True)
+    frozen_task = fake_bundle / "model" / "assets" / "hand_landmarker.task"
+    frozen_task.write_bytes(b"task")
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(fake_bundle), raising=False)
+    assert config_paths.get_app_root() == fake_bundle.resolve()
+    assert config_paths.model_path("assets", "hand_landmarker.task") == frozen_task.resolve()
+
+    override_root = tmp_path / "custom_root"
+    override_root.mkdir()
+    monkeypatch.setenv("HANDSIGN_ROOT", str(override_root))
+    assert config_paths.get_app_root() == override_root.resolve()

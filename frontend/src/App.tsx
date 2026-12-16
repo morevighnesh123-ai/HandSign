@@ -45,7 +45,17 @@ import {
 } from './services/cameraService';
 import { subscribeAppLifecycle } from './services/lifecycle';
 import type { SocketConnectionStatus } from './services/liveSocket';
-import { detectPlatform } from './services/platform';
+import {
+  detectPlatform,
+  getRuntimeInjectedBackendUrl,
+  setRuntimeInjectedBackendUrl,
+} from './services/platform';
+import {
+  fetchTauriBackendStatus,
+  restartTauriBackend,
+  subscribeTauriBackendStatus,
+  type TauriBackendStatus,
+} from './services/tauriBackend';
 import { recognitionEngine, type LiveRecognitionConnection } from './services/recognitionEngine';
 import {
   appStorage,
@@ -152,7 +162,13 @@ export function HandSignStudioApp() {
     const raw = readSyncStorage(STORAGE_ACCENT_KEY) as AccentId | null;
     return raw && raw in ACCENT_INKS ? raw : 'indigo';
   });
-  const [settings, setSettings] = useState<StudioSettings>(() => loadSavedJson(STORAGE_SETTINGS_KEY, DEFAULT_SETTINGS));
+  const [settings, setSettings] = useState<StudioSettings>(() => {
+    const loaded = loadSavedJson(STORAGE_SETTINGS_KEY, DEFAULT_SETTINGS);
+    if (detectPlatform() === 'tauri') {
+      return { ...loaded, backendUrl: getRuntimeInjectedBackendUrl() || '' };
+    }
+    return loaded;
+  });
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [signsMenuOpen, setSignsMenuOpen] = useState(true);
@@ -177,6 +193,23 @@ export function HandSignStudioApp() {
   // Backend Capabilities & Sessions
   const [capabilities, setCapabilities] = useState<CapabilitiesResponse | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [tauriBackend, setTauriBackend] = useState<TauriBackendStatus | null>(() =>
+    detectPlatform() === 'tauri'
+      ? {
+          phase: getRuntimeInjectedBackendUrl() ? 'ready' : 'starting',
+          url: getRuntimeInjectedBackendUrl(),
+          wsUrl: null,
+          port: null,
+          message: getRuntimeInjectedBackendUrl()
+            ? 'Connected to local HandSign backend.'
+            : 'Starting local HandSign recognition backend...',
+          detail: null,
+          mode: 'Bundled Sidecar',
+          pid: null,
+          startupMs: null,
+        }
+      : null
+  );
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionsStats, setSessionsStats] = useState({ total_sessions: 0, total_words: 0, total_events: 0 });
   const [masteredAlphabets, setMasteredAlphabets] = useState<string[]>(() =>
@@ -263,6 +296,9 @@ export function HandSignStudioApp() {
       if (savedSettingsRaw || savedUrl) {
         setSettings((prev) => {
           const merged = savedSettingsRaw ? parseJsonValue(savedSettingsRaw, prev) : prev;
+          if (detectPlatform() === 'tauri') {
+            return { ...merged, backendUrl: getRuntimeInjectedBackendUrl() || prev.backendUrl || '' };
+          }
           return savedUrl ? { ...merged, backendUrl: savedUrl } : merged;
         });
       }
@@ -288,7 +324,9 @@ export function HandSignStudioApp() {
   }, [accentId]);
 
   useEffect(() => {
-    void appStorage.setJson(STORAGE_SETTINGS_KEY, settings);
+    const toPersist =
+      detectPlatform() === 'tauri' ? { ...settings, backendUrl: '' } : settings;
+    void appStorage.setJson(STORAGE_SETTINGS_KEY, toPersist);
   }, [settings]);
 
   useEffect(() => {
@@ -309,12 +347,54 @@ export function HandSignStudioApp() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
+  const applyTauriStatus = useCallback((snap: TauriBackendStatus) => {
+    setTauriBackend(snap);
+    if (snap.phase === 'ready' && snap.url) {
+      setRuntimeInjectedBackendUrl(snap.url);
+      setSettings((prev) => (prev.backendUrl === snap.url ? prev : { ...prev, backendUrl: snap.url! }));
+      setBackendError(null);
+    } else if (snap.phase === 'starting' || snap.phase === 'connecting') {
+      setBackendError(null);
+    } else if (snap.phase === 'failed' || snap.phase === 'stopped') {
+      setRuntimeInjectedBackendUrl(null);
+      setBackendError(snap.detail ? `${snap.message} — ${snap.detail}` : snap.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (detectPlatform() !== 'tauri') return;
+    let active = true;
+    const unlisten = subscribeTauriBackendStatus((snap) => {
+      if (active) applyTauriStatus(snap);
+    });
+    void fetchTauriBackendStatus().then((snap) => {
+      if (active && snap) applyTauriStatus(snap);
+    });
+    return () => {
+      active = false;
+      unlisten();
+    };
+  }, [applyTauriStatus]);
+
+  const handleRestartTauriBackend = useCallback(async () => {
+    if (detectPlatform() !== 'tauri') return;
+    setRuntimeInjectedBackendUrl(null);
+    setSettings((prev) => ({ ...prev, backendUrl: '' }));
+    setBackendError(null);
+    const snap = await restartTauriBackend();
+    if (snap) applyTauriStatus(snap);
+  }, [applyTauriStatus]);
+
   // Load real capabilities + sessions from recognition engine adapter
   const loadBackendData = useCallback(async () => {
-    if (detectPlatform() === 'capacitor' && !settings.backendUrl.trim()) {
+    const plat = detectPlatform();
+    if (plat === 'capacitor' && !settings.backendUrl.trim()) {
       setBackendError(
         'Enter your Windows laptop Wi-Fi IP (for example http://192.168.1.100:8000) under Settings → Connection.'
       );
+      return;
+    }
+    if (plat === 'tauri' && !settings.backendUrl.trim()) {
       return;
     }
     try {
@@ -1211,16 +1291,40 @@ export function HandSignStudioApp() {
           </div>
         </header>
 
+        {/* Desktop Sidecar Starting Banner */}
+        {detectPlatform() === 'tauri' &&
+          !backendError &&
+          (tauriBackend?.phase === 'starting' || tauriBackend?.phase === 'connecting') && (
+            <div className="bg-indigo-500/10 border-b border-indigo-500/25 px-4 lg:px-7 py-2.5 flex items-center justify-between gap-2 text-xs text-indigo-300">
+              <div className="flex items-center gap-2 min-w-0">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span className="truncate">{tauriBackend.message}</span>
+              </div>
+              <span className="text-[10px] font-mono opacity-80 shrink-0">{tauriBackend.mode}</span>
+            </div>
+          )}
+
         {/* Backend Offline Banner */}
         {backendError && (
           <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 lg:px-7 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-300">
             <div className="flex items-center gap-2 min-w-0">
               <WifiOff className="w-4 h-4 shrink-0" />
               <span className="truncate">
-                Python backend unreachable ({settings.backendUrl || 'same origin'}): {backendError}
+                {detectPlatform() === 'tauri'
+                  ? `Desktop backend issue: ${backendError}`
+                  : `Python backend unreachable (${settings.backendUrl || 'same origin'}): ${backendError}`}
               </span>
             </div>
             <div className="flex items-center gap-2">
+              {detectPlatform() === 'tauri' && (
+                <button
+                  type="button"
+                  onClick={() => void handleRestartTauriBackend()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-400/40 text-xs font-medium hover:bg-amber-500/20"
+                >
+                  <RefreshCw className="w-3 h-3" /> Restart Backend
+                </button>
+              )}
               <button
                 type="button"
                 onClick={loadBackendData}
@@ -1228,13 +1332,15 @@ export function HandSignStudioApp() {
               >
                 <RefreshCw className="w-3 h-3" /> Retry
               </button>
-              <button
-                type="button"
-                onClick={() => navigateTo('settings')}
-                className="px-2.5 py-1 rounded border border-amber-400/40 text-xs font-medium hover:bg-amber-500/20"
-              >
-                Configure Host
-              </button>
+              {detectPlatform() !== 'tauri' && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('settings')}
+                  className="px-2.5 py-1 rounded border border-amber-400/40 text-xs font-medium hover:bg-amber-500/20"
+                >
+                  Configure Host
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1429,6 +1535,8 @@ export function HandSignStudioApp() {
               settings={settings}
               setSettings={setSettings}
               capabilities={capabilities}
+              tauriBackend={tauriBackend}
+              onRestartTauriBackend={handleRestartTauriBackend}
               onBackendChanged={loadBackendData}
               canInstallPwa={Boolean(deferredInstallPrompt)}
               onInstallPwa={async () => {

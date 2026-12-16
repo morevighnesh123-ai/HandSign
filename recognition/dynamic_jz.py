@@ -9,11 +9,12 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from config.paths import model_path
 from hand_tracking.landmarks import TrackedHand
 
 LETTERS = ("J", "Z")
 PROMPTS = (*LETTERS, "OTHER")
-DEFAULT_MODEL = Path("model/trained/dynamic_jz_v1")
+DEFAULT_MODEL = model_path("trained", "dynamic_jz_v1")
 REST_MS = 300
 MAX_GAP_MS = 180
 MIN_MOTION_MS = 260

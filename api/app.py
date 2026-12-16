@@ -23,6 +23,7 @@ from api.media_jobs import VideoJobManager, analyze_uploaded_image_bytes
 from api.session_store import SessionStore
 from api.tts_bridge import HostTTSManager
 from camera.webcam import CameraError, Webcam
+from config.paths import resource_path
 
 
 def _decode_base64_frame(payload: str) -> bytes:
@@ -40,7 +41,7 @@ def create_app(
     sessions = SessionStore(session_store_path)
     video_jobs = VideoJobManager()
     tts = HostTTSManager()
-    dist_dir = static_dist_dir or (Path(__file__).resolve().parent.parent / "frontend" / "dist")
+    dist_dir = static_dist_dir or resource_path("frontend", "dist")
 
     async def health(_request: Request) -> JSONResponse:
         caps = await asyncio.to_thread(collect_capabilities)

@@ -12,7 +12,10 @@
     "cap:sync": "npm run build && npx cap sync android",
     "cap:open:android": "npx cap open android",
     "cap:doctor": "npx cap doctor android",
-    "cap:build:debug": "npm run cap:sync && cd android && gradlew.bat assembleDebug"
+    "cap:build:debug": "npm run cap:sync && cd android && gradlew.bat assembleDebug",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "dependencies": {
     "@capacitor-community/text-to-speech": "^9.0.0",
@@ -20,6 +23,7 @@
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
     "@capacitor/preferences": "^9.0.2",
+    "@tauri-apps/api": "^2.13.0",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
@@ -27,6 +31,7 @@
   "devDependencies": {
     "@capacitor/cli": "^9.2.0",
     "@tailwindcss/vite": "^4.1.5",
+    "@tauri-apps/cli": "^2.13.1",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",
     "@types/react": "^19.1.2",

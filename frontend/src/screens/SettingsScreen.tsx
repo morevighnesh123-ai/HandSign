@@ -23,6 +23,7 @@ import {
 import { listBrowserCameras, type BrowserCameraDevice } from '../services/cameraService';
 import { detectPlatform } from '../services/platform';
 import { recognitionEngine } from '../services/recognitionEngine';
+import type { TauriBackendStatus } from '../services/tauriBackend';
 import type {
   AccentId,
   AccentInk,
@@ -43,6 +44,8 @@ export function SettingsScreen({
   settings,
   setSettings,
   capabilities,
+  tauriBackend,
+  onRestartTauriBackend,
   onBackendChanged,
   onInstallPwa,
   canInstallPwa,
@@ -58,6 +61,8 @@ export function SettingsScreen({
   settings: StudioSettings;
   setSettings: React.Dispatch<React.SetStateAction<StudioSettings>>;
   capabilities: CapabilitiesResponse | null;
+  tauriBackend?: TauriBackendStatus | null;
+  onRestartTauriBackend?: () => void;
   onBackendChanged: () => void;
   onInstallPwa: () => void;
   canInstallPwa: boolean;
@@ -157,86 +162,150 @@ export function SettingsScreen({
 
       {section === 'Connection' && (
         <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-5`}>
-          <div className="space-y-1">
-            <h3 className="text-sm font-semibold">Python Recognition Server &amp; Mobile Wi-Fi Link</h3>
-            <p className={`text-xs ${theme.textMuted}`}>
-              On Android, enter your Windows laptop&apos;s Wi-Fi address (for example <code className="px-1 py-0.5 rounded bg-black/20">http://192.168.1.100:8000</code>). Leave empty for same-origin web browsers.
-            </p>
-          </div>
-
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-              <span className={theme.textMuted}>SAVED BACKEND ADDRESS</span>
-              <span className="truncate max-w-full">
-                {settings.backendUrl || getSavedBackendUrl() || 'Same origin (Web)'}
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="url"
-                aria-label="Backend server address"
-                value={urlDraft}
-                onChange={(e) => setUrlDraft(e.target.value)}
-                placeholder={
-                  detectPlatform() === 'capacitor'
-                    ? 'http://192.168.1.100:8000'
-                    : 'Same origin (or http://192.168.0.101:8000)'
-                }
-                className={`flex-1 min-w-[200px] px-3 py-2.5 rounded-lg border text-xs font-mono ${theme.bgInset}`}
-              />
-              <button
-                type="button"
-                onClick={() => handleTestAndSaveBackend(urlDraft)}
-                disabled={testingConn}
-                className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold hs-press ${accent.solid}`}
-              >
-                <Wifi className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
-                <span>{testingConn ? 'Connecting...' : 'Connect & Test'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleTestAndSaveBackend(settings.backendUrl || urlDraft)}
-                disabled={testingConn}
-                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border text-xs font-medium hs-press ${theme.btnSecondary}`}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Reconnect</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleTestAndSaveBackend('')}
-                className={`px-3 py-2.5 rounded-lg border text-xs font-medium ${theme.btnSecondary}`}
-              >
-                Reset
-              </button>
-            </div>
-
-            {detectPlatform() === 'capacitor' &&
-              (!urlDraft.trim() ||
-                (() => {
-                  try {
-                    return isLoopbackHost(new URL(urlDraft.trim()).hostname);
-                  } catch {
-                    return false;
-                  }
-                })()) && (
-                <div className="text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
-                  On Android, <code className="font-mono">localhost</code> / <code className="font-mono">127.0.0.1</code> points to the phone itself, not your Windows laptop. Enter your laptop&apos;s Wi-Fi IPv4 address.
+          {detectPlatform() === 'tauri' ? (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold">Managed Windows Desktop Recognition Engine</h3>
+                <p className={`text-xs ${theme.textMuted}`}>
+                  HandSign automatically launches and monitors its private loopback Python backend when the desktop app starts and stops it when you exit.
+                </p>
+              </div>
+              <div className={`p-3.5 rounded-xl border ${theme.bgInset} grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs`}>
+                <div>
+                  <div className={`text-[10px] font-mono ${theme.textMuted}`}>STATUS</div>
+                  <div className="font-semibold capitalize mt-0.5">{tauriBackend?.phase || 'starting'}</div>
+                </div>
+                <div>
+                  <div className={`text-[10px] font-mono ${theme.textMuted}`}>LOOPBACK ADDRESS</div>
+                  <div className="font-mono text-[11px] mt-0.5 truncate">
+                    {tauriBackend?.url || settings.backendUrl || 'Assigning local port...'}
+                  </div>
+                </div>
+                <div>
+                  <div className={`text-[10px] font-mono ${theme.textMuted}`}>RUNTIME MODE</div>
+                  <div className="font-semibold mt-0.5">
+                    {tauriBackend?.mode || 'Bundled Sidecar'}
+                    {tauriBackend?.startupMs != null ? ` (${tauriBackend.startupMs} ms)` : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleTestAndSaveBackend(tauriBackend?.url || settings.backendUrl)}
+                  disabled={testingConn || !(tauriBackend?.url || settings.backendUrl)}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 hs-press ${accent.solid}`}
+                >
+                  <Wifi className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
+                  <span>{testingConn ? 'Checking...' : 'Test Health'}</span>
+                </button>
+                {onRestartTauriBackend && (
+                  <button
+                    type="button"
+                    onClick={onRestartTauriBackend}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium hs-press ${theme.btnSecondary}`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Restart Managed Backend</span>
+                  </button>
+                )}
+              </div>
+              {connStatus && (
+                <div
+                  className={`text-xs font-mono pt-1 ${
+                    connStatus.startsWith('Failed:') || connStatus.startsWith('Invalid URL:')
+                      ? 'text-rose-400'
+                      : 'text-emerald-400'
+                  }`}
+                >
+                  {connStatus}
                 </div>
               )}
-
-            {connStatus && (
-              <div
-                className={`text-xs font-mono pt-1 ${
-                  connStatus.startsWith('Failed:') || connStatus.startsWith('Invalid URL:')
-                    ? 'text-rose-400'
-                    : 'text-emerald-400'
-                }`}
-              >
-                {connStatus}
+            </div>
+          ) : (
+            <>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold">Python Recognition Server &amp; Mobile Wi-Fi Link</h3>
+                <p className={`text-xs ${theme.textMuted}`}>
+                  On Android, enter your Windows laptop&apos;s Wi-Fi address (for example <code className="px-1 py-0.5 rounded bg-black/20">http://192.168.1.100:8000</code>). Leave empty for same-origin web browsers.
+                </p>
               </div>
-            )}
-          </div>
+
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                  <span className={theme.textMuted}>SAVED BACKEND ADDRESS</span>
+                  <span className="truncate max-w-full">
+                    {settings.backendUrl || getSavedBackendUrl() || 'Same origin (Web)'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="url"
+                    aria-label="Backend server address"
+                    value={urlDraft}
+                    onChange={(e) => setUrlDraft(e.target.value)}
+                    placeholder={
+                      detectPlatform() === 'capacitor'
+                        ? 'http://192.168.1.100:8000'
+                        : 'Same origin (or http://192.168.0.101:8000)'
+                    }
+                    className={`flex-1 min-w-[200px] px-3 py-2.5 rounded-lg border text-xs font-mono ${theme.bgInset}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleTestAndSaveBackend(urlDraft)}
+                    disabled={testingConn}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold hs-press ${accent.solid}`}
+                  >
+                    <Wifi className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
+                    <span>{testingConn ? 'Connecting...' : 'Connect & Test'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTestAndSaveBackend(settings.backendUrl || urlDraft)}
+                    disabled={testingConn}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border text-xs font-medium hs-press ${theme.btnSecondary}`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Reconnect</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTestAndSaveBackend('')}
+                    className={`px-3 py-2.5 rounded-lg border text-xs font-medium ${theme.btnSecondary}`}
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                {detectPlatform() === 'capacitor' &&
+                  (!urlDraft.trim() ||
+                    (() => {
+                      try {
+                        return isLoopbackHost(new URL(urlDraft.trim()).hostname);
+                      } catch {
+                        return false;
+                      }
+                    })()) && (
+                    <div className="text-[11px] text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                      On Android, <code className="font-mono">localhost</code> / <code className="font-mono">127.0.0.1</code> points to the phone itself, not your Windows laptop. Enter your laptop&apos;s Wi-Fi IPv4 address.
+                    </div>
+                  )}
+
+                {connStatus && (
+                  <div
+                    className={`text-xs font-mono pt-1 ${
+                      connStatus.startsWith('Failed:') || connStatus.startsWith('Invalid URL:')
+                        ? 'text-rose-400'
+                        : 'text-emerald-400'
+                    }`}
+                  >
+                    {connStatus}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
           {capabilities && (
             <div className={`p-3.5 rounded-xl border ${theme.bgInset} space-y-2`}>

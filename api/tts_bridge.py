@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
+import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -13,6 +15,10 @@ from typing import Any
 
 def _encode_ps(script: str) -> str:
     return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def _win_creation_flags() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
 def detect_host_tts_engine(
@@ -26,6 +32,11 @@ def detect_host_tts_engine(
         ps = which_fn("powershell") or which_fn("powershell.exe")
         if ps:
             return "windows_sapi", ps
+        if which_fn is shutil.which:
+            sys_root = Path(os.environ.get("SystemRoot", os.environ.get("SYSTEMROOT", r"C:\Windows")))
+            fallback_ps = sys_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            if fallback_ps.is_file():
+                return "windows_sapi", str(fallback_ps)
         return None, None
     if plat == "darwin":
         say_bin = which_fn("say")
@@ -98,6 +109,7 @@ class HostTTSManager:
                 text=True,
                 timeout=8,
                 check=False,
+                creationflags=_win_creation_flags(),
             )
         except (OSError, subprocess.SubprocessError):
             return []
@@ -240,6 +252,7 @@ class HostTTSManager:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     text=True,
+                    creationflags=_win_creation_flags(),
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 return {"ok": False, "status": "error", "engine": self._engine, "error": f"Could not start speech: {exc}"}

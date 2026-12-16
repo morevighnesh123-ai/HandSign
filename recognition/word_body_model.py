@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from config.paths import model_path
 from recognition.word_body_features import (
     BODY_FEATURE_NAMES, FACE_FEATURE_NAMES, HAND_FEATURE_NAMES, BodyAwareFeatures,
 )
@@ -16,9 +17,9 @@ from recognition.word_recognition import WORD_CONTROLS
 BODY_MODEL_TASK = "isl_words_body"
 BODY_MODEL_VERSION = 2
 BODY_AWARE_WORD_PROFILE = "body_aware"
-DEFAULT_BODY_WORD_MODEL = Path("model/trained/word_signs_body_v1")
-DEFAULT_BODY_V2_MODEL = Path("model/trained/word_signs_body_v2")
-DEFAULT_BODY_V3_MODEL = Path("model/trained/word_signs_body_v3")
+DEFAULT_BODY_WORD_MODEL = model_path("trained", "word_signs_body_v1")
+DEFAULT_BODY_V2_MODEL = model_path("trained", "word_signs_body_v2")
+DEFAULT_BODY_V3_MODEL = model_path("trained", "word_signs_body_v3")
 
 
 def default_body_word_model() -> Path:
