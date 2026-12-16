@@ -407,3 +407,28 @@ def test_continuous_live_words_rearms_and_emits_consecutive_signs_without_hand_r
         if event is not None:
             emitted_labels.append(event.label)
     assert emitted_labels == ["HELLO", "SORRY"]
+
+
+def test_continuous_word_temporal_consistency_blocks_low_excursion_and_tentative_glitches():
+    from unittest.mock import MagicMock
+    from recognition.word_body_model import BodyAwareWordModel, BodyWordDecision
+
+    model = MagicMock(spec=BodyAwareWordModel)
+    model.min_duration_ms = 280
+    model.min_excursion_palm = 0.25
+    model.word_margin = 0.10
+    model.other_margin = 0.08
+    model.min_confidence = {"FOOD": 0.45}
+    model.default_min_confidence = 0.55
+    model.max_ood = {"FOOD": 2.2}
+    model.default_max_ood = 1.6
+    # Borderline score 0.52 (< 0.55 runtime confirm floor!) -> must NEVER accept.
+    model.predict_features.return_value = BodyWordDecision("FOOD", "FOOD", 0.48, "HELLO", 0.62, "recognized", "hands+face", confidence=0.52)
+
+    words = live._LiveWords(model, diagnostics=True, end_hold=False, continuous=True)
+    for step in range(24):
+        ts = step * 40
+        h = make_hand(1, x=0.45 + 0.03 * np.sin(step * 0.4), y=0.50)
+        dec, event, _, _ = words.update(ts, (h,), 0.75, valid=True)
+        assert event is None
+        assert dec is None or dec.label is None

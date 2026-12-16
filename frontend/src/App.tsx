@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Command,
   Hash,
   HelpCircle,
@@ -70,6 +72,7 @@ import type { TtsStatus, TtsVoiceItem } from './services/ttsService';
 import { ACCENT_INKS, STUDIO_THEMES } from './theme/studioTokens';
 import type {
   AccentId,
+  CameraAspectRatio,
   CameraConnectionState,
   CapabilitiesResponse,
   LandmarkPayload,
@@ -102,8 +105,13 @@ function normalizeLoadedSettings(loaded: StudioSettings): StudioSettings {
   const rawFps = Number.isFinite(loaded.targetFps) ? loaded.targetFps : recommended;
   // Upgrade legacy 18 FPS default silently while keeping user-customized values within 8..30 FPS.
   const upgradedFps = rawFps === 18 ? recommended : rawFps;
+  const aspectRatio: CameraAspectRatio =
+    loaded.aspectRatio === '16:9' || loaded.aspectRatio === '4:3' || loaded.aspectRatio === '1:1'
+      ? loaded.aspectRatio
+      : 'auto';
   return {
     ...loaded,
+    aspectRatio,
     targetFps: Math.max(8, Math.min(30, Math.round(upgradedFps))),
   };
 }
@@ -151,6 +159,7 @@ const DEFAULT_SETTINGS: StudioSettings = {
   facingMode: 'user',
   targetFps: getDefaultTargetFps(),
   resolution: '640x480',
+  aspectRatio: 'auto',
   mirrorCamera: true,
   showLandmarks: true,
   showHandBodyLinks: true,
@@ -223,9 +232,10 @@ export function HandSignStudioApp() {
     }
     return loaded;
   });
-  const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const [activePage, setActivePage] = useState<PageId>('translate');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [signsMenuOpen, setSignsMenuOpen] = useState(true);
+  const [moreNavOpen, setMoreNavOpen] = useState(false);
   const [isCameraFullscreen, setIsCameraFullscreen] = useState(false);
   const [nativeWindowFullscreen, setNativeWindowFullscreen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -1312,6 +1322,8 @@ export function HandSignStudioApp() {
     onToggleMirror: () => setSettings((s) => ({ ...s, mirrorCamera: !s.mirrorCamera })),
     onFullscreen: () => setIsCameraFullscreen(true),
     onFlipBrowserCamera: handleFlipBrowserCamera,
+    aspectRatio: settings.aspectRatio || 'auto',
+    onChangeAspectRatio: (aspectRatio: CameraAspectRatio) => setSettings((s) => ({ ...s, aspectRatio })),
   };
 
   const openPracticeWith = (category: RecognitionMode, value: string) => {
@@ -1329,8 +1341,8 @@ export function HandSignStudioApp() {
     }`;
 
   const pageTitles: Record<PageId, string> = {
-    dashboard: 'Dashboard',
-    translate: 'Live Translate Studio',
+    dashboard: 'System Overview',
+    translate: 'HandSign Translator',
     alphabet: 'Alphabets (A–Z)',
     numbers: 'Numbers (0–9)',
     gestures: 'Word Mode Vocabulary',
@@ -1341,10 +1353,10 @@ export function HandSignStudioApp() {
   };
 
   const mobileNavItems: Array<{ id: PageId; label: string; icon: React.ReactNode }> = [
-    { id: 'dashboard', label: 'Home', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'translate', label: 'Translate', icon: <Video className="w-4 h-4" /> },
     { id: 'practice', label: 'Practice', icon: <Target className="w-4 h-4" /> },
     { id: 'gestures', label: 'Library', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'dashboard', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -1371,7 +1383,7 @@ export function HandSignStudioApp() {
             <button
               type="button"
               onClick={() => {
-                navigateTo('dashboard');
+                navigateTo('translate');
                 setSidebarOpen(false);
               }}
               className="flex items-center gap-2.5 text-left"
@@ -1379,7 +1391,7 @@ export function HandSignStudioApp() {
               <HandSignLogo size={32} accentHex={accent.hexPrimary} darkMode={darkMode} />
               <div>
                 <div className="text-sm font-bold tracking-tight">HandSign</div>
-                <div className={`text-[10px] font-mono ${activeTheme.textMuted}`}>ISL STUDIO</div>
+                <div className={`text-[10px] font-mono ${activeTheme.textMuted}`}>ISL TRANSLATOR</div>
               </div>
             </button>
             <button
@@ -1393,13 +1405,6 @@ export function HandSignStudioApp() {
           </div>
 
           <nav className="space-y-1">
-            <button type="button" onClick={() => { navigateTo('dashboard'); setSidebarOpen(false); }} className={navItemClass(activePage === 'dashboard')}>
-              <span className="flex items-center gap-2.5">
-                <LayoutDashboard className="w-4 h-4" style={{ color: activePage === 'dashboard' ? accent.hexPrimary : undefined }} />
-                <span>Dashboard</span>
-              </span>
-            </button>
-
             <button type="button" onClick={() => { navigateTo('translate'); setSidebarOpen(false); }} className={navItemClass(activePage === 'translate')}>
               <span className="flex items-center gap-2.5">
                 <Video className="w-4 h-4" style={{ color: activePage === 'translate' ? accent.hexPrimary : undefined }} />
@@ -1459,14 +1464,6 @@ export function HandSignStudioApp() {
               </span>
             </button>
 
-            <button type="button" onClick={() => { navigateTo('history'); setSidebarOpen(false); }} className={navItemClass(activePage === 'history')}>
-              <span className="flex items-center gap-2.5">
-                <History className="w-4 h-4" style={{ color: activePage === 'history' ? accent.hexPrimary : undefined }} />
-                <span>History</span>
-              </span>
-              <span className="font-mono text-[10px] opacity-70">{sessions.length}</span>
-            </button>
-
             <button type="button" onClick={() => { navigateTo('settings'); setSidebarOpen(false); }} className={navItemClass(activePage === 'settings')}>
               <span className="flex items-center gap-2.5">
                 <Settings className="w-4 h-4" style={{ color: activePage === 'settings' ? accent.hexPrimary : undefined }} />
@@ -1474,12 +1471,39 @@ export function HandSignStudioApp() {
               </span>
             </button>
 
-            <button type="button" onClick={() => { navigateTo('help'); setSidebarOpen(false); }} className={navItemClass(activePage === 'help')}>
-              <span className="flex items-center gap-2.5">
-                <HelpCircle className="w-4 h-4" style={{ color: activePage === 'help' ? accent.hexPrimary : undefined }} />
-                <span>Help &amp; Mobile Setup</span>
-              </span>
-            </button>
+            <div className={`pt-2 mt-2 border-t ${activeTheme.borderHairline}`}>
+              <button
+                type="button"
+                onClick={() => setMoreNavOpen((v) => !v)}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-mono uppercase tracking-wider ${activeTheme.textMuted} ${activeTheme.hoverRow}`}
+              >
+                <span>More</span>
+                {moreNavOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              </button>
+              {moreNavOpen && (
+                <div className="mt-1 space-y-1">
+                  <button type="button" onClick={() => { navigateTo('dashboard'); setSidebarOpen(false); }} className={navItemClass(activePage === 'dashboard')}>
+                    <span className="flex items-center gap-2.5">
+                      <LayoutDashboard className="w-4 h-4" style={{ color: activePage === 'dashboard' ? accent.hexPrimary : undefined }} />
+                      <span>System Overview</span>
+                    </span>
+                  </button>
+                  <button type="button" onClick={() => { navigateTo('history'); setSidebarOpen(false); }} className={navItemClass(activePage === 'history')}>
+                    <span className="flex items-center gap-2.5">
+                      <History className="w-4 h-4" style={{ color: activePage === 'history' ? accent.hexPrimary : undefined }} />
+                      <span>History</span>
+                    </span>
+                    <span className="font-mono text-[10px] opacity-70">{sessions.length}</span>
+                  </button>
+                  <button type="button" onClick={() => { navigateTo('help'); setSidebarOpen(false); }} className={navItemClass(activePage === 'help')}>
+                    <span className="flex items-center gap-2.5">
+                      <HelpCircle className="w-4 h-4" style={{ color: activePage === 'help' ? accent.hexPrimary : undefined }} />
+                      <span>Help &amp; Mobile Setup</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </nav>
         </div>
 
@@ -1904,7 +1928,7 @@ export function HandSignStudioApp() {
         <div
           role="dialog"
           aria-label="Fullscreen Camera Studio"
-          className="fixed inset-0 z-50 h-dvh-full w-full bg-[#070709] text-white pt-safe pb-safe px-2.5 sm:px-5 py-2 sm:py-3 flex flex-col gap-2.5 overflow-hidden hs-pop"
+          className={`fixed inset-0 z-50 h-dvh-full w-full ${activeTheme.bgPage} pt-safe pb-safe px-2.5 sm:px-5 py-2 sm:py-3 flex flex-col gap-2.5 overflow-hidden hs-pop`}
         >
           <div className="flex items-center justify-between gap-2 min-h-[40px] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
@@ -1918,6 +1942,7 @@ export function HandSignStudioApp() {
               </span>
               <ConfidenceBadge
                 state={cameraState === 'connected' ? recognitionState : 'DISCONNECTED'}
+                themeMode={activeTheme.mode}
                 compact
               />
             </div>
@@ -1935,7 +1960,7 @@ export function HandSignStudioApp() {
                 <button
                   type="button"
                   onClick={() => void toggleNativeWindowFullscreen()}
-                  className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/20 text-xs hover:bg-white/10"
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs ${activeTheme.btnSecondary}`}
                   title={nativeWindowFullscreen ? 'Restore window size' : 'Expand OS window fullscreen'}
                   aria-label="Toggle OS fullscreen"
                 >
@@ -1952,7 +1977,7 @@ export function HandSignStudioApp() {
               <button
                 type="button"
                 onClick={closeCameraFullscreen}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-white/20 text-xs hover:bg-white/10"
+                className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs ${activeTheme.btnSecondary}`}
               >
                 <Minimize2 className="w-3.5 h-3.5" />
                 <span>Exit</span>
@@ -1962,7 +1987,7 @@ export function HandSignStudioApp() {
 
           <div className="flex-1 min-h-0 w-full flex flex-col">
             <CameraViewfinder
-              theme={STUDIO_THEMES.obsidian}
+              theme={activeTheme}
               accent={accent}
               videoRef={fullscreenVideoRef}
               cameraState={cameraState}
@@ -1983,33 +2008,72 @@ export function HandSignStudioApp() {
               onToggleLandmarks={() => setSettings((s) => ({ ...s, showLandmarks: !s.showLandmarks }))}
               onToggleMirror={() => setSettings((s) => ({ ...s, mirrorCamera: !s.mirrorCamera }))}
               onFlipBrowserCamera={handleFlipBrowserCamera}
+              aspectRatio={settings.aspectRatio || 'auto'}
+              onChangeAspectRatio={(aspectRatio) => setSettings((s) => ({ ...s, aspectRatio }))}
               compactToolbar
               fillContainer
             />
           </div>
 
-          <div className="shrink-0 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="min-w-0 flex-1 truncate font-medium">
-              Sentence:{' '}
-              {fullComposedText || (
-                <span className="text-zinc-400">Waiting for confirmed signs...</span>
-              )}
+          <div className={`shrink-0 rounded-2xl border ${activeTheme.bgCard} px-3.5 py-2.5 sm:px-5 sm:py-3 flex flex-wrap items-center justify-between gap-3`}>
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                data-testid="fullscreen-sign-readout"
+                className="text-3xl sm:text-5xl font-bold tracking-tight truncate max-w-[55vw] sm:max-w-[320px]"
+              >
+                {cameraState === 'connected' &&
+                recognitionState !== 'NO_HAND' &&
+                recognitionState !== 'UNKNOWN'
+                  ? latestPrediction?.label || latestPrediction?.candidate || '—'
+                  : recognitionState === 'UNKNOWN'
+                  ? 'UNKNOWN'
+                  : '—'}
+              </div>
+              <div className={`text-xs font-mono ${activeTheme.textMuted}`}>
+                <div>
+                  {latestPrediction?.confidence != null
+                    ? `${Math.round(latestPrediction.confidence * 100)}% score`
+                    : 'Waiting for clear sign'}
+                </div>
+                {latestPrediction?.lifecycle_state && (
+                  <div className="text-[10px] uppercase">
+                    {latestPrediction.lifecycle_state}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="shrink-0 font-mono text-zinc-300 text-[11px] flex items-center gap-2.5">
-              <span>
-                Candidate: {latestPrediction?.candidate || '—'}
-                {latestPrediction?.confidence != null
-                  ? ` (${Math.round(latestPrediction.confidence * 100)}%)`
-                  : ''}
-              </span>
-              {cameraState === 'connected' && pipelineMetrics.processedFps > 0 && (
-                <span className="hidden sm:inline text-zinc-400">
-                  · {pipelineMetrics.processedFps} FPS
-                  {pipelineMetrics.avgBackendMs != null
-                    ? ` (${Math.round(pipelineMetrics.avgBackendMs)} ms)`
-                    : ''}
-                </span>
-              )}
+
+            <div className="min-w-0 flex-1 flex flex-col sm:items-end gap-1">
+              <div className="text-sm sm:text-base font-medium truncate max-w-full">
+                Sentence:{' '}
+                {fullComposedText || (
+                  <span className={activeTheme.textMuted}>Waiting for confirmed signs...</span>
+                )}
+              </div>
+              <div className={`font-mono text-[11px] flex items-center gap-2.5 ${activeTheme.textMuted}`}>
+                {cameraState === 'connected' && pipelineMetrics.processedFps > 0 && (
+                  <span>
+                    {pipelineMetrics.processedFps} FPS
+                    {pipelineMetrics.avgBackendMs != null
+                      ? ` (${Math.round(pipelineMetrics.avgBackendMs)} ms)`
+                      : ''}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCommitSpace}
+                  className={`px-2 py-0.5 rounded border text-[10px] ${activeTheme.btnSecondary}`}
+                >
+                  Space
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBackspace}
+                  className={`px-2 py-0.5 rounded border text-[10px] ${activeTheme.btnSecondary}`}
+                >
+                  Backspace
+                </button>
+              </div>
             </div>
           </div>
         </div>

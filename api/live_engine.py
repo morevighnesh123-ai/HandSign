@@ -48,7 +48,15 @@ from recognition.live_models import (
 )
 from recognition.live_recognition import _LiveMotion, _LiveWords, default_alphabet_model
 from recognition.prediction import LiveFrameTrace, PoseDecision
-from recognition.sign_events import DEFAULT_STABILIZATION, LiveSignStabilizer, StabilizationOptions
+from recognition.sign_events import (
+    DEFAULT_STABILIZATION,
+    LiveSignStabilizer,
+    StabilizationOptions,
+    StaticEventLifecycleState,
+    StaticSignEventStateMachine,
+    StaticStateMachineOptions,
+    hand_pose_signature,
+)
 from recognition.video_analysis import MODEL_PATH as LEGACY_MODEL_PATH, load_static_sign_model, observe_classified_frame
 from recognition.word_body_model import BodyAwareWordModel, default_body_word_model
 from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel
@@ -130,7 +138,7 @@ def _serialize_landmarks(
             {
                 "track_id": int(tracked.track_id),
                 "handedness": obs.handedness,
-                "confidence": round(float(obs.handedness_confidence), 3),
+                "confidence": round(float(obs.handedness_confidence or 0.0), 3),
                 "points": [[round(float(lm.x), 4), round(float(lm.y), 4)] for lm in obs.landmarks],
             }
         )
@@ -210,6 +218,7 @@ class LiveRecognitionSession:
 
         # Mode-specific stateful engines (reused/reset on mode switches).
         self._stabilizer: LiveSignStabilizer | None = None
+        self._static_sm: StaticSignEventStateMachine | None = None
         self._conf_acc = TemporalConfidenceAccumulator()
         self._hybrid_temp = TemporalHybridTracker()
         self._dynamic: _LiveMotion | None = None
@@ -224,6 +233,7 @@ class LiveRecognitionSession:
                 min_detection_confidence=MIN_HAND_DETECTION_CONFIDENCE,
                 min_presence_confidence=MIN_HAND_PRESENCE_CONFIDENCE,
                 min_tracking_confidence=MIN_HAND_TRACKING_CONFIDENCE,
+                smooth_landmarks=True,
             )
         )
         if FACE_MODEL.is_file() and file_digest(FACE_MODEL) == FACE_MODEL_SHA256:
@@ -268,6 +278,7 @@ class LiveRecognitionSession:
             self._words = _LiveWords(self._models.word_model, diagnostics=True, end_hold=False, continuous=True)
             self._dynamic = None
             self._stabilizer = None
+            self._static_sm = None
             self._counts = {}
             return
 
@@ -279,6 +290,13 @@ class LiveRecognitionSession:
             numbers_0_9_ready=self._models.numbers_v1 is not None,
         )
         self._stabilizer = LiveSignStabilizer(self._stabilization, hand_counts=self._counts)
+        self._static_sm = StaticSignEventStateMachine(
+            StaticStateMachineOptions(
+                confirm_min_frames=max(3, int(self._stabilization.min_support_frames)),
+                confirm_min_ms=int(self._stabilization.min_support_ms),
+            ),
+            hand_counts=self._counts,
+        )
         if self._mode == "alphabet" and self._models.dynamic_model is not None:
             self._dynamic = _LiveMotion(self._models.dynamic_model, diagnostics=False)
         else:
@@ -303,6 +321,8 @@ class LiveRecognitionSession:
     def reset_buffers(self) -> None:
         self._configure_mode(self._mode)
         self._anchor_stabilizer.reset()
+        if self._detector is not None:
+            self._detector.reset_tracking()
 
     def process_bgr_frame(self, frame: NDArray[np.uint8], *, decode_ms: float = 0.0) -> dict[str, Any]:
         """Run one synchronized recognition tick on a BGR frame and return serializable telemetry."""
@@ -501,6 +521,7 @@ class LiveRecognitionSession:
             "accepted_event": accepted_event,
             "motion_note": None,
             "motion_distance": round(float(motion_distance), 4) if motion_distance is not None else None,
+            "lifecycle_state": "CONTINUOUS",
             "hybrid_modalities": modalities,
             "temporal_status": self._words.temporal_snapshot(),
             "word_diagnostics": {
@@ -560,8 +581,9 @@ class LiveRecognitionSession:
         class _PreTrackedDetector:
             @staticmethod
             def detect(_frame: Any, *, timestamp_ms: int | None = None) -> tuple[TrackedHand, ...]:
-                return hands
+                return usable_hands
 
+        usable_hands = tuple(h for h in hands if h.observation.is_complete())
         prediction, _, error = observe_classified_frame(
             OfflineFrame(frame, self._frame_index, timestamp_ms, None, None, "monotonic"),
             _PreTrackedDetector(),  # type: ignore[arg-type]
@@ -571,14 +593,38 @@ class LiveRecognitionSession:
         if error is not None and error.fatal:
             raise HandTrackingError(error.message)
 
-        raw_conf_dec = static_pose_confidence(self._last_pose, vocabulary=vocab, status=prediction.status)
-        conf_dec, promoted_ev = self._conf_acc.update(timestamp_ms, raw_conf_dec, detected_hands=len(hands))
-        accepted = self._stabilizer.update(prediction) or promoted_ev
-        current = accepted or self._stabilizer.current_event
+        if hands and not usable_hands:
+            raw_conf_dec = ConfidenceDecision(
+                state=RecognitionState.UNCERTAIN,
+                label=None,
+                candidate=None,
+                confidence=None,
+                raw_score=None,
+                runner_up=None,
+                runner_up_confidence=None,
+                margin=0.0,
+                reason="incomplete_landmarks",
+            )
+        else:
+            raw_conf_dec = static_pose_confidence(self._last_pose, vocabulary=vocab, status=prediction.status)
+
+        assert self._static_sm is not None
+        dyn_in_progress = bool(self._dynamic is not None and self._dynamic.segmenter.in_progress)
+        pose_sig = hand_pose_signature(usable_hands, aspect)
+        conf_dec, accepted, sm_state, current = self._static_sm.update(
+            timestamp_ms,
+            raw_conf_dec,
+            detected_hands=len(usable_hands),
+            pose_signature=pose_sig,
+            suppress_confirm=dyn_in_progress,
+        )
+        lifecycle_val = str(sm_state.value)
 
         motion_distance = None
         if self._dynamic is not None:
             current, emitted = self._dynamic.update(timestamp_ms, hands, aspect, current, accepted)
+            if any(ev.label in MOTION_LETTERS for ev in emitted):
+                self._static_sm.force_rearm(timestamp_ms)
             accepted = emitted[-1] if emitted else None
             if current is not None and current.label in MOTION_LETTERS:
                 motion_distance = self._dynamic.distance
@@ -587,27 +633,14 @@ class LiveRecognitionSession:
                 if dyn_dec.label is not None or current is None:
                     conf_dec = dynamic_motion_confidence(dyn_dec, self._dynamic.model)
                     motion_distance = dyn_dec.distance
+                    if dyn_dec.label is not None:
+                        lifecycle_val = (
+                            StaticEventLifecycleState.CONFIRMED.value
+                            if accepted is not None and accepted.label == dyn_dec.label
+                            else StaticEventLifecycleState.LOCKED.value
+                        )
 
-        if current is not None and (
-            current.label in MOTION_LETTERS
-            or (prediction.status == "predicted" and prediction.predicted_label == current.label)
-            or conf_dec.reason == "tentative_promoted"
-        ):
-            if conf_dec.state is not RecognitionState.CONFIRMED:
-                conf_dec = ConfidenceDecision(
-                    state=RecognitionState.CONFIRMED,
-                    label=current.label,
-                    candidate=current.label,
-                    confidence=conf_dec.confidence or current.average_model_score,
-                    raw_score=conf_dec.raw_score,
-                    runner_up=conf_dec.runner_up,
-                    runner_up_confidence=conf_dec.runner_up_confidence,
-                    margin=conf_dec.margin,
-                    reason="confirmed",
-                    promotion_progress=1.0,
-                )
-
-        if valid:
+        if valid and self._enable_hybrid_tracking:
             self._hybrid_temp.update(timestamp_ms, hands, body=upper_body, face=face_landmarks, aspect=aspect)
         inference_ms = (perf_counter() - t_inf) * 1000.0
 
@@ -667,6 +700,7 @@ class LiveRecognitionSession:
             "accepted_event": accepted_event,
             "motion_note": self._dynamic.note if self._dynamic is not None else None,
             "motion_distance": round(float(motion_distance), 4) if motion_distance is not None else None,
+            "lifecycle_state": lifecycle_val,
             "hybrid_modalities": modalities,
             "temporal_status": self._dynamic.temporal_snapshot() if self._dynamic is not None else None,
             "word_diagnostics": None,
@@ -680,6 +714,8 @@ class LiveRecognitionSession:
         current_label: str | None,
     ) -> str:
         if detected_hands <= 0 and current_label is None and (conf_dec is None or conf_dec.state is not RecognitionState.CONFIRMED):
+            if conf_dec is not None and conf_dec.reason == "rearming_released":
+                return "UNKNOWN"
             return "NO_HAND"
         if conf_dec is not None:
             return str(conf_dec.state.value)

@@ -48,6 +48,19 @@ class HandObservation:
             for index, (x, y, z) in enumerate(offsets)
         )
 
+    def is_complete(self, *, margin: float = 0.06, min_palm_span: float = 0.015) -> bool:
+        """Verify core palm & wrist landmarks sit comfortably inside frame bounds with viable scale."""
+        wrist = self.landmarks[0]
+        mcp_mid = self.landmarks[9]
+        if hypot(mcp_mid.x - wrist.x, mcp_mid.y - wrist.y) < min_palm_span:
+            return False
+        lo, hi = -margin, 1.0 + margin
+        core_ids = (0, 1, 5, 9, 13, 17)
+        return all(
+            lo <= self.landmarks[idx].x <= hi and lo <= self.landmarks[idx].y <= hi
+            for idx in core_ids
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class TrackedHand:

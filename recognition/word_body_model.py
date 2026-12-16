@@ -261,10 +261,21 @@ class BodyAwareWordModel:
         ood_ceil = self.max_ood.get(best, self.default_max_ood)
 
         # Generalized modality consistency guard across any expanded vocabulary:
-        # withhold when face/body strongly votes OTHER, when face strongly favors a conflicting word
-        # (unless body explicitly corroborates the fused prediction), or when face and body agree on
-        # a conflicting word against hands.
+        # withhold when hand kinematics lack support for the fused winner (blocking spatial-only
+        # false positives such as hand-near-face -> FOOD / BROTHER -> THANK YOU), when spatial experts
+        # strongly vote OTHER or a conflicting class, or when partial modalities have weak hand match.
+        hands_prob = channel_probs["hands"].get(best, 0.0)
+        pair_prob = channel_probs.get("hand_pair", {}).get(best, 0.0)
+        kinematic_best = max(hands_prob, pair_prob)
         disagreement = False
+        if "hand_pair" in channel_probs:
+            if kinematic_best < 0.26 or (hands_prob < 0.06 and pair_prob < 0.65):
+                disagreement = True
+        elif hands_prob < 0.22:
+            disagreement = True
+        if len(active_experts) <= 2 and kinematic_best < 0.24:
+            disagreement = True
+
         body_confirms = False
         if "body" in channel_probs:
             top_body = max(self.labels, key=lambda c: channel_probs["body"].get(c, 0.0))
@@ -287,13 +298,14 @@ class BodyAwareWordModel:
                     and channel_probs["face"].get(best, 0.0) < 0.15 and channel_probs["body"].get(best, 0.0) < 0.15):
                 disagreement = True
 
+        partial_ood_ceil = min(ood_ceil, 1.55) if len(active_experts) <= 2 else ood_ceil
         if disagreement:
             reason = "word_modality_disagreement"
         elif best_prob <= other_prob or best_prob - other_prob < self.other_margin:
             reason = "word_control_match"
         elif runner is not None and best_prob - runner_prob < self.word_margin:
             reason = "word_ambiguous"
-        elif best_prob < conf_floor or not isfinite(best_ood) or best_ood > ood_ceil:
+        elif best_prob < conf_floor or not isfinite(best_ood) or best_ood > partial_ood_ceil:
             reason = "word_unknown"
         else:
             reason = "recognized"

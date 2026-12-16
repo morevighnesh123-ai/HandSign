@@ -111,8 +111,14 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     setupFetchMock();
   });
 
-  it('renders real model status without fabricated history and switches screens cleanly', async () => {
+  it('lands on Translator first and shows real model status in System Overview without fabricated history', async () => {
     render(<App />);
+    expect(screen.getByText(/Recognition Decision/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Camera aspect ratio/i)).toBeInTheDocument();
+
+    // Open collapsible More section -> System Overview for model/diagnostics metrics
+    fireEvent.click(screen.getByRole('button', { name: /^More$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /System Overview/i }));
     await waitFor(() => {
       expect(screen.getByText('static_alphabet_v2')).toBeInTheDocument();
     });
@@ -274,6 +280,8 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
       });
     }
 
+    fireEvent.click(screen.getByRole('button', { name: /^More$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /System Overview/i }));
     await waitFor(() => {
       expect(screen.getByText('static_alphabet_v2')).toBeInTheDocument();
     });
@@ -449,5 +457,41 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(screen.getByText('TEMPORAL WINDOW')).toBeInTheDocument();
     expect(screen.getByText(/30\.0 \/ 26\.0 FPS/)).toBeInTheDocument();
     expect(screen.getByText(/14\/12f · 560ms \(READY\)/)).toBeInTheDocument();
+  });
+
+  it('persists aspect ratio modes without distortion, supports Light/Dark contrast themes, and shows fullscreen readout', async () => {
+    const lightBadge = render(
+      <div>
+        <ConfidenceBadge state="CONFIRMED" themeMode="light" />
+        <ConfidenceBadge state="UNKNOWN" themeMode="light" />
+      </div>
+    );
+    expect(lightBadge.container.innerHTML).toContain('text-emerald-800');
+    expect(lightBadge.container.innerHTML).toContain('text-rose-800');
+
+    const firstRender = render(<App />);
+    // Switch aspect ratio in live camera toolbar & verify persistence
+    fireEvent.click(screen.getByRole('button', { name: '16:9' }));
+    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true');
+    const savedRaw = window.localStorage.getItem('handsign_studio_settings_v1');
+    expect(savedRaw).toContain('"aspectRatio":"16:9"');
+
+    // Switch to Archival Paper light theme and verify High-Contrast Fullscreen Studio inherits it with large readout
+    fireEvent.click(screen.getByRole('button', { name: 'Theme menu' }));
+    const paperBtns = screen.getAllByRole('button', { name: /Archival Paper/i });
+    fireEvent.click(paperBtns[paperBtns.length - 1]);
+    expect(window.localStorage.getItem('handsign_theme_id_v1')).toBe('paper');
+
+    fireEvent.click(screen.getByRole('button', { name: /Fullscreen camera/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Fullscreen Camera Studio' });
+    expect(dialog.className).toContain('bg-[#F6F5F0]');
+    expect(screen.getByTestId('fullscreen-sign-readout').className).toContain('text-3xl');
+    fireEvent.click(screen.getByRole('button', { name: /^Exit$/i }));
+
+    firstRender.unmount();
+
+    // Verify aspectRatio and theme survive reload cleanly
+    render(<App />);
+    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true');
   });
 });

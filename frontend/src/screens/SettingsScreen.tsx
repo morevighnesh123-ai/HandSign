@@ -27,6 +27,7 @@ import type { TauriBackendStatus } from '../services/tauriBackend';
 import type {
   AccentId,
   AccentInk,
+  CameraAspectRatio,
   CapabilitiesResponse,
   StudioSettings,
   StudioTheme,
@@ -458,7 +459,7 @@ export function SettingsScreen({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className={`block text-[11px] font-mono uppercase mb-1.5 ${theme.textMuted}`}>Resolution</label>
                 <select
@@ -470,6 +471,24 @@ export function SettingsScreen({
                 >
                   <option value="640x480">640×480 (Optimal Latency)</option>
                   <option value="1280x720">1280×720 (HD Wide)</option>
+                </select>
+              </div>
+              <div>
+                <label className={`block text-[11px] font-mono uppercase mb-1.5 ${theme.textMuted}`}>
+                  Aspect Ratio
+                </label>
+                <select
+                  aria-label="Camera aspect ratio setting"
+                  value={settings.aspectRatio || 'auto'}
+                  onChange={(e) =>
+                    setSettings((s) => ({ ...s, aspectRatio: e.target.value as CameraAspectRatio }))
+                  }
+                  className={`w-full px-3 py-2 rounded-lg border text-xs ${theme.bgInset}`}
+                >
+                  <option value="auto">Auto (Native Camera)</option>
+                  <option value="16:9">16:9 (Widescreen)</option>
+                  <option value="4:3">4:3 (Standard)</option>
+                  <option value="1:1">1:1 (Square)</option>
                 </select>
               </div>
               <div>
@@ -639,7 +658,12 @@ export function SettingsScreen({
                     </div>
                     {themeId === t.id && <Check className="w-3.5 h-3.5" />}
                   </div>
-                  <div className="text-xs font-semibold">{t.name}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold truncate">{t.name}</div>
+                    <span className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${theme.bgCard} ${theme.textMuted}`}>
+                      {t.mode === 'light' ? 'Light' : 'Dark'}
+                    </span>
+                  </div>
                 </button>
               ))}
             </div>

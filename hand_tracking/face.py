@@ -159,8 +159,10 @@ class FaceTracker:
         )
         self._task = mp.tasks.vision.FaceLandmarker.create_from_options(options)
         self._fallback_task = None
+        self._last_fallback_ms = -300
         self._sample_ms = -interval_ms
         self._shape = None
+        self._rgb = None
         self._face = None
         self.latest_landmarks: FaceLandmarks | None = None
         self.status = "no_face"
@@ -170,6 +172,14 @@ class FaceTracker:
     def _to_image(self, frame):
         conversion = (cv2.COLOR_GRAY2RGB if frame.ndim == 2 or frame.shape[2] == 1 else
                       cv2.COLOR_BGRA2RGB if frame.shape[2] == 4 else cv2.COLOR_BGR2RGB)
+        if conversion == cv2.COLOR_BGR2RGB and frame.ndim == 3 and frame.shape[2] == 3:
+            buf = getattr(self, "_rgb", None)
+            if buf is None or buf.shape != frame.shape:
+                buf = cv2.cvtColor(frame, conversion)
+            else:
+                cv2.cvtColor(frame, conversion, dst=buf)
+            self._rgb = buf
+            return self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=buf)
         return self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, conversion))
 
     def _detect_full_fallback(self, frame) -> FaceLandmarks | None:
@@ -242,7 +252,10 @@ class FaceTracker:
                     self.status = "unreliable_face"
             elif len(faces) > 1:
                 self.status = "multiple_faces"
-            elif getattr(self, "_full_frame_fallback", False):
+            elif getattr(self, "_full_frame_fallback", False) and (
+                getattr(self, "_static_images", False) or timestamp_ms - getattr(self, "_last_fallback_ms", -300) >= 300
+            ):
+                self._last_fallback_ms = timestamp_ms
                 landmarks = self._detect_full_fallback(frame)
                 if landmarks is not None:
                     self.latest_landmarks = landmarks

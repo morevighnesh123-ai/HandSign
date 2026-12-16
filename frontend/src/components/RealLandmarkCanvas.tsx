@@ -20,6 +20,7 @@ export interface RealLandmarkCanvasProps {
   accentHex?: string;
   frameWidth?: number;
   frameHeight?: number;
+  fitMode?: 'contain' | 'cover';
   landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
 }
 
@@ -194,6 +195,7 @@ export const RealLandmarkCanvas: React.FC<RealLandmarkCanvasProps> = ({
   accentHex = '#6366F1',
   frameWidth = 640,
   frameHeight = 480,
+  fitMode = 'contain',
   landmarkSubRef,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -224,7 +226,9 @@ export const RealLandmarkCanvas: React.FC<RealLandmarkCanvasProps> = ({
       width={w}
       height={h}
       aria-hidden="true"
-      className="absolute inset-0 w-full h-full pointer-events-none object-contain"
+      className={`absolute inset-0 w-full h-full pointer-events-none ${
+        fitMode === 'cover' ? 'object-cover' : 'object-contain'
+      }`}
     />
   );
 };

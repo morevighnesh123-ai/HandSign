@@ -17,6 +17,7 @@ import { SentenceBuilder, type SentenceBuilderProps } from '../components/Senten
 import { ConfidenceDotMeterSVG, DotMatrixGlyphSVG } from '../components/StudioDiagrams';
 import type {
   AccentInk,
+  CameraAspectRatio,
   CameraConnectionState,
   CameraSourceMode,
   LandmarkPayload,
@@ -74,6 +75,8 @@ export function LiveTranslateScreen({
     onToggleMirror: () => void;
     onFullscreen: () => void;
     onFlipBrowserCamera: () => void;
+    aspectRatio?: CameraAspectRatio;
+    onChangeAspectRatio?: (ratio: CameraAspectRatio) => void;
   };
   latestPrediction: LivePredictionMessage | null;
   pipelineMetrics?: RuntimePipelineMetrics;
@@ -93,8 +96,10 @@ export function LiveTranslateScreen({
   const isConnected = cameraProps.cameraState === 'connected';
   const candidate = latestPrediction?.label || latestPrediction?.candidate || null;
   const isTentative = isConnected && recognitionState === 'TENTATIVE' && Boolean(candidate);
+  const isLocked = isConnected && latestPrediction?.lifecycle_state === 'LOCKED';
   const confPct = latestPrediction?.confidence != null ? Math.round(latestPrediction.confidence * 100) : null;
   const promoPct = Math.round((latestPrediction?.promotion_progress ?? 0) * 100);
+  const [showTimeline, setShowTimeline] = useState(false);
 
   return (
     <div className="space-y-5 hs-enter">
@@ -312,27 +317,42 @@ export function LiveTranslateScreen({
             )}
           </section>
 
-          {/* RIGHT: 4-STATE PREDICTION + SENTENCE BUILDER + RECENT TIMELINE */}
-          <section className="xl:col-span-5 space-y-5">
+          {/* RIGHT: LARGE RECOGNITION OUTPUT + SENTENCE BUILDER + COLLAPSIBLE TIMELINE */}
+          <section className="xl:col-span-5 space-y-4">
             <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-4`}>
               <div className="flex items-center justify-between gap-2">
                 <span className={`text-[10px] font-mono uppercase tracking-[0.12em] ${theme.textMuted}`}>
                   Recognition Decision
                 </span>
-                <ConfidenceBadge state={isConnected ? recognitionState : 'DISCONNECTED'} compact />
+                <div className="flex items-center gap-1.5">
+                  {isLocked && (
+                    <span className={`px-2 py-0.5 rounded-md border text-[10px] font-mono ${theme.bgInset} ${theme.textMuted}`}>
+                      LOCKED · RELEASE TO REPEAT
+                    </span>
+                  )}
+                  <ConfidenceBadge
+                    state={isConnected ? recognitionState : 'DISCONNECTED'}
+                    themeMode={theme.mode}
+                    compact
+                  />
+                </div>
               </div>
 
               {isConnected && candidate && recognitionState !== 'UNKNOWN' && recognitionState !== 'NO_HAND' ? (
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-4">
                     <div className={`p-3 rounded-xl border shrink-0 ${theme.bgInset}`}>
-                      <DotMatrixGlyphSVG char={candidate} accentHex={accent.hexPrimary} size={46} />
+                      <DotMatrixGlyphSVG char={candidate} accentHex={accent.hexPrimary} size={52} />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-3xl sm:text-4xl font-bold tracking-tight truncate">{candidate}</div>
-                      <div className={`text-xs mt-1 ${theme.textMuted}`}>
+                      <div className="text-4xl sm:text-5xl xl:text-6xl font-bold tracking-tight truncate">
+                        {candidate}
+                      </div>
+                      <div className={`text-xs mt-1.5 ${theme.textMuted}`}>
                         {recognitionState === 'CONFIRMED'
-                          ? 'Confirmed prediction added automatically'
+                          ? isLocked
+                            ? 'Confirmed and held — relax or switch handshape for next sign'
+                            : 'Confirmed prediction added to Sentence Builder'
                           : recognitionState === 'TENTATIVE'
                           ? 'Tentative — hold sign steady to promote or accept manually'
                           : 'Low-confidence observation withheld'}
@@ -391,27 +411,34 @@ export function LiveTranslateScreen({
             />
 
             <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-2.5`}>
-              <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setShowTimeline((v) => !v)}
+                className="w-full flex items-center justify-between text-left"
+              >
                 <span className={`text-[10px] font-mono uppercase tracking-[0.12em] ${theme.textMuted}`}>
                   Confirmed Session Timeline
                 </span>
-                <span className={`text-[10px] font-mono ${theme.textMuted}`}>{recentTimeline.length} events</span>
-              </div>
-              {recentTimeline.length === 0 ? (
-                <div className={`text-xs py-2 ${theme.textMuted}`}>No confirmed signs in this session yet.</div>
-              ) : (
-                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                  {recentTimeline.map((item, idx) => (
-                    <div key={idx} className={`px-2.5 py-1 rounded-lg border text-xs flex items-center gap-2 ${theme.bgInset}`}>
-                      <span className="font-semibold">{item.label}</span>
-                      <span className={`text-[10px] font-mono ${theme.textMuted}`}>
-                        {item.confidence !== null ? `${item.confidence}% · ` : ''}
-                        {item.time}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                <span className={`text-[10px] font-mono ${theme.textMuted}`}>
+                  {recentTimeline.length} events · {showTimeline || recentTimeline.length > 0 ? 'Hide' : 'Show'}
+                </span>
+              </button>
+              {(showTimeline || recentTimeline.length > 0) &&
+                (recentTimeline.length === 0 ? (
+                  <div className={`text-xs py-1 ${theme.textMuted}`}>No confirmed signs in this session yet.</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {recentTimeline.map((item, idx) => (
+                      <div key={idx} className={`px-2.5 py-1 rounded-lg border text-xs flex items-center gap-2 ${theme.bgInset}`}>
+                        <span className="font-semibold">{item.label}</span>
+                        <span className={`text-[10px] font-mono ${theme.textMuted}`}>
+                          {item.confidence !== null ? `${item.confidence}% · ` : ''}
+                          {item.time}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
             </div>
           </section>
         </div>

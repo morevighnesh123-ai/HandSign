@@ -248,13 +248,19 @@ def create_app(
                 bin_data = raw_msg.get("bytes")
                 if bin_data is not None:
                     jpg_bytes, frame_seq, client_sent_ms = _parse_binary_frame(bin_data)
-                    t_dec = time.perf_counter()
-                    bgr = decode_jpeg_or_image_bytes(jpg_bytes)
-                    decode_ms = (time.perf_counter() - t_dec) * 1000.0
-                    if bgr is None:
+
+                    def _decode_and_process(raw_jpg: bytes) -> dict[str, Any] | None:
+                        t_dec = time.perf_counter()
+                        bgr = decode_jpeg_or_image_bytes(raw_jpg)
+                        dec_ms = (time.perf_counter() - t_dec) * 1000.0
+                        if bgr is None:
+                            return None
+                        return session.process_bgr_frame(bgr, decode_ms=dec_ms)
+
+                    telemetry = await asyncio.to_thread(_decode_and_process, jpg_bytes)
+                    if telemetry is None:
                         await websocket.send_json({"type": "error", "error": "Could not decode uploaded video frame."})
                         continue
-                    telemetry = await asyncio.to_thread(session.process_bgr_frame, bgr, decode_ms=decode_ms)
                     if frame_seq is not None:
                         telemetry["frame_seq"] = frame_seq
                     if client_sent_ms is not None:

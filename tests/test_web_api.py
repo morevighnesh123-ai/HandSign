@@ -147,7 +147,9 @@ def test_health_capabilities_and_sessions_crud(tmp_path: Path) -> None:
 
 def test_live_websocket_alphabet_numbers_word_and_error_handling(tmp_path: Path) -> None:
     store = tmp_path / "ws_sessions.json"
-    sample_img = Path("dataset/raw/alphabet-candidates/multimodal/v2/Dataset/English/RGB/C/1.jpg")
+    sample_img = Path("dataset/raw/alphabet-candidates/multimodal/v2/Dataset/English/RGB/C/10.jpg")
+    if not sample_img.is_file():
+        sample_img = Path("dataset/raw/alphabet-candidates/multimodal/v2/Dataset/English/RGB/C/1.jpg")
     with _running_server(store) as (_base_url, ws_base):
         with ws_connect(f"{ws_base}/ws/live?mode=alphabet&landmarks=true", open_timeout=10) as ws:
             ready = json.loads(ws.recv(timeout=10))
@@ -168,16 +170,30 @@ def test_live_websocket_alphabet_numbers_word_and_error_handling(tmp_path: Path)
             assert pred_blank["recognition_state"] == "NO_HAND"
             assert pred_blank["detected_hands"] == 0
 
-            # Real sign image if dataset file is present.
+            # Real sign hold via WebSocket: frame 1 stabilizes as CANDIDATE/TENTATIVE, sustained frames
+            # confirm ONCE, and continued holding transitions to LOCKED without duplicate accepted_event.
             if sample_img.is_file():
                 b64_c = "data:image/jpeg;base64," + base64.b64encode(sample_img.read_bytes()).decode("ascii")
-                ws.send(json.dumps({"type": "frame", "image": b64_c}))
-                pred_c = json.loads(ws.recv(timeout=10))
-                assert pred_c["type"] == "prediction"
-                assert pred_c["recognition_state"] == "CONFIRMED"
-                assert pred_c["candidate"] == "C"
-                assert pred_c["landmarks"] is not None
-                assert len(pred_c["landmarks"]["hands"]) >= 1
+                states: list[str] = []
+                lifecycles: list[str] = []
+                accepted_labels: list[str] = []
+                for idx in range(7):
+                    ws.send(json.dumps({"type": "frame", "image": b64_c}))
+                    pred_c = json.loads(ws.recv(timeout=10))
+                    assert pred_c["type"] == "prediction"
+                    assert pred_c["candidate"] == "C"
+                    assert pred_c["landmarks"] is not None
+                    assert len(pred_c["landmarks"]["hands"]) >= 1
+                    states.append(pred_c["recognition_state"])
+                    lifecycles.append(str(pred_c.get("lifecycle_state")))
+                    if pred_c.get("accepted_event"):
+                        accepted_labels.append(pred_c["accepted_event"]["label"])
+                    time.sleep(0.065)
+                assert states[0] == "TENTATIVE"
+                assert lifecycles[0] == "CANDIDATE"
+                assert "CONFIRMED" in states
+                assert "LOCKED" in lifecycles
+                assert accepted_labels == ["C"]
 
             # Switch to Numbers mode and hide landmarks without disabling recognition.
             ws.send(json.dumps({"type": "config", "mode": "numbers", "show_landmarks": False}))

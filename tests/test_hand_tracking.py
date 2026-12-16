@@ -7,8 +7,8 @@ import pytest
 
 from config.settings import HAND_MODEL_PATH
 from hand_tracking.detector import HandDetector, HandTrackingError
-from hand_tracking.landmarks import HandObservation, Landmark
-from hand_tracking.tracking import HandTracker
+from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
+from hand_tracking.tracking import HandTracker, OneEuroHandSmoother
 
 
 def make_hand(x=0.3, side="Right"):
@@ -163,3 +163,53 @@ def test_tracker_recovers_short_loss_and_retires_long_absence():
 def test_native_landmarker_returns_no_hands_on_blank_frame():
     with HandDetector(HAND_MODEL_PATH) as detector:
         assert detector.detect(np.zeros((480, 640, 3), dtype=np.uint8)) == ()
+
+
+def test_hand_observation_is_complete_and_one_euro_smoother_behavior():
+    # Edge-clipped or collapsed palm span hands are rejected cleanly while valid hands pass.
+    valid_hand = HandObservation(
+        tuple(
+            Landmark(
+                i,
+                0.50 + ((i % 5) - 2) * 0.03,
+                0.55 - (i // 5) * 0.05,
+                -i * 0.002,
+            )
+            for i in range(21)
+        ),
+        "Right",
+        0.92,
+    )
+    assert valid_hand.is_complete() is True
+
+    clipped = HandObservation(
+        tuple(Landmark(i, -0.10, 0.50, 0.0) if i == 0 else valid_hand.landmarks[i] for i in range(21)),
+        "Right",
+        0.92,
+    )
+    assert clipped.is_complete() is False
+
+    smoother = OneEuroHandSmoother()
+    tracker = HandTracker()
+    # 1. Steady jitter damping
+    raw_xs = [0.40 + (0.004 if i % 2 == 0 else -0.004) for i in range(12)]
+    sm_xs = []
+    for i, rx in enumerate(raw_xs):
+        obs = HandObservation(tuple(Landmark(j, rx + (j % 4) * 0.015, 0.50 - (j // 5) * 0.04, 0.0) for j in range(21)), "Right", 0.9)
+        tracked = tracker.update((obs,), i * 33)
+        smoothed = smoother.smooth(tracked, i * 33)
+        sm_xs.append(smoothed[0].observation.landmarks[8].x)
+    assert np.std(sm_xs[4:]) < 0.70 * np.std(raw_xs[4:])
+
+    # 2. Brief "Unknown" handedness retains high-confidence prior identity
+    unk = HandObservation(valid_hand.landmarks, "Unknown", None)
+    recovered = smoother.smooth((TrackedHand(1, unk),), 12 * 33)
+    assert recovered[0].observation.handedness == "Right"
+
+    # 3. Fast motion whip preserves low trajectory lag
+    for step in range(1, 8):
+        ts = 500 + step * 33
+        target_x = 0.25 + step * 0.08
+        obs = HandObservation(tuple(Landmark(j, target_x + (j % 4) * 0.01, 0.50 - (j // 5) * 0.04, 0.0) for j in range(21)), "Right", 0.95)
+        out = smoother.smooth((TrackedHand(1, obs),), ts)
+    assert abs(out[0].observation.landmarks[9].x - target_x) < 0.045

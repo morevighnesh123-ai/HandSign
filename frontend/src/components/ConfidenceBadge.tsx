@@ -5,11 +5,13 @@ import type { RecognitionState } from '../types/handsign';
 export function ConfidenceBadge({
   state,
   compact = false,
+  themeMode = 'dark',
 }: {
   state: RecognitionState;
   compact?: boolean;
+  themeMode?: 'dark' | 'light';
 }) {
-  const meta = stateBadgeStyle(state);
+  const meta = stateBadgeStyle(state, themeMode);
   return (
     <span
       title={meta.description}

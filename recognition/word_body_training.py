@@ -375,8 +375,7 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
 
     multi_class = len(target_words) > 6
     base_floor = (
-        max(0.45, 0.56 - 0.015 * max(0, len(target_words) - 4))
-        if multi_class else max(0.45, 0.56 - 0.025 * max(0, len(target_words) - 4))
+        0.54 if multi_class else max(0.50, 0.56 - 0.020 * max(0, len(target_words) - 4))
     )
     min_conf = {}
     max_ood = {}
@@ -430,7 +429,7 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
                 min_conf[w] = round(float(max(base_floor, best_conf)), 4)
 
         valid_oods = [o for c, o in whole_matches[w] if c >= min_conf[w]]
-        max_ood[w] = round(float(max(2.2, min(3.8, (max(valid_oods) + 0.75) if valid_oods else 2.6))), 4)
+        max_ood[w] = round(float(max(1.45, min(2.4, (max(valid_oods) + 0.55) if valid_oods else 1.8))), 4)
 
     return BodyAwareWordModel(
         labels=model.labels,
@@ -770,10 +769,11 @@ def train_body_words(
     candidates = []
     if len(target_words) > 6:
         grid = [
-            (c_reg, weights, wm, 0.06, bp)
+            (c_reg, weights, wm, om, bp)
             for c_reg in (0.5, 1.0, 2.0)
             for weights in ((1.0, 0.9, 1.1, 1.1), (1.0, 1.1, 1.3, 1.3))
-            for wm in (0.06, 0.08)
+            for wm in (0.10, 0.12)
+            for om in (0.08, 0.10)
             for bp in (0.5, 0.7)
         ]
     else:

@@ -136,46 +136,62 @@ export const ACCENT_INKS: Record<AccentId, AccentInk> = {
   },
 };
 
-export function stateBadgeStyle(state: RecognitionState): {
+export function stateBadgeStyle(
+  state: RecognitionState,
+  mode: 'dark' | 'light' = 'dark'
+): {
   label: string;
   classes: string;
   description: string;
 } {
+  const light = mode === 'light';
   switch (state) {
     case 'CONFIRMED':
       return {
         label: 'CONFIRMED',
-        classes: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400',
+        classes: light
+          ? 'bg-emerald-500/15 border-emerald-600/35 text-emerald-800'
+          : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400',
         description: 'Stable evidence met the confirmation threshold.',
       };
     case 'TENTATIVE':
       return {
         label: 'TENTATIVE',
-        classes: 'bg-amber-500/15 border-amber-500/35 text-amber-400',
+        classes: light
+          ? 'bg-amber-500/15 border-amber-600/35 text-amber-800'
+          : 'bg-amber-500/15 border-amber-500/35 text-amber-400',
         description: 'Closest plausible candidate. Hold steady to confirm or accept manually.',
       };
     case 'UNKNOWN':
       return {
         label: 'UNKNOWN SIGN',
-        classes: 'bg-rose-500/15 border-rose-500/35 text-rose-400',
+        classes: light
+          ? 'bg-rose-500/15 border-rose-600/35 text-rose-800'
+          : 'bg-rose-500/15 border-rose-500/35 text-rose-400',
         description: 'Outside trained vocabulary or unrelated movement — rejected safely.',
       };
     case 'UNCERTAIN':
       return {
         label: 'UNCERTAIN',
-        classes: 'bg-sky-500/15 border-sky-500/35 text-sky-400',
+        classes: light
+          ? 'bg-sky-500/15 border-sky-600/35 text-sky-800'
+          : 'bg-sky-500/15 border-sky-500/35 text-sky-400',
         description: 'Low confidence or competing candidates — withholding prediction.',
       };
     case 'NO_HAND':
       return {
         label: 'NO HAND',
-        classes: 'bg-zinc-500/15 border-zinc-500/30 text-zinc-400',
+        classes: light
+          ? 'bg-zinc-500/15 border-zinc-500/35 text-zinc-700'
+          : 'bg-zinc-500/15 border-zinc-500/30 text-zinc-400',
         description: 'Place your hand cleanly inside the camera zone.',
       };
     default:
       return {
         label: 'DISCONNECTED',
-        classes: 'bg-zinc-500/15 border-zinc-500/30 text-zinc-400',
+        classes: light
+          ? 'bg-zinc-500/15 border-zinc-500/35 text-zinc-700'
+          : 'bg-zinc-500/15 border-zinc-500/30 text-zinc-400',
         description: 'Start camera or connect backend to begin.',
       };
   }

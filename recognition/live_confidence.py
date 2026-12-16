@@ -137,10 +137,13 @@ def word_confidence_decision(
         # Allow word_unknown slightly below confirm_floor into TENTATIVE only if OOD is near-range
         if hard_rej == "word_unknown":
             hard_rej = None
-        floor = model.min_confidence.get(decision.candidate, model.default_min_confidence) if decision.candidate else 0.55
-        ood_ceil = model.max_ood.get(decision.candidate, model.default_max_ood) if decision.candidate else 2.8
+        raw_floor = model.min_confidence.get(decision.candidate, model.default_min_confidence) if decision.candidate else 0.55
+        # Guard against overly low per-class floors (e.g. 0.45 in multi-class expansion) during live inference.
+        floor = max(DEFAULT_WORD_PROFILE.confirm_confidence, float(raw_floor))
+        raw_ood_ceil = model.max_ood.get(decision.candidate, model.default_max_ood) if decision.candidate else 2.8
+        ood_ceil = min(float(raw_ood_ceil), 1.65)
         ood_val = decision.ood_distance if decision.ood_distance is not None else 0.0
-        ood_rejected = ood_val > ood_ceil * 1.25
+        ood_rejected = ood_val > ood_ceil * 1.15
         ood_near = ood_val > ood_ceil and not ood_rejected
         return classify_confidence_state(
             probs or None,

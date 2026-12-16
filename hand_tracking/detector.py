@@ -8,7 +8,7 @@ from typing import Self
 import cv2
 
 from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
-from hand_tracking.tracking import HandTracker
+from hand_tracking.tracking import HandTracker, OneEuroHandSmoother
 from video_processing.frames import is_valid_frame
 
 
@@ -27,6 +27,7 @@ class HandDetector:
         min_presence_confidence: float = 0.5,
         min_tracking_confidence: float = 0.5,
         static_images: bool = False,
+        smooth_landmarks: bool = False,
     ) -> None:
         for threshold in (min_detection_confidence, min_presence_confidence, min_tracking_confidence):
             if not 0 <= threshold <= 1:
@@ -41,6 +42,7 @@ class HandDetector:
 
         self._mp = mp
         self._tracker = None if static_images else HandTracker()
+        self._smoother = OneEuroHandSmoother() if (smooth_landmarks and not static_images) else None
         self._rgb = None
         self._last_timestamp = -1
         try:
@@ -105,7 +107,17 @@ class HandDetector:
             observations.append(observation)
         if self._tracker is None:
             return tuple(TrackedHand(index, hand) for index, hand in enumerate(observations[:2], 1))
-        return self._tracker.update(tuple(observations), self._last_timestamp)
+        tracked = self._tracker.update(tuple(observations), self._last_timestamp)
+        if self._smoother is not None:
+            return self._smoother.smooth(tracked, self._last_timestamp)
+        return tracked
+
+    def reset_tracking(self) -> None:
+        """Reset per-stream hand IDs and adaptive smoothing state."""
+        if self._tracker is not None:
+            self._tracker.reset()
+        if self._smoother is not None:
+            self._smoother.reset()
 
     def close(self) -> None:
         landmarker, self._landmarker = self._landmarker, None

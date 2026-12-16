@@ -21,6 +21,7 @@ import {
 } from '../components/StudioDiagrams';
 import type {
   AccentInk,
+  CameraAspectRatio,
   CameraConnectionState,
   CameraSourceMode,
   CapabilitiesResponse,
@@ -81,6 +82,8 @@ export function DashboardScreen({
     onToggleMirror: () => void;
     onFullscreen: () => void;
     onFlipBrowserCamera: () => void;
+    aspectRatio?: CameraAspectRatio;
+    onChangeAspectRatio?: (ratio: CameraAspectRatio) => void;
   };
   recognitionMode: RecognitionMode;
   onModeChange: (m: RecognitionMode) => void;
@@ -163,7 +166,11 @@ export function DashboardScreen({
                 <span className={`text-[10px] font-mono uppercase tracking-[0.12em] ${theme.textMuted}`}>
                   Live Decision Output
                 </span>
-                <ConfidenceBadge state={camConnected ? recognitionState : 'DISCONNECTED'} compact />
+                <ConfidenceBadge
+                  state={camConnected ? recognitionState : 'DISCONNECTED'}
+                  themeMode={theme.mode}
+                  compact
+                />
               </div>
 
               <div className={`p-4 rounded-xl border ${theme.bgInset} flex items-center gap-4 min-h-[92px]`}>

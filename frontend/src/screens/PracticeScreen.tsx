@@ -19,6 +19,7 @@ import {
 import { ALPHABET_DATA, NUMBERS_DATA, WORD_GESTURE_CATALOG } from '../data/signCatalog';
 import type {
   AccentInk,
+  CameraAspectRatio,
   CameraConnectionState,
   CameraSourceMode,
   CapabilitiesResponse,
@@ -74,6 +75,8 @@ export function PracticeScreen({
     onToggleLandmarks: () => void;
     onToggleMirror: () => void;
     onFlipBrowserCamera: () => void;
+    aspectRatio?: CameraAspectRatio;
+    onChangeAspectRatio?: (ratio: CameraAspectRatio) => void;
   };
   onSyncBackendMode: (m: RecognitionMode) => void;
   latestPrediction: LivePredictionMessage | null;
@@ -320,7 +323,11 @@ export function PracticeScreen({
               </div>
               <div className="flex items-center gap-2">
                 {lastMatch?.matched && <CheckCircle2 className="w-5 h-5 text-emerald-500" />}
-                <ConfidenceBadge state={cameraProps.cameraState === 'connected' ? recognitionState : 'DISCONNECTED'} compact />
+                <ConfidenceBadge
+                  state={cameraProps.cameraState === 'connected' ? recognitionState : 'DISCONNECTED'}
+                  themeMode={theme.mode}
+                  compact
+                />
               </div>
             </div>
           </div>

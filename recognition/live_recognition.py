@@ -47,7 +47,9 @@ from recognition.video_analysis import (
 )
 from recognition.word_face import face_descriptor, hand_face_position
 from recognition.word_body import LiveBodyTrace
-from recognition.word_body_features import extract_body_aware_features
+from recognition.word_body_features import (
+    BodyAwareFeatures, HAND_FEATURE_NAMES, extract_body_aware_features,
+)
 from recognition.word_body_model import BodyAwareWordModel, BodyWordDecision
 from recognition.word_recognition import (
     BODY_AWARE_WORD_PROFILE, DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordClip, WordModel, WordSegmenter,
@@ -295,6 +297,7 @@ class _LiveWords:
         self._window_duration_ms: int = 0
         self._last_eval_until_ms: int = -1
         self._last_eval_status: str = "word_ready"
+        self._stroke_votes: deque[tuple[int, str | None, float]] = deque(maxlen=24)
 
     def temporal_snapshot(self) -> dict[str, object]:
         min_frames = 6
@@ -322,6 +325,8 @@ class _LiveWords:
         self._last_active_stroke_start_ms = time_ms
         self._stroke_bounds = None
         self._settled_since_ms = None
+        if time_ms is None:
+            self._stroke_votes.clear()
 
     def _update_continuous_kinematics(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float, valid: bool) -> None:
         if not valid or not hands:
@@ -465,8 +470,57 @@ class _LiveWords:
             self._motion_resumed_since_confirm = False
             self._had_post_confirm_pause = False
             self._cooldown_until_ms = time_ms + 750
+            self._stroke_votes.clear()
             self._reset_continuous_stroke(time_ms)
         return event
+
+    def _continuous_temporal_consistent(
+        self,
+        window_list: list,
+        aspect: float,
+        used_start: int,
+        end_ms: int,
+        decision: BodyWordDecision,
+        features: BodyAwareFeatures | None,
+        conf_dec: ConfidenceDecision,
+    ) -> tuple[bool, str | None]:
+        """Require multi-window stability, sufficient excursion, and CONFIRMED margin before emitting."""
+        if decision.label is None or features is None:
+            return False, decision.reason
+        excursion = float(features.hand_vector[HAND_FEATURE_NAMES.index("excursion_palm")])
+        if excursion < max(self.model.min_excursion_palm, 0.28):
+            return False, "word_incomplete"
+        if conf_dec.state is not RecognitionState.CONFIRMED or conf_dec.label != decision.label:
+            return False, conf_dec.reason
+
+        prior = [
+            (ts, cand, conf)
+            for ts, cand, conf in self._stroke_votes
+            if used_start - 120 <= ts < end_ms and cand is not None
+        ]
+        agreeing_prior = sum(1 for _, cand, conf in prior if cand == decision.label and conf >= 0.42)
+        competing_prior = sum(1 for _, cand, conf in prior if cand != decision.label and conf >= 0.62)
+        if agreeing_prior >= 2 and competing_prior == 0:
+            return True, None
+
+        # Verify stability on an interior sub-window so a 1-frame boundary jitter cannot trigger emission.
+        dur = end_ms - used_start
+        sub_dec = None
+        if dur >= self.model.min_duration_ms + 140:
+            _, sub_dec = self._evaluate_body_window(window_list, aspect, used_start, end_ms - 120)
+        elif dur >= self.model.min_duration_ms + 80:
+            _, sub_dec = self._evaluate_body_window(window_list, aspect, used_start + 80, end_ms)
+
+        sub_agrees = (
+            sub_dec is not None
+            and sub_dec.candidate == decision.label
+            and (sub_dec.confidence or 0.0) >= 0.44
+        )
+        if competing_prior > agreeing_prior + 1 and not sub_agrees:
+            return False, "word_ambiguous"
+        if agreeing_prior == 0 and not sub_agrees and (decision.confidence or 0.0) < 0.78:
+            return False, "word_insufficient_temporal_consistency"
+        return True, None
 
     def update(
         self,
@@ -531,15 +585,40 @@ class _LiveWords:
 
                 self.last_decision = decision
                 self.last_confidence_decision = word_confidence_decision(decision, self.model)
+                consistent_ok = True
+                consistency_reason: str | None = None
+                if self.continuous and decision.label is not None:
+                    consistent_ok, consistency_reason = self._continuous_temporal_consistent(
+                        window_list, aspect, used_start, clip.end_ms,
+                        decision, features, self.last_confidence_decision,
+                    )
+                    if not consistent_ok:
+                        if self.last_confidence_decision.state is RecognitionState.CONFIRMED:
+                            self.last_confidence_decision = ConfidenceDecision(
+                                state=RecognitionState.TENTATIVE,
+                                label=None,
+                                candidate=decision.candidate,
+                                confidence=self.last_confidence_decision.confidence,
+                                raw_score=self.last_confidence_decision.raw_score,
+                                runner_up=decision.runner_up,
+                                runner_up_confidence=self.last_confidence_decision.runner_up_confidence,
+                                margin=self.last_confidence_decision.margin,
+                                reason=consistency_reason or "awaiting_temporal_consistency",
+                                promotion_progress=0.75,
+                            )
+
                 self.last_confidence = decision.confidence
                 self.last_predicted_word = decision.label or decision.candidate
-                self.last_rejection_reason = None if decision.label is not None else decision.reason
+                self.last_rejection_reason = (
+                    None if (decision.label is not None and consistent_ok)
+                    else (consistency_reason or decision.reason)
+                )
                 self.last_features_status = (
                     f"ready:{decision.evidence}:active_hands={features.active_hand_count}/{features.hand_count}"
                     if features is not None else "unusable_features"
                 )
                 self._distance = decision.distance
-                self._status = "stable" if decision.label is not None else decision.reason
+                self._status = "stable" if (decision.label is not None and consistent_ok) else (consistency_reason or decision.reason)
                 self._until = time_ms + 1_100
                 if self.diagnostics:
                     _LOG.info("live_word %s", json.dumps({
@@ -552,20 +631,20 @@ class _LiveWords:
                         "features_status": self.last_features_status,
                         "face_coverage": round(features.face_coverage, 3) if features is not None else 0.0,
                         "body_coverage": round(features.body_coverage, 3) if features is not None else 0.0,
-                        "label": decision.label,
+                        "label": decision.label if consistent_ok else None,
                         "candidate": decision.candidate,
                         "confidence": decision.confidence,
                         "distance": decision.distance,
                         "runner_up": decision.runner_up,
                         "runner_up_distance": decision.runner_up_distance,
                         "ood_distance": decision.ood_distance,
-                        "reason": decision.reason,
+                        "reason": consistency_reason if (decision.label is not None and not consistent_ok) else decision.reason,
                         "evidence": decision.evidence,
                         "modalities_used": list(decision.modalities_used),
                         "channel_probs": decision.channel_probs,
                         "channel_ood": decision.channel_ood,
                     }, separators=(",", ":"), allow_nan=False))
-                if decision.label is not None:
+                if decision.label is not None and consistent_ok:
                     accepted = self._accept_body_event(
                         decision, features,
                         start_ms=used_start, end_ms=clip.end_ms,
@@ -649,6 +728,7 @@ class _LiveWords:
             if time_ms - eval_start >= self.model.min_duration_ms:
                 feat_c, dec_c = self._evaluate_body_window(window_list, aspect, eval_start, time_ms)
                 if feat_c is not None:
+                    self._stroke_votes.append((time_ms, dec_c.candidate, float(dec_c.confidence or 0.0)))
                     self.last_decision = dec_c
                     self.last_confidence = dec_c.confidence
                     self.last_predicted_word = dec_c.label or dec_c.candidate

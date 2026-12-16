@@ -169,6 +169,7 @@ export interface LivePredictionMessage {
   accepted_event: AcceptedSignEvent | null;
   motion_note: string | null;
   motion_distance: number | null;
+  lifecycle_state?: string;
   hybrid_modalities: string[];
   temporal_status?: TemporalStatusPayload | null;
   word_diagnostics: WordDiagnosticsPayload | null;
@@ -313,6 +314,8 @@ export interface TimelineEvent {
   time: string;
 }
 
+export type CameraAspectRatio = 'auto' | '16:9' | '4:3' | '1:1';
+
 export interface StudioSettings {
   backendUrl: string;
   cameraSource: CameraSourceMode;
@@ -321,6 +324,7 @@ export interface StudioSettings {
   facingMode: 'user' | 'environment';
   targetFps: number;
   resolution: '640x480' | '1280x720';
+  aspectRatio?: CameraAspectRatio;
   mirrorCamera: boolean;
   showLandmarks: boolean;
   showHandBodyLinks: boolean;

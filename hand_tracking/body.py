@@ -282,6 +282,7 @@ class UpperBodyTracker:
         )
         self._task = mp.tasks.vision.PoseLandmarker.create_from_options(options)
         self._shape = None
+        self._rgb = None
         self._latest: UpperBodyLandmarks | None = None
         self._sample_ms = -interval_ms
         self.status = "no_pose"
@@ -311,7 +312,17 @@ class UpperBodyTracker:
             )
             conversion = (cv2.COLOR_GRAY2RGB if resized.ndim == 2 or resized.shape[2] == 1 else
                           cv2.COLOR_BGRA2RGB if resized.shape[2] == 4 else cv2.COLOR_BGR2RGB)
-            image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=cv2.cvtColor(resized, conversion))
+            if conversion == cv2.COLOR_BGR2RGB and resized.ndim == 3 and resized.shape[2] == 3:
+                buf = getattr(self, "_rgb", None)
+                if buf is None or buf.shape != resized.shape:
+                    buf = cv2.cvtColor(resized, conversion)
+                else:
+                    cv2.cvtColor(resized, conversion, dst=buf)
+                self._rgb = buf
+                rgb_view = buf
+            else:
+                rgb_view = cv2.cvtColor(resized, conversion)
+            image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb_view)
             poses = (self._task.detect(image) if self._static_images else self._task.detect_for_video(image, time_ms)).pose_landmarks
             if not poses:
                 self.status = "no_pose"

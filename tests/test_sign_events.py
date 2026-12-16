@@ -1,6 +1,10 @@
 import pytest
 
-from recognition.sign_events import SignEvent, StabilizationOptions, UncertainInterval, stabilize_predictions
+from recognition.confidence_state import ConfidenceDecision, RecognitionState
+from recognition.sign_events import (
+    SignEvent, StabilizationOptions, StaticEventLifecycleState, StaticSignEventStateMachine,
+    StaticStateMachineOptions, UncertainInterval, stabilize_predictions,
+)
 from recognition.video_analysis import FramePrediction
 
 
@@ -132,3 +136,99 @@ def test_configuration_can_change_gap_threshold():
 def test_timestamps_must_be_strictly_ordered():
     with pytest.raises(ValueError, match="strictly increasing"):
         stabilize_predictions([frame(40, "1"), frame(40, "1")])
+
+
+def _conf_dec(state: RecognitionState, label: str | None, *, score: float = 0.86, margin: float = 0.52) -> ConfidenceDecision:
+    return ConfidenceDecision(
+        state=state,
+        label=label if state is RecognitionState.CONFIRMED else None,
+        candidate=label,
+        confidence=score if label is not None else 0.10,
+        raw_score=score if label is not None else 0.10,
+        runner_up="O" if label is not None else None,
+        runner_up_confidence=max(0.0, score - margin) if label is not None else None,
+        margin=margin if label is not None else 0.0,
+        reason="confirmed" if state is RecognitionState.CONFIRMED else "tentative",
+    )
+
+
+def test_static_state_machine_locks_hold_prevents_duplicates_and_rearms_on_release():
+    sm = StaticSignEventStateMachine(
+        StaticStateMachineOptions(confirm_min_frames=4, confirm_min_ms=200, unlock_release_ms=220, rearm_settle_ms=80),
+        hand_counts={"A": (1,), "B": (1,)},
+    )
+    sig_a = (0.5, 0.0, 0.0, 0.1, -0.5, 0.12, -0.45, 0.14, -0.40, 0.16, -0.35, 0.18, -0.30)
+    emitted: list[str] = []
+    states: list[StaticEventLifecycleState] = []
+    t = 0
+    for _ in range(15):
+        t += 70
+        dec, ev, st, _ = sm.update(
+            t, _conf_dec(RecognitionState.CONFIRMED, "A"), detected_hands=1, pose_signature=sig_a,
+        )
+        states.append(st)
+        if ev is not None:
+            emitted.append(ev.label)
+    assert emitted == ["A"]
+    assert states[0] is StaticEventLifecycleState.CANDIDATE
+    assert StaticEventLifecycleState.CONFIRMED in states
+    assert states[-1] is StaticEventLifecycleState.LOCKED
+
+    # Brief 120ms tracking dropout stays calmly LOCKED without duplicate event.
+    t += 60
+    dec_gap, ev_gap, st_gap, _ = sm.update(
+        t, _conf_dec(RecognitionState.UNCERTAIN, None), detected_hands=0, pose_signature=None,
+    )
+    assert ev_gap is None and st_gap is StaticEventLifecycleState.LOCKED and dec_gap.label == "A"
+
+    # Full neutral hand release (> 220ms) unlocks through REARMING -> IDLE for deliberate repeat.
+    for _ in range(6):
+        t += 70
+        _, ev_rel, st_rel, _ = sm.update(
+            t, _conf_dec(RecognitionState.UNCERTAIN, None), detected_hands=0, pose_signature=None,
+        )
+        assert ev_rel is None
+    assert st_rel is StaticEventLifecycleState.IDLE
+
+    # Second deliberate A confirms once more.
+    emitted_second: list[str] = []
+    for _ in range(6):
+        t += 70
+        _, ev2, _, _ = sm.update(
+            t, _conf_dec(RecognitionState.CONFIRMED, "A"), detected_hands=1, pose_signature=sig_a,
+        )
+        if ev2 is not None:
+            emitted_second.append(ev2.label)
+    assert emitted_second == ["A"]
+
+
+def test_static_state_machine_rejects_noise_flicker_and_allows_pose_transition():
+    sm = StaticSignEventStateMachine(
+        StaticStateMachineOptions(confirm_min_frames=4, confirm_min_ms=200, switch_label_min_ms=180, rearm_settle_ms=80),
+        hand_counts={"A": (1,), "B": (1,)},
+    )
+    sig_a = (0.5, 0.0, 0.0, 0.1, -0.5, 0.12, -0.45, 0.14, -0.40, 0.16, -0.35, 0.18, -0.30)
+    sig_b = (0.5, 0.0, 0.0, 0.25, -1.2, 0.05, -1.4, 0.10, -1.35, 0.15, -1.30, 0.20, -1.25)
+    t = 0
+    for _ in range(5):
+        t += 70
+        sm.update(t, _conf_dec(RecognitionState.CONFIRMED, "A"), detected_hands=1, pose_signature=sig_a)
+    assert sm.state in (StaticEventLifecycleState.CONFIRMED, StaticEventLifecycleState.LOCKED)
+
+    # Single-frame "B" noise glitch must NOT unlock or switch.
+    t += 70
+    dec_noise, ev_noise, st_noise, _ = sm.update(
+        t, _conf_dec(RecognitionState.CONFIRMED, "B"), detected_hands=1, pose_signature=sig_a,
+    )
+    assert ev_noise is None and dec_noise.label == "A" and st_noise is StaticEventLifecycleState.LOCKED
+
+    # Sustained pose shift + B votes cleanly transitions to confirmed B once.
+    emitted_b: list[str] = []
+    for _ in range(10):
+        t += 70
+        _, ev_b, _, _ = sm.update(
+            t, _conf_dec(RecognitionState.CONFIRMED, "B"), detected_hands=1, pose_signature=sig_b,
+        )
+        if ev_b is not None:
+            emitted_b.append(ev_b.label)
+    assert emitted_b == ["B"]

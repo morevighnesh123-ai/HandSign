@@ -15,6 +15,7 @@ import { RealLandmarkCanvas } from './RealLandmarkCanvas';
 import { ConfidenceBadge } from './ConfidenceBadge';
 import type {
   AccentInk,
+  CameraAspectRatio,
   CameraConnectionState,
   CameraSourceMode,
   LandmarkPayload,
@@ -48,9 +49,18 @@ export interface CameraViewfinderProps {
   onToggleMirror: () => void;
   onFullscreen?: () => void;
   onFlipBrowserCamera?: () => void;
+  aspectRatio?: CameraAspectRatio;
+  onChangeAspectRatio?: (ratio: CameraAspectRatio) => void;
   compactToolbar?: boolean;
   fillContainer?: boolean;
 }
+
+const ASPECT_OPTIONS: Array<{ id: CameraAspectRatio; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: '16:9', label: '16:9' },
+  { id: '4:3', label: '4:3' },
+  { id: '1:1', label: '1:1' },
+];
 
 export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   theme,
@@ -75,6 +85,8 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   onToggleMirror,
   onFullscreen,
   onFlipBrowserCamera,
+  aspectRatio = 'auto',
+  onChangeAspectRatio,
   compactToolbar = false,
   fillContainer = false,
 }) => {
@@ -86,6 +98,19 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
     pipelineMetrics && pipelineMetrics.processedFps > 0
       ? pipelineMetrics.processedFps
       : latestPrediction?.fps ?? null;
+
+  const isCustomAspect = aspectRatio !== 'auto';
+  const fitClass = isCustomAspect ? 'object-cover' : 'object-contain';
+  const aspectClass =
+    aspectRatio === '16:9'
+      ? 'aspect-video'
+      : aspectRatio === '4:3'
+      ? 'aspect-[4/3]'
+      : aspectRatio === '1:1'
+      ? 'aspect-square'
+      : fillContainer
+      ? 'w-full h-full'
+      : 'aspect-[4/3] sm:aspect-video';
 
   return (
     <div className={fillContainer ? 'flex-1 min-h-0 w-full h-full flex flex-col gap-2.5' : 'space-y-3'}>
@@ -160,6 +185,31 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
             Mirror
           </button>
 
+          {onChangeAspectRatio && (
+            <div
+              role="group"
+              aria-label="Camera aspect ratio"
+              className={`inline-flex items-center rounded-lg border p-0.5 ${theme.bgInset}`}
+            >
+              {ASPECT_OPTIONS.map((opt) => {
+                const active = aspectRatio === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeAspectRatio(opt.id)}
+                    aria-pressed={active}
+                    className={`px-2 py-1 rounded-md text-[11px] font-mono transition ${
+                      active ? `${accentSoft} font-semibold` : `${theme.textMuted} hover:opacity-90`
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {onFullscreen && (
             <button
               type="button"
@@ -177,40 +227,49 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
       {/* Viewfinder Surface */}
       <div
         className={`relative rounded-xl overflow-hidden bg-[#070709] border border-white/[0.08] flex items-center justify-center ${
-          fillContainer ? 'flex-1 min-h-0 w-full h-full' : 'aspect-[4/3] sm:aspect-video min-h-[210px]'
+          fillContainer ? 'flex-1 min-h-0 w-full h-full' : `${aspectClass} min-h-[210px] w-full`
         }`}
         style={{ backgroundImage: 'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)', backgroundSize: '18px 18px' }}
       >
-        {cameraSource === 'browser' ? (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            className={`w-full h-full object-contain ${isConnected ? 'opacity-100' : 'opacity-0'} ${
-              mirrorCamera ? 'scale-x-[-1]' : ''
-            }`}
-          />
-        ) : hostPreviewUrl && isConnected ? (
-          <img
-            src={hostPreviewUrl}
-            alt="Host PC Webcam stream"
-            className={`w-full h-full object-contain ${mirrorCamera ? 'scale-x-[-1]' : ''}`}
-          />
-        ) : null}
+        <div
+          className={`relative flex items-center justify-center overflow-hidden ${
+            fillContainer && isCustomAspect
+              ? `${aspectClass} h-full max-w-full max-h-full w-auto mx-auto rounded-lg`
+              : 'w-full h-full'
+          }`}
+        >
+          {cameraSource === 'browser' ? (
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`w-full h-full ${fitClass} ${isConnected ? 'opacity-100' : 'opacity-0'} ${
+                mirrorCamera ? 'scale-x-[-1]' : ''
+              }`}
+            />
+          ) : hostPreviewUrl && isConnected ? (
+            <img
+              src={hostPreviewUrl}
+              alt="Host PC Webcam stream"
+              className={`w-full h-full ${fitClass} ${mirrorCamera ? 'scale-x-[-1]' : ''}`}
+            />
+          ) : null}
 
-        {isConnected && (
-          <RealLandmarkCanvas
-            landmarks={latestPrediction?.landmarks || null}
-            visible={showLandmarks}
-            showLinks={showLinks}
-            mirrored={mirrorCamera}
-            accentHex={accent.hexPrimary}
-            frameWidth={latestPrediction?.resolution?.[0]}
-            frameHeight={latestPrediction?.resolution?.[1]}
-            landmarkSubRef={landmarkSubRef}
-          />
-        )}
+          {isConnected && (
+            <RealLandmarkCanvas
+              landmarks={latestPrediction?.landmarks || null}
+              visible={showLandmarks}
+              showLinks={showLinks}
+              mirrored={mirrorCamera}
+              accentHex={accent.hexPrimary}
+              frameWidth={latestPrediction?.resolution?.[0]}
+              frameHeight={latestPrediction?.resolution?.[1]}
+              fitMode={isCustomAspect ? 'cover' : 'contain'}
+              landmarkSubRef={landmarkSubRef}
+            />
+          )}
+        </div>
 
         {/* Top Telemetry HUD */}
         <div className="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
