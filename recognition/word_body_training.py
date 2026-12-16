@@ -192,9 +192,14 @@ def _fit_expert(
     c_reg: float = 1.0,
     weight: float = 1.0,
     balance_power: float = 1.0,
+    quad_scale: float = 0.0,
+    proto_weight: float = 0.0,
+    proto_gamma: float = 2.0,
+    include_other_prototypes: bool = False,
 ) -> ChannelExpert:
     scaler = StandardScaler()
     Z = np.clip(scaler.fit_transform(X), -8.0, 8.0)
+    X_fit = np.hstack([Z, quad_scale * np.minimum(Z * Z, 16.0)]) if quad_scale > 0.0 else Z
     all_classes = (*target_words, "OTHER")
     classes = tuple(c for c in all_classes if c in set(y.tolist()))
     class_indices = np.array([classes.index(label) for label in y], dtype=int)
@@ -202,27 +207,28 @@ def _fit_expert(
         clf = LogisticRegression(
             C=c_reg,
             class_weight="balanced",
-            max_iter=2000,
+            max_iter=3000,
             random_state=52,
         )
-        clf.fit(Z, class_indices)
+        clf.fit(X_fit, class_indices)
     else:
         counts = Counter(y.tolist())
         sw = np.array([1.0 / (counts[label] ** balance_power) for label in y], dtype=float)
         sw *= len(y) / np.sum(sw)
         clf = LogisticRegression(
             C=c_reg,
-            max_iter=2000,
+            max_iter=3000,
             random_state=52,
         )
-        clf.fit(Z, class_indices, sample_weight=sw)
+        clf.fit(X_fit, class_indices, sample_weight=sw)
     coef = np.asarray(clf.coef_, dtype=float)
     intercept = np.asarray(clf.intercept_, dtype=float)
     if len(classes) == 2 and coef.shape[0] == 1:
         coef = np.vstack([-coef[0], coef[0]])
         intercept = np.array([-intercept[0], intercept[0]], dtype=float)
+    proto_labels = (*target_words, "OTHER") if include_other_prototypes else target_words
     prototypes = {
-        label: Z[y == label] for label in target_words if np.any(y == label)
+        label: Z[y == label] for label in proto_labels if np.any(y == label)
     }
     return ChannelExpert(
         name=name,
@@ -234,6 +240,9 @@ def _fit_expert(
         intercept=intercept,
         prototypes=prototypes,
         weight=weight,
+        quad_scale=quad_scale,
+        proto_weight=proto_weight,
+        proto_gamma=proto_gamma,
     )
 
 
@@ -255,6 +264,11 @@ def _fit_candidate(
     word_margin: float = 0.12,
     other_margin: float = 0.08,
     balance_power: float = 1.0,
+    quad_scale: float = 0.0,
+    proto_weight: float = 0.0,
+    proto_gamma: float = 2.0,
+    include_other_prototypes: bool = False,
+    spatial_corroborated: bool = False,
 ) -> BodyAwareWordModel:
     w_hand, w_pair, w_face, w_body = weights
     ha_cols, hp_cols, fa_cols, bo_cols = _schemas_for_feature_set(feature_set)
@@ -278,27 +292,36 @@ def _fit_candidate(
         if (bv := feat.vector_for(bo_cols)) is not None:
             body_rows.append((bv, label))
 
+    expert_kw = dict(
+        target_words=target_words,
+        c_reg=c_reg,
+        balance_power=balance_power,
+        quad_scale=quad_scale,
+        proto_weight=proto_weight,
+        proto_gamma=proto_gamma,
+        include_other_prototypes=include_other_prototypes,
+    )
     hand_active = _fit_expert(
         "hands", ha_cols, np.stack([r[0] for r in active_rows]), np.asarray([r[1] for r in active_rows]),
-        target_words=target_words, c_reg=c_reg, weight=w_hand, balance_power=balance_power,
+        weight=w_hand, **expert_kw,
     )
     hand_pair = None
     if len(pair_rows) >= 6 and len({r[1] for r in pair_rows}) >= 2:
         hand_pair = _fit_expert(
             "hand_pair", hp_cols, np.stack([r[0] for r in pair_rows]), np.asarray([r[1] for r in pair_rows]),
-            target_words=target_words, c_reg=c_reg, weight=w_pair, balance_power=balance_power,
+            weight=w_pair, **expert_kw,
         )
     face_expert = None
     if len(face_rows) >= 8 and len({r[1] for r in face_rows}) >= 2:
         face_expert = _fit_expert(
             "face", fa_cols, np.stack([r[0] for r in face_rows]), np.asarray([r[1] for r in face_rows]),
-            target_words=target_words, c_reg=c_reg, weight=w_face, balance_power=balance_power,
+            weight=w_face, **expert_kw,
         )
     body_expert = None
     if len(body_rows) >= 8 and len({r[1] for r in body_rows}) >= 2:
         body_expert = _fit_expert(
             "body", bo_cols, np.stack([r[0] for r in body_rows]), np.asarray([r[1] for r in body_rows]),
-            target_words=target_words, c_reg=c_reg, weight=w_body, balance_power=balance_power,
+            weight=w_body, **expert_kw,
         )
 
     return BodyAwareWordModel(
@@ -314,12 +337,14 @@ def _fit_candidate(
         word_margin=word_margin,
         other_margin=other_margin,
         min_duration_ms=450,
+        spatial_corroborated=spatial_corroborated,
     )
 
 
-def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) -> BodyAwareWordModel:
+def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict], *, strict_curated: bool = False) -> BodyAwareWordModel:
     """Calibrate per-word confidence floors & OOD ceilings strictly on validation data."""
     target_words = model.labels
+    ood_probe = 2.20 if strict_curated else 99.0
     unfiltered = BodyAwareWordModel(
         labels=target_words,
         hand_active_expert=model.hand_active_expert,
@@ -327,13 +352,14 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
         face_expert=model.face_expert,
         body_expert=model.body_expert,
         min_confidence=dict.fromkeys(target_words, 0.0),
-        max_ood=dict.fromkeys(target_words, 99.0),
+        max_ood=dict.fromkeys(target_words, ood_probe),
         default_min_confidence=0.0,
-        default_max_ood=99.0,
+        default_max_ood=ood_probe,
         word_margin=model.word_margin,
         other_margin=model.other_margin,
         min_duration_ms=model.min_duration_ms,
         min_excursion_palm=model.min_excursion_palm,
+        spatial_corroborated=model.spatial_corroborated,
     )
 
     whole_matches: dict[str, list[tuple[float, float]]] = {w: [] for w in target_words}
@@ -375,18 +401,43 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
 
     multi_class = len(target_words) > 6
     base_floor = (
-        0.54 if multi_class else max(0.50, 0.56 - 0.020 * max(0, len(target_words) - 4))
+        0.50 if strict_curated else
+        (0.54 if multi_class else max(0.50, 0.56 - 0.020 * max(0, len(target_words) - 4)))
     )
     min_conf = {}
     max_ood = {}
     for w in target_words:
-        if multi_class:
+        if multi_class and strict_curated:
+            cap = 0.78
+            cands = sorted({
+                base_floor,
+                0.55,
+                0.60,
+                *(round(c, 4) for c, _ in whole_matches[w] if base_floor <= c <= cap),
+                *(round(min(cap, c + 0.015), 4) for c in other_ceilings[w] if base_floor <= c + 0.015 <= cap),
+                *(round(min(cap, c + 0.01), 4) for c in cross_ceilings[w] if base_floor <= c + 0.01 <= cap),
+            })
+            best_conf = base_floor
+            best_score = (-10**9, -10**9, 0.0)
+            for thr in cands:
+                hits = sum(c >= thr for c, _ in whole_matches[w])
+                other_fp = sum(c >= thr for c in other_ceilings[w])
+                cross_fp = sum(c >= thr for c in cross_ceilings[w])
+                cpref_hits = sum(c >= thr for c, _ in causal_prefix_matches[w])
+                utility = hits - 2.0 * other_fp - 0.30 * cross_fp - 0.35 * cpref_hits
+                key = (round(utility, 6), hits - cpref_hits, -thr)
+                if key > best_score:
+                    best_score = key
+                    best_conf = thr
+            min_conf[w] = round(float(max(base_floor, min(cap, best_conf))), 4)
+        elif multi_class:
             other_ceil = max(other_ceilings[w], default=0.0)
-            hard_floor = max(base_floor, other_ceil + 0.03 if other_ceilings[w] else base_floor)
+            cap = 0.92 if other_ceilings[w] else 0.84
+            hard_floor = min(cap, max(base_floor, other_ceil + 0.03 if other_ceilings[w] else base_floor))
             cands = sorted({
                 hard_floor,
-                *(round(c, 4) for c, _ in whole_matches[w] if c >= hard_floor),
-                *(round(c + 0.01, 4) for c in cross_ceilings[w] if c + 0.01 >= hard_floor),
+                *(round(c, 4) for c, _ in whole_matches[w] if hard_floor <= c <= cap),
+                *(round(c + 0.01, 4) for c in cross_ceilings[w] if hard_floor <= c + 0.01 <= cap),
             })
             best_conf = hard_floor
             best_score = (-10**9, -10**9, -10**9, 0.0)
@@ -395,11 +446,10 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
                 other_fp = sum(c >= thr for c in other_ceilings[w])
                 cross_fp = sum(c >= thr for c in cross_ceilings[w])
                 cpref_hits = sum(c >= thr for c, _ in causal_prefix_matches[w])
-                key = (-other_fp, hits - cpref_hits - 0.5 * cross_fp, hits, -thr)
+                key = (-other_fp, hits - cpref_hits - 0.50 * cross_fp, hits, -thr)
                 if key > best_score:
                     best_score = key
                     best_conf = thr
-            cap = 0.92 if other_ceilings[w] else 0.84
             min_conf[w] = round(float(max(hard_floor, min(cap, best_conf))), 4)
         else:
             ceiling = max(false_ceilings[w], default=0.32)
@@ -429,7 +479,10 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
                 min_conf[w] = round(float(max(base_floor, best_conf)), 4)
 
         valid_oods = [o for c, o in whole_matches[w] if c >= min_conf[w]]
-        max_ood[w] = round(float(max(1.45, min(2.4, (max(valid_oods) + 0.55) if valid_oods else 1.8))), 4)
+        if strict_curated:
+            max_ood[w] = round(float(max(2.00, min(2.35, (max(valid_oods) + 0.65) if valid_oods else 2.00))), 4)
+        else:
+            max_ood[w] = round(float(max(1.45, min(2.4, (max(valid_oods) + 0.55) if valid_oods else 1.8))), 4)
 
     return BodyAwareWordModel(
         labels=model.labels,
@@ -439,12 +492,13 @@ def _calibrate_on_validation(model: BodyAwareWordModel, val_trials: list[dict]) 
         body_expert=model.body_expert,
         min_confidence=min_conf,
         max_ood=max_ood,
-        default_min_confidence=0.55,
-        default_max_ood=2.8,
+        default_min_confidence=base_floor if strict_curated else 0.55,
+        default_max_ood=2.20 if strict_curated else 2.8,
         word_margin=model.word_margin,
         other_margin=model.other_margin,
         min_duration_ms=model.min_duration_ms,
         min_excursion_palm=model.min_excursion_palm,
+        spatial_corroborated=model.spatial_corroborated,
     )
 
 
@@ -724,6 +778,20 @@ def _benchmark_media(entries_and_reviews, model: BodyAwareWordModel, dataset: Pa
     }
 
 
+def _augment_training_live_windows(train_trials: list[dict]) -> list[dict]:
+    """Append distinct causal live-segment windows from training videos without touching validation/test."""
+    augmented = list(train_trials)
+    for t in train_trials:
+        iso = t["isolated_features"]
+        seen_spans = {(iso.start_ms, iso.end_ms)} if iso is not None else set()
+        for start_ms, end_ms, _boundary, live_feat in t["live_windows"]:
+            if (start_ms, end_ms) in seen_spans:
+                continue
+            seen_spans.add((start_ms, end_ms))
+            augmented.append({**t, "isolated_features": live_feat})
+    return augmented
+
+
 def train_body_words(
     dataset: Path = EXPANDED_DATASET,
     parent: Path = DEFAULT_WORD_DATASET,
@@ -739,6 +807,7 @@ def train_body_words(
     publisher_baseline: bool = False,
     validation_only: bool = False,
     benchmark_media: bool = False,
+    curated_v4_grid: bool = False,
 ) -> dict:
     if not validation_only and (output.exists() or output.is_symlink()):
         raise FileExistsError(f"Choose a new output directory: {output}.")
@@ -750,10 +819,11 @@ def train_body_words(
     )
 
     train_trials = [
-        _extract_trial(e, r, dataset, holistic_cache, include_replay=False,
+        _extract_trial(e, r, dataset, holistic_cache, include_replay=curated_v4_grid,
                        target_words=target_words, label_promotions=label_promotions)
         for e, r in partitions["training"]
     ]
+    fit_trials = _augment_training_live_windows(train_trials) if curated_v4_grid else train_trials
     val_trials = [
         _extract_trial(e, r, dataset, holistic_cache, include_replay=True,
                        target_words=target_words, label_promotions=label_promotions)
@@ -767,9 +837,18 @@ def train_body_words(
 
     # Hyperparameter & weight selection strictly on validation (never touching testing).
     candidates = []
-    if len(target_words) > 6:
+    if curated_v4_grid:
         grid = [
-            (c_reg, weights, wm, om, bp)
+            (c_reg, weights, wm, om, bp, q_scale, 1.5, 2.0)
+            for q_scale, c_vals in ((0.0, (0.22, 0.30)), (0.15, (0.20,)), (0.20, (0.20,)), (0.25, (0.18,)))
+            for c_reg in c_vals
+            for bp in (0.85,)
+            for weights in ((1.0, 0.9, 1.1, 1.1), (1.0, 1.0, 1.3, 1.2))
+            for wm, om in ((0.06, 0.06), (0.06, 0.08))
+        ]
+    elif len(target_words) > 6:
+        grid = [
+            (c_reg, weights, wm, om, bp, 0.0, 0.0, 2.0)
             for c_reg in (0.5, 1.0, 2.0)
             for weights in ((1.0, 0.9, 1.1, 1.1), (1.0, 1.1, 1.3, 1.3))
             for wm in (0.10, 0.12)
@@ -778,16 +857,18 @@ def train_body_words(
         ]
     else:
         grid = [
-            (c_reg, weights, 0.12, 0.08, 1.0)
+            (c_reg, weights, 0.12, 0.08, 1.0, 0.0, 0.0, 2.0)
             for c_reg in (0.25, 0.5, 1.0, 2.0)
             for weights in ((1.0, 0.9, 1.1, 1.1), (1.0, 1.1, 1.3, 1.3), (0.8, 1.0, 1.2, 1.2), (1.0, 1.0, 1.4, 1.2))
         ]
-    for c_reg, weights, wm, om, bp in grid:
+    for c_reg, weights, wm, om, bp, q_scale, pw, pg in grid:
         raw = _fit_candidate(
-            train_trials, target_words=target_words, feature_set=feature_set,
+            fit_trials, target_words=target_words, feature_set=feature_set,
             c_reg=c_reg, weights=weights, word_margin=wm, other_margin=om, balance_power=bp,
+            quad_scale=q_scale, proto_weight=pw, proto_gamma=pg,
+            include_other_prototypes=curated_v4_grid, spatial_corroborated=curated_v4_grid,
         )
-        calibrated = _calibrate_on_validation(raw, val_trials)
+        calibrated = _calibrate_on_validation(raw, val_trials, strict_curated=curated_v4_grid)
         val_iso = _evaluate_body_model(calibrated, val_trials, stream=False)
         val_live = _evaluate_body_model(calibrated, val_trials, stream=True)
         val_pref = _evaluate_prefixes(calibrated, val_trials)
@@ -796,11 +877,14 @@ def train_body_words(
         macro_live = val_live["macro_f1"] if len(target_words) > 6 else sum(v["accuracy"] for v in val_live["per_word"].values()) / len(target_words)
         causal_pref_rate = val_pref["causal_live_accepted"] / max(1, val_pref["total_targets"])
         iso_pref_rate = val_pref["isolated_accepted"] / max(1, val_pref["total_targets"])
-        score = (-false_accepts, 2.0 * macro_live + macro_iso - 2.0 * causal_pref_rate, -causal_pref_rate, -iso_pref_rate, -c_reg)
-        candidates.append((score, (c_reg, weights, wm, om, bp), calibrated, val_iso, val_live, val_pref))
+        if curated_v4_grid:
+            score = (-max(0, false_accepts - 8), macro_live + macro_iso, -false_accepts, val_live["target_correct"] + val_iso["target_correct"], -c_reg)
+        else:
+            score = (-false_accepts, 2.0 * macro_live + macro_iso - 2.0 * causal_pref_rate, -causal_pref_rate, -iso_pref_rate, -c_reg)
+        candidates.append((score, (c_reg, weights, wm, om, bp, q_scale, pw, pg), calibrated, val_iso, val_live, val_pref))
 
     best = max(candidates, key=lambda item: item[0])
-    _, (best_c, best_weights, best_wm, best_om, best_bp), model, val_iso, val_live, val_pref = best
+    _, (best_c, best_weights, best_wm, best_om, best_bp, best_qs, best_pw, best_pg), model, val_iso, val_live, val_pref = best
 
     report = {
         "dataset": str(dataset),
@@ -815,6 +899,7 @@ def train_body_words(
         "selected_hyperparameters": {
             "C": best_c, "weights": best_weights,
             "word_margin": best_wm, "other_margin": best_om, "balance_power": best_bp,
+            "quad_scale": best_qs, "proto_weight": best_pw, "proto_gamma": best_pg,
         },
         "coverage": {
             "training": _coverage_summary(train_trials),
@@ -954,6 +1039,7 @@ if __name__ == "__main__":
     cli.add_argument("--publisher-baseline", action="store_true")
     cli.add_argument("--validation-only", action="store_true")
     cli.add_argument("--benchmark-media", action="store_true")
+    cli.add_argument("--curated-v4", action="store_true")
     args = cli.parse_args()
     promotions = (
         dict(_parse_promotion(item) for item in args.promote)
@@ -973,6 +1059,7 @@ if __name__ == "__main__":
         publisher_baseline=args.publisher_baseline,
         validation_only=args.validation_only,
         benchmark_media=args.benchmark_media,
+        curated_v4_grid=args.curated_v4,
     )
     print("Selected:", result["selected_hyperparameters"])
     for key in ("validation_isolated", "validation_live_replay", "testing_isolated", "testing_live_replay"):

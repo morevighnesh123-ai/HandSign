@@ -354,6 +354,17 @@ $bodyRun = Get-Date -Format yyyyMMdd-HHmmss
 .\.venv\Scripts\python.exe -B -m recognition.word_body_audit --time-replay --output ".\.cache\word_body_audit\run-$bodyRun.json"
 ~~~
 
+### Curated 15-word dataset expansion & `word_signs_body_v4` candidate
+
+To strengthen the existing 15 Word Mode classes without adding new words (`HELLO`, `THANK YOU`, `HELP`, `SORRY`, `GOOD MORNING`, `WELCOME`, `FAMILY`, `STUDENT`, `SCHOOL`, `WORK`, `NAME`, `FOOD`, `DRINK`, `YESTERDAY`, `NIGHT`), `dataset/word_curated_v3.py` adds verified public clips and hard `OTHER` controls onto `expanded_v2` (1,079 total videos: 682 training / 198 validation / 199 testing across 35 unique signer IDs and 187 recording groups):
+
+- **INCLUDE** (`Zenodo 4010759`, `CC-BY-4.0`): `Jobs/85. Student` (14) and `Days_and_Time/75. Yesterday` (14), burst-grouped by session.
+- **Amrita SLR** (`CC-BY-4.0`): 158 non-duplicate `OTHER` controls (`afternoon`, `angry`, `evening`, `nose`, `sleep`, `study`, `teacher`, `teeth`, `hand`, `write`) plus non-15 `expanded_v2` words mapped to `OTHER`.
+- **Omkar Indian Words Sign Videos** (`kaggle: omkarshaniltarve/indian-words-sign-videos`, `ODC-By-1.0`): 28 visually verified equivalents (`FOOD`, `HELLO_HI`, `HELP`, `THANK`, `WELCOME`) pinned strictly to `training`.
+- **Biswajit ISL Video Sentences** (`kaggle: biswajit002/isl-video-sentences-dataset-for-recognition`, `MIT`): 49 unique 1-hand `Thank You` clips plus 75 `yes`/`no`/`Congratulations` `OTHER` controls split by volunteer signer.
+
+`word_signs_body_v3` remains the default production model (`default_body_word_model()`), while `word_signs_body_v4` can be launched explicitly for evaluation via `--live-word-model .\model\trained\word_signs_body_v4`.
+
 ## Record and recognize J and Z
 
 Close HandSign's camera before recording. Use a pseudonymous signer ID and the reference to your private consent note. The examples use `p01` and `self-p01` as placeholders. Use a fresh session ID for each sitting.

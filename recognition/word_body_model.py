@@ -53,11 +53,15 @@ class ChannelExpert:
     intercept: NDArray[np.float64]
     prototypes: dict[str, NDArray[np.float64]]  # label -> (n_proto, n_features) in z-space
     weight: float = 1.0
+    quad_scale: float = 0.0
+    proto_weight: float = 0.0
+    proto_gamma: float = 2.0
 
     def __post_init__(self) -> None:
         if len(self.mean) != len(self.feature_names) or len(self.scale) != len(self.feature_names):
             raise ValueError(f"Channel {self.name} scaler dimensions mismatch.")
-        if self.coef.shape != (len(self.classes), len(self.feature_names)) or self.intercept.shape != (len(self.classes),):
+        expected_cols = len(self.feature_names) * (2 if self.quad_scale > 0.0 else 1)
+        if self.coef.shape != (len(self.classes), expected_cols) or self.intercept.shape != (len(self.classes),):
             raise ValueError(f"Channel {self.name} linear weights shape mismatch.")
         if not (np.isfinite(self.mean).all() and np.isfinite(self.scale).all()
                 and np.isfinite(self.coef).all() and np.isfinite(self.intercept).all()):
@@ -70,7 +74,18 @@ class ChannelExpert:
     def evaluate(self, vector: NDArray[np.float64], target_classes: tuple[str, ...]) -> tuple[dict[str, float], dict[str, float]]:
         """Return `(log_probs, ood_rms_distances)` mapped over `target_classes`."""
         z = self.standardize(vector)
-        logits = self.coef @ z + self.intercept
+        x_in = np.concatenate([z, self.quad_scale * np.minimum(z * z, 16.0)]) if self.quad_scale > 0.0 else z
+        logits = self.coef @ x_in + self.intercept
+        if self.proto_weight > 0.0:
+            proto_scores = np.empty(len(self.classes), dtype=float)
+            for idx, c in enumerate(self.classes):
+                protos = self.prototypes.get(c)
+                if protos is not None and len(protos):
+                    diffs = protos - z[None, :]
+                    proto_scores[idx] = -self.proto_gamma * float(np.min(np.mean(diffs * diffs, axis=1)))
+                else:
+                    proto_scores[idx] = -self.proto_gamma * 2.5
+            logits = logits + self.proto_weight * proto_scores
         log_probs_vec = _log_softmax(logits)
         class_idx = {c: i for i, c in enumerate(self.classes)}
         floor_log = float(np.min(log_probs_vec)) - 1.5
@@ -85,7 +100,7 @@ class ChannelExpert:
         return log_probs, ood
 
     def document(self) -> dict:
-        return {
+        doc = {
             "name": self.name,
             "feature_names": list(self.feature_names),
             "classes": list(self.classes),
@@ -96,6 +111,12 @@ class ChannelExpert:
             "prototypes": {k: v.tolist() for k, v in self.prototypes.items()},
             "weight": self.weight,
         }
+        if self.quad_scale > 0.0:
+            doc["quad_scale"] = self.quad_scale
+        if self.proto_weight > 0.0:
+            doc["proto_weight"] = self.proto_weight
+            doc["proto_gamma"] = self.proto_gamma
+        return doc
 
     @classmethod
     def from_document(cls, doc: dict) -> "ChannelExpert":
@@ -109,6 +130,9 @@ class ChannelExpert:
             intercept=np.asarray(doc["intercept"], dtype=float),
             prototypes={k: np.asarray(v, dtype=float) for k, v in doc["prototypes"].items()},
             weight=float(doc.get("weight", 1.0)),
+            quad_scale=float(doc.get("quad_scale", 0.0)),
+            proto_weight=float(doc.get("proto_weight", 0.0)),
+            proto_gamma=float(doc.get("proto_gamma", 2.0)),
         )
 
 
@@ -149,6 +173,7 @@ class BodyAwareWordModel:
         other_margin: float = 0.08,
         min_duration_ms: int = 360,
         min_excursion_palm: float = 0.18,
+        spatial_corroborated: bool = False,
     ) -> None:
         if (len(labels) < 2 or len(set(labels)) != len(labels)
                 or any(not str(lbl).strip() or lbl in WORD_CONTROLS for lbl in labels)):
@@ -168,6 +193,7 @@ class BodyAwareWordModel:
         self.other_margin = float(other_margin)
         self.min_duration_ms = int(min_duration_ms)
         self.min_excursion_palm = float(min_excursion_palm)
+        self.spatial_corroborated = bool(spatial_corroborated)
         self.distance_limit = 1.0  # compatibility attribute for shared reporting helpers
 
     @property
@@ -267,28 +293,54 @@ class BodyAwareWordModel:
         hands_prob = channel_probs["hands"].get(best, 0.0)
         pair_prob = channel_probs.get("hand_pair", {}).get(best, 0.0)
         kinematic_best = max(hands_prob, pair_prob)
+        top_hw = max(self.labels, key=lambda c: channel_probs["hands"].get(c, 0.0))
+        top_hw_prob = channel_probs["hands"].get(top_hw, 0.0)
+        top_f_word = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0)) if "face" in channel_probs else None
+        top_b_word = max(self.labels, key=lambda c: channel_probs["body"].get(c, 0.0)) if "body" in channel_probs else None
+        spatial_ok = (
+            self.spatial_corroborated
+            and "face" in channel_probs
+            and "body" in channel_probs
+            and top_f_word == best
+            and top_b_word == best
+            and channel_probs["face"].get(best, 0.0) >= 0.45
+            and channel_probs["body"].get(best, 0.0) >= 0.45
+            and channel_ood.get("hands", {}).get(best, float("inf")) <= 1.25
+            and channel_probs["hands"].get("OTHER", 0.0) < 0.55
+            and kinematic_best >= 0.02
+            and not (top_hw == "OTHER" and top_hw_prob >= 0.45)
+        )
         disagreement = False
         if "hand_pair" in channel_probs:
-            if kinematic_best < 0.26 or (hands_prob < 0.06 and pair_prob < 0.65):
+            if (kinematic_best < (0.24 if self.spatial_corroborated else 0.26)
+                    or (hands_prob < 0.06 and pair_prob < 0.65)) and not spatial_ok:
                 disagreement = True
-        elif hands_prob < 0.22:
+        elif hands_prob < (0.18 if self.spatial_corroborated else 0.22) and not spatial_ok:
             disagreement = True
         if len(active_experts) <= 2 and kinematic_best < 0.24:
             disagreement = True
 
         body_confirms = False
+        hands_strongly_confirms = (
+            self.spatial_corroborated
+            and top_hw == best
+            and kinematic_best >= 0.75
+            and channel_probs["hands"].get("OTHER", 0.0) < 0.25
+        )
         if "body" in channel_probs:
             top_body = max(self.labels, key=lambda c: channel_probs["body"].get(c, 0.0))
             body_confirms = top_body == best and channel_probs["body"].get(best, 0.0) >= 0.40
-            if channel_probs["body"].get("OTHER", 0.0) > 0.80 and channel_probs["body"].get(best, 0.0) < 0.08:
+            if (not hands_strongly_confirms and channel_probs["body"].get("OTHER", 0.0) > 0.80
+                    and channel_probs["body"].get(best, 0.0) < 0.08):
                 disagreement = True
         if "face" in channel_probs:
             top_face = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0))
-            if (not body_confirms and top_face != best
+            if (not body_confirms and not hands_strongly_confirms and top_face != best
                     and channel_probs["face"].get(top_face, 0.0) > 0.68
                     and channel_probs["face"].get(best, 0.0) < 0.12):
                 disagreement = True
-            if channel_probs["face"].get("OTHER", 0.0) > 0.80 and channel_probs["face"].get(best, 0.0) < 0.08:
+            if (not hands_strongly_confirms and channel_probs["face"].get("OTHER", 0.0) > 0.80
+                    and channel_probs["face"].get(best, 0.0) < 0.08):
                 disagreement = True
         if "face" in channel_probs and "body" in channel_probs:
             top_f = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0))
@@ -326,7 +378,7 @@ class BodyAwareWordModel:
         )
 
     def document(self) -> dict:
-        return {
+        doc = {
             "version": BODY_MODEL_VERSION,
             "task": BODY_MODEL_TASK,
             "profile": self.profile,
@@ -344,6 +396,9 @@ class BodyAwareWordModel:
             "min_duration_ms": self.min_duration_ms,
             "min_excursion_palm": self.min_excursion_palm,
         }
+        if self.spatial_corroborated:
+            doc["spatial_corroborated"] = True
+        return doc
 
     @classmethod
     def from_document(cls, doc: dict) -> "BodyAwareWordModel":
@@ -366,6 +421,7 @@ class BodyAwareWordModel:
             other_margin=float(doc.get("other_margin", 0.08)),
             min_duration_ms=int(doc.get("min_duration_ms", 360)),
             min_excursion_palm=float(doc.get("min_excursion_palm", 0.18)),
+            spatial_corroborated=bool(doc.get("spatial_corroborated", False)),
         )
 
     @classmethod
