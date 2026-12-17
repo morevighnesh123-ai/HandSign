@@ -41,7 +41,16 @@ from recognition.live_models import (
     load_alphabet_model,
 )
 from recognition.pose_rejection import MIN_VOTE_MARGIN, rejection_reason, vote_margin
-from recognition.sign_events import DYNAMIC_LETTERS, LIVE_EVIDENCE_HAND_COUNTS, LiveSignStabilizer, StabilizationOptions
+from recognition.sign_events import (
+    DYNAMIC_LETTERS,
+    LIVE_EVIDENCE_HAND_COUNTS,
+    LiveSignStabilizer,
+    StabilizationOptions,
+    StaticEventLifecycleState,
+    StaticSignEventStateMachine,
+    StaticStateMachineOptions,
+    hand_pose_signature,
+)
 from recognition.static_features import TWO_HAND_COLUMNS
 from recognition.video_analysis import (
     AnalysisCancelled,
@@ -181,13 +190,15 @@ def analyze_hybrid_video(
     )
     extractor = FeatureExtractor()
     temp_tracker = TemporalHybridTracker()
-    stabilizer = LiveSignStabilizer(stabilization, hand_counts=LIVE_EVIDENCE_HAND_COUNTS)
-    accumulator = TemporalConfidenceAccumulator()
+    static_sm = StaticSignEventStateMachine(
+        StaticStateMachineOptions(complete_on_lower=True),
+        hand_counts={str(d): (1,) for d in range(10)} if resolved_route is VideoAnalysisRoute.NUMBERS else LIVE_EVIDENCE_HAND_COUNTS,
+    ) if resolved_route in (VideoAnalysisRoute.ALPHABET, VideoAnalysisRoute.NUMBERS) else None
     motion_seg = MotionSegmenter() if resolved_route is VideoAnalysisRoute.ALPHABET and models.get("dynamic") else None
     word_seg = WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=True) if resolved_route is VideoAnalysisRoute.WORD else None
     holistic_window: list[tuple[int, tuple, object, object, bool]] = []
+    last_aspect = 0.75
 
-    tentative_spans: list[tuple[str, int, int, float, tuple[str, ...], str]] = []
     tentative_cur: dict | None = None
 
     def flush_tentative() -> None:
@@ -210,6 +221,48 @@ def analyze_hybrid_video(
                 ))
             tentative_cur = None
 
+    def _emit_word_clip(clip) -> None:
+        word_model = models["word"]
+        if isinstance(word_model, BodyAwareWordModel):
+            bfeat = extract_body_aware_features(
+                holistic_window, aspect=last_aspect, start_ms=clip.start_ms, end_ms=clip.end_ms,
+            )
+            wdec = word_model.predict_features(bfeat)
+            probs = {wdec.candidate: wdec.confidence or 0.0} if wdec.candidate else None
+            if probs and wdec.runner_up and wdec.runner_up_distance is not None:
+                probs[wdec.runner_up] = max(0.0, 1.0 - wdec.runner_up_distance)
+            hard = None if wdec.reason == "recognized" else (
+                "word_control_match" if wdec.reason == "word_control_match"
+                else "ambiguous_model_vote" if wdec.reason in ("word_ambiguous", "word_modality_disagreement")
+                else wdec.reason
+            )
+            floor = word_model.min_confidence.get(wdec.candidate, 0.55) if wdec.candidate else 0.55
+            cdec = classify_confidence_state(probs, profile=DEFAULT_WORD_PROFILE, confirm_override=floor, hard_rejection=hard)
+            mods = tuple(wdec.modalities_used) or ("hands",)
+        else:
+            wdec = word_model.predict(clip)
+            conf, _ = distance_to_confidence(wdec.distance, word_model.distance_limit, wdec.runner_up_distance)
+            probs = {wdec.candidate: conf} if wdec.candidate else None
+            cdec = classify_confidence_state(probs, profile=DEFAULT_WORD_PROFILE, hard_rejection=None if wdec.reason == "recognized" else wdec.reason)
+            mods = ("hands",)
+        if cdec.state is RecognitionState.CONFIRMED and cdec.label is not None:
+            if word_seg is not None and word_seg.boundary == "held_after_motion":
+                word_seg.confirm_end_hold()
+            confirmed_seq.append(cdec.label)
+            events.append(HybridVideoEvent(
+                label=cdec.label, candidate=cdec.label, state=RecognitionState.CONFIRMED,
+                confidence=cdec.confidence, start_ms=clip.start_ms, end_ms=clip.end_ms,
+                duration_ms=clip.end_ms - clip.start_ms, modalities_used=mods,
+                reason="confirmed", source_kind="word",
+            ))
+        elif cdec.state is RecognitionState.TENTATIVE and cdec.candidate is not None:
+            events.append(HybridVideoEvent(
+                label=None, candidate=cdec.candidate, state=RecognitionState.TENTATIVE,
+                confidence=cdec.confidence, start_ms=clip.start_ms, end_ms=clip.end_ms,
+                duration_ms=clip.end_ms - clip.start_ms, modalities_used=mods,
+                reason=cdec.reason, source_kind="word",
+            ))
+
     try:
         stream = frame_stream(source, on_frame_count=set_total) if on_progress is not None else frame_stream(source)
         with closing(stream) as frames:
@@ -225,6 +278,7 @@ def analyze_hybrid_video(
                 t0 = perf_counter()
                 h, w = frame.bgr.shape[:2]
                 aspect = h / w
+                last_aspect = aspect
                 obs = active_tracker.observe(frame.bgr, ts)
                 frames_with_hands += bool(obs.hands)
                 frames_with_body += obs.upper_body is not None
@@ -237,53 +291,15 @@ def analyze_hybrid_video(
                 )
 
                 if resolved_route is VideoAnalysisRoute.WORD:
-                    word_model = models["word"]
                     holistic_window.append((ts, obs.hands, obs.face, obs.upper_body, True))
                     if len(holistic_window) > 360:
                         holistic_window.pop(0)
-                    clip = word_seg.update(ts, obs.hands, aspect=aspect, valid=True)
+                    clip = word_seg.update(ts, obs.hands, aspect=aspect, valid=True, upper_body=obs.upper_body)
                     if clip is not None:
-                        if isinstance(word_model, BodyAwareWordModel):
-                            bfeat = extract_body_aware_features(
-                                holistic_window, aspect=aspect, start_ms=clip.start_ms, end_ms=clip.end_ms,
-                            )
-                            wdec = word_model.predict_features(bfeat)
-                            probs = {wdec.candidate: wdec.confidence or 0.0} if wdec.candidate else None
-                            if probs and wdec.runner_up and wdec.runner_up_distance is not None:
-                                probs[wdec.runner_up] = max(0.0, 1.0 - wdec.runner_up_distance)
-                            hard = None if wdec.reason == "recognized" else (
-                                "word_control_match" if wdec.reason == "word_control_match"
-                                else "ambiguous_model_vote" if wdec.reason in ("word_ambiguous", "word_modality_disagreement")
-                                else wdec.reason
-                            )
-                            floor = word_model.min_confidence.get(wdec.candidate, 0.55) if wdec.candidate else 0.55
-                            cdec = classify_confidence_state(probs, profile=DEFAULT_WORD_PROFILE, confirm_override=floor, hard_rejection=hard)
-                            mods = tuple(wdec.modalities_used) or hybrid.modalities_used
-                        else:
-                            wdec = word_model.predict(clip)
-                            conf, _ = distance_to_confidence(wdec.distance, word_model.distance_limit, wdec.runner_up_distance)
-                            probs = {wdec.candidate: conf} if wdec.candidate else None
-                            cdec = classify_confidence_state(probs, profile=DEFAULT_WORD_PROFILE, hard_rejection=None if wdec.reason == "recognized" else wdec.reason)
-                            mods = hybrid.modalities_used
-                        if cdec.state is RecognitionState.CONFIRMED and cdec.label is not None:
-                            if word_seg.boundary == "held_after_motion":
-                                word_seg.confirm_end_hold()
-                            confirmed_seq.append(cdec.label)
-                            events.append(HybridVideoEvent(
-                                label=cdec.label, candidate=cdec.label, state=RecognitionState.CONFIRMED,
-                                confidence=cdec.confidence, start_ms=clip.start_ms, end_ms=clip.end_ms,
-                                duration_ms=clip.end_ms - clip.start_ms, modalities_used=mods,
-                                reason="confirmed", source_kind="word",
-                            ))
-                        elif cdec.state is RecognitionState.TENTATIVE and cdec.candidate is not None:
-                            events.append(HybridVideoEvent(
-                                label=None, candidate=cdec.candidate, state=RecognitionState.TENTATIVE,
-                                confidence=cdec.confidence, start_ms=clip.start_ms, end_ms=clip.end_ms,
-                                duration_ms=clip.end_ms - clip.start_ms, modalities_used=mods,
-                                reason=cdec.reason, source_kind="word",
-                            ))
+                        _emit_word_clip(clip)
                 else:
-                    # Static Alphabet / Numbers + Dynamic J/Z when in Alphabet route
+                    # Static Alphabet / Numbers + Dynamic J/Z when in Alphabet route (completion-based)
+                    dyn_active = bool(motion_seg is not None and motion_seg.in_progress)
                     if motion_seg is not None:
                         motion = motion_seg.update(ts, obs.hands, aspect=aspect)
                         if motion is not None:
@@ -299,6 +315,8 @@ def analyze_hybrid_video(
                             )
                             if cdec.state is RecognitionState.CONFIRMED and cdec.label is not None:
                                 flush_tentative()
+                                if static_sm is not None:
+                                    static_sm.force_rearm(ts)
                                 confirmed_seq.append(cdec.label)
                                 events.append(HybridVideoEvent(
                                     label=cdec.label, candidate=cdec.label, state=RecognitionState.CONFIRMED,
@@ -314,6 +332,7 @@ def analyze_hybrid_video(
                                     reason=cdec.reason, source_kind="dynamic_jz",
                                 ))
 
+                    usable_hands = tuple(h for h in obs.hands if h.observation.is_complete())
                     if hybrid.hands is not None:
                         clf = models["alphabet"] if resolved_route is VideoAnalysisRoute.ALPHABET else models["numbers"]
                         vote = clf.predict(TWO_HAND_COLUMNS, hybrid.hands.static_vector)
@@ -324,63 +343,81 @@ def analyze_hybrid_video(
                             floor = LETTERS_ONLY_SCORE_FLOORS.get(
                                 vote.label, ALPHABET_SCORE_FLOORS.get(vote.label, ALPHABET_MIN_MODEL_SCORE),
                             )
-                            cdec = classify_confidence_state(
+                            raw_dec = classify_confidence_state(
                                 vote.probabilities, profile=DEFAULT_STATIC_ALPHABET_PROFILE,
                                 confirm_override=floor, hard_rejection=rej,
                             )
                         else:
                             rej, _ = rejection_reason(ff, vote)
-                            cdec = classify_confidence_state(
+                            raw_dec = classify_confidence_state(
                                 vote.probabilities, profile=DEFAULT_NUMBER_PROFILE, hard_rejection=rej,
                             )
+                    else:
+                        raw_dec = classify_confidence_state(None, profile=DEFAULT_STATIC_ALPHABET_PROFILE, hard_rejection="no_hands")
 
-                        cdec_acc, promoted_ev = accumulator.update(ts, cdec, detected_hands=len(obs.hands))
-                        fp = FramePrediction(
-                            frame_index=frame.index, timestamp_ms=ts, end_timestamp_ms=frame.end_timestamp_ms,
-                            source_pts=frame.source_pts,
-                            time_base=[frame.time_base.numerator, frame.time_base.denominator] if frame.time_base else None,
-                            timestamp_source=frame.timestamp_source,
-                            detected_hands=len(obs.hands),
-                            raw_model_label=vote.label,
-                            model_score=round(cdec_acc.confidence or 0.0, 4),
-                            predicted_label=cdec_acc.label if cdec_acc.state is RecognitionState.CONFIRMED else None,
-                            status="predicted" if cdec_acc.state is RecognitionState.CONFIRMED else cdec_acc.reason,
-                        )
-                        stab_ev = stabilizer.update(fp)
-                        accepted_ev = promoted_ev or stab_ev
-                        if accepted_ev is not None:
-                            flush_tentative()
-                            confirmed_seq.append(accepted_ev.label)
-                            events.append(HybridVideoEvent(
-                                label=accepted_ev.label, candidate=accepted_ev.label, state=RecognitionState.CONFIRMED,
-                                confidence=accepted_ev.average_model_score, start_ms=accepted_ev.start_ms,
-                                end_ms=accepted_ev.end_ms, duration_ms=accepted_ev.duration_ms,
-                                modalities_used=hybrid.modalities_used, reason=cdec_acc.reason, source_kind="static",
-                            ))
-                        elif cdec_acc.state is RecognitionState.TENTATIVE and cdec_acc.candidate is not None:
-                            if tentative_cur is not None and tentative_cur["candidate"] == cdec_acc.candidate and ts - tentative_cur["end_ms"] <= 220:
-                                tentative_cur["end_ms"] = frame.end_timestamp_ms or ts
-                                tentative_cur["count"] += 1
-                                tentative_cur["conf_sum"] += cdec_acc.confidence or 0.0
-                            else:
-                                flush_tentative()
-                                tentative_cur = {
-                                    "candidate": cdec_acc.candidate,
-                                    "start_ms": ts,
-                                    "end_ms": frame.end_timestamp_ms or ts,
-                                    "count": 1,
-                                    "conf_sum": cdec_acc.confidence or 0.0,
-                                    "modalities": hybrid.modalities_used,
-                                    "reason": cdec_acc.reason,
-                                    "kind": "static",
-                                }
+                    assert static_sm is not None
+                    cdec_sm, accepted_ev, sm_state, _ = static_sm.update(
+                        ts,
+                        raw_dec,
+                        detected_hands=len(usable_hands),
+                        pose_signature=hand_pose_signature(usable_hands, aspect) if usable_hands else None,
+                        suppress_confirm=dyn_active,
+                        hands=usable_hands,
+                        upper_body=obs.upper_body,
+                        aspect=aspect,
+                    )
+                    if accepted_ev is not None:
+                        flush_tentative()
+                        confirmed_seq.append(accepted_ev.label)
+                        events.append(HybridVideoEvent(
+                            label=accepted_ev.label, candidate=accepted_ev.label, state=RecognitionState.CONFIRMED,
+                            confidence=accepted_ev.average_model_score, start_ms=accepted_ev.start_ms,
+                            end_ms=accepted_ev.end_ms, duration_ms=accepted_ev.duration_ms,
+                            modalities_used=hybrid.modalities_used, reason=cdec_sm.reason, source_kind="static",
+                        ))
+                    elif sm_state in (StaticEventLifecycleState.CANDIDATE, StaticEventLifecycleState.SIGNING, StaticEventLifecycleState.FINALIZING) and cdec_sm.candidate:
+                        if tentative_cur is not None and tentative_cur["candidate"] == cdec_sm.candidate and ts - tentative_cur["end_ms"] <= 260:
+                            tentative_cur["end_ms"] = frame.end_timestamp_ms or ts
+                            tentative_cur["count"] += 1
+                            tentative_cur["conf_sum"] += cdec_sm.confidence or 0.0
                         else:
                             flush_tentative()
+                            tentative_cur = {
+                                "candidate": cdec_sm.candidate,
+                                "start_ms": ts,
+                                "end_ms": frame.end_timestamp_ms or ts,
+                                "count": 1,
+                                "conf_sum": cdec_sm.confidence or 0.0,
+                                "modalities": hybrid.modalities_used,
+                                "reason": cdec_sm.reason,
+                                "kind": "static",
+                            }
+                    elif not usable_hands and sm_state is StaticEventLifecycleState.WAITING:
+                        flush_tentative()
 
                 t_proc_sum += (perf_counter() - t0) * 1000.0
                 if on_progress is not None and perf_counter() - last_pub >= 0.1:
                     publish()
                     last_pub = perf_counter()
+
+        # Finalize clean settled segment if video reached EOF without trailing lowered frames.
+        if static_sm is not None and last_ts >= 0:
+            eof_dec, eof_ev = static_sm.finalize_eof(last_end_ms or last_ts)
+            if eof_ev is not None:
+                flush_tentative()
+                confirmed_seq.append(eof_ev.label)
+                events.append(HybridVideoEvent(
+                    label=eof_ev.label, candidate=eof_ev.label, state=RecognitionState.CONFIRMED,
+                    confidence=eof_ev.average_model_score, start_ms=eof_ev.start_ms,
+                    end_ms=eof_ev.end_ms, duration_ms=eof_ev.duration_ms,
+                    modalities_used=("hands",), reason=eof_dec.reason, source_kind="static",
+                ))
+        if word_seg is not None and len(word_seg._rows) >= 6:
+            rows = word_seg._rows
+            if rows[-1][0] - rows[0][0] >= 360:
+                eof_clip = word_seg._finish(last_aspect, boundary="eof_completed", rearm=False)
+                if eof_clip is not None:
+                    _emit_word_clip(eof_clip)
 
         flush_tentative()
         if not decoded_frames:

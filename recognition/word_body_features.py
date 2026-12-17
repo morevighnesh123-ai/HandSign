@@ -111,6 +111,15 @@ HAND_ACTIVE_V2_FEATURES = (
     "open_p15",
     "tip_spread_p85",
 )
+HAND_ACTIVE_V3_FEATURES = (
+    *HAND_ACTIVE_V2_FEATURES,
+    "index_sel_med",
+    "index_sel_p85",
+    "index_only_frac",
+    "index_fwd_z_med",
+    "index_fwd_z_p15",
+    "pinky_ext_med",
+)
 HAND_PAIR_V2_FEATURES = (
     *HAND_FEATURE_NAMES[18:],
     "sep_outward_delta",
@@ -232,6 +241,9 @@ class _HandSample:
     tip_spread: float
     palm_vert: float
     palm_horiz_abs: float
+    index_sel: float
+    index_fwd_z: float
+    pinky_ext: float
 
 
 def _sample_hand(ts: int, hand: TrackedHand, aspect: float) -> _HandSample | None:
@@ -256,7 +268,14 @@ def _sample_hand(ts: int, hand: TrackedHand, aspect: float) -> _HandSample | Non
     palm_len = max(float(np.linalg.norm(palm_vec)), _EPS)
     palm_vert = float(-palm_vec[1] / palm_len)  # positive = pointing upward
     palm_horiz_abs = float(abs(palm_vec[0]) / palm_len)
-    return _HandSample(ts, wrist, palm, tip, scale, openness, thumb_ext, tip_spread, palm_vert, palm_horiz_abs)
+    index_sel = float(finger_dists[0] - (finger_dists[1] + finger_dists[2] + finger_dists[3]) / 3.0)
+    dz = float(getattr(pts[8], "z", 0.0) - getattr(pts[0], "z", 0.0))
+    index_fwd_z = float(dz / scale) if isfinite(dz) else 0.0
+    pinky_ext = float(finger_dists[3])
+    return _HandSample(
+        ts, wrist, palm, tip, scale, openness, thumb_ext, tip_spread,
+        palm_vert, palm_horiz_abs, index_sel, index_fwd_z, pinky_ext,
+    )
 
 
 def _thirds_indices(times: np.ndarray, start_ms: int, end_ms: int) -> list[np.ndarray]:
@@ -508,6 +527,15 @@ def extract_body_aware_features(
     named_extra["open_p15"] = float(np.quantile(a_open, 0.15))
     named_extra["tip_spread_p85"] = float(np.quantile(a_spread, 0.85))
     named_extra["sep_outward_delta"] = float(sep_t2 - sep_t0)
+    a_isel = np.array([s.index_sel for s in active_list], dtype=float)
+    a_fwd_z = np.array([s.index_fwd_z for s in active_list], dtype=float)
+    a_pinky = np.array([s.pinky_ext for s in active_list], dtype=float)
+    named_extra["index_sel_med"] = float(np.median(a_isel))
+    named_extra["index_sel_p85"] = float(np.quantile(a_isel, 0.85))
+    named_extra["index_only_frac"] = float(np.mean(a_isel > 0.35))
+    named_extra["index_fwd_z_med"] = float(np.median(a_fwd_z))
+    named_extra["index_fwd_z_p15"] = float(np.quantile(a_fwd_z, 0.15))
+    named_extra["pinky_ext_med"] = float(np.median(a_pinky))
 
     # --- Channel 2: Face-aware spatial & temporal features ---
     face_rows = []

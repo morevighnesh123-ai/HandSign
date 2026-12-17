@@ -40,9 +40,9 @@ export function getRecommendedStreamProfile(isMobile: boolean): {
   maxFps: number;
 } {
   if (isMobile) {
-    return { maxWidth: 480, jpegQuality: 0.68, maxFps: 24 };
+    return { maxWidth: 400, jpegQuality: 0.60, maxFps: 30 };
   }
-  return { maxWidth: 640, jpegQuality: 0.72, maxFps: 30 };
+  return { maxWidth: 512, jpegQuality: 0.68, maxFps: 30 };
 }
 
 export async function openBrowserCamera(opts: {
@@ -177,4 +177,112 @@ export function captureVideoFrameJpegBlob(
       resolve(null);
     }
   });
+}
+
+export interface AsyncJpegEncoder {
+  encode(video: HTMLVideoElement, maxWidth: number, quality: number): Promise<ArrayBuffer | null>;
+  dispose(): void;
+}
+
+/**
+ * Offload JPEG resize/compression off the UI main thread via Worker + OffscreenCanvas
+ * when the browser/WebView supports it, reducing mobile WebView frame drops.
+ */
+export function createAsyncJpegEncoder(): AsyncJpegEncoder | null {
+  if (
+    typeof Worker === 'undefined' ||
+    typeof OffscreenCanvas === 'undefined' ||
+    typeof createImageBitmap !== 'function' ||
+    typeof URL === 'undefined' ||
+    typeof Blob === 'undefined'
+  ) {
+    return null;
+  }
+  const workerSource = `
+    let canvas = null;
+    let ctx = null;
+    self.onmessage = async (ev) => {
+      const { id, bitmap, width, height, quality } = ev.data;
+      try {
+        if (!canvas || canvas.width !== width || canvas.height !== height) {
+          canvas = new OffscreenCanvas(width, height);
+          ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+        }
+        if (!ctx) {
+          bitmap.close();
+          self.postMessage({ id, buf: null });
+          return;
+        }
+        ctx.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+        const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
+        const buf = await blob.arrayBuffer();
+        self.postMessage({ id, buf }, [buf]);
+      } catch (_err) {
+        try { bitmap.close(); } catch (_) {}
+        self.postMessage({ id, buf: null });
+      }
+    };
+  `;
+  let worker: Worker | null = null;
+  let blobUrl: string | null = null;
+  let nextId = 0;
+  const pending = new Map<number, (buf: ArrayBuffer | null) => void>();
+  let failed = false;
+
+  try {
+    const blob = new Blob([workerSource], { type: 'application/javascript' });
+    blobUrl = URL.createObjectURL(blob);
+    worker = new Worker(blobUrl);
+    worker.onmessage = (ev: MessageEvent<{ id: number; buf: ArrayBuffer | null }>) => {
+      const cb = pending.get(ev.data.id);
+      if (cb) {
+        pending.delete(ev.data.id);
+        cb(ev.data.buf);
+      }
+    };
+    worker.onerror = () => {
+      failed = true;
+      pending.forEach((cb) => cb(null));
+      pending.clear();
+    };
+  } catch {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    return null;
+  }
+
+  return {
+    async encode(video: HTMLVideoElement, maxWidth: number, quality: number): Promise<ArrayBuffer | null> {
+      if (failed || !worker) return null;
+      const dims = computeScaledDims(video, maxWidth);
+      if (!dims) return null;
+      try {
+        const bitmap = await createImageBitmap(video, {
+          resizeWidth: dims.width,
+          resizeHeight: dims.height,
+          resizeQuality: 'low',
+        });
+        const id = ++nextId;
+        return await new Promise<ArrayBuffer | null>((resolve) => {
+          pending.set(id, resolve);
+          worker!.postMessage({ id, bitmap, width: dims.width, height: dims.height, quality }, [bitmap]);
+        });
+      } catch {
+        failed = true;
+        return null;
+      }
+    },
+    dispose() {
+      pending.forEach((cb) => cb(null));
+      pending.clear();
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
+    },
+  };
 }

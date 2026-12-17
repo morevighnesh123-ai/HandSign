@@ -284,8 +284,8 @@ describe('Phase 1 Frontend Platform & Adapter Layer', () => {
   });
 
   it('uses higher desktop/mobile FPS targets and packs 16-byte HSF2 header on binary WebSocket frames', async () => {
-    expect(getRecommendedStreamProfile(false)).toMatchObject({ maxFps: 30, maxWidth: 640 });
-    expect(getRecommendedStreamProfile(true)).toMatchObject({ maxFps: 24, maxWidth: 480 });
+    expect(getRecommendedStreamProfile(false)).toMatchObject({ maxFps: 30, maxWidth: 512 });
+    expect(getRecommendedStreamProfile(true)).toMatchObject({ maxFps: 30, maxWidth: 400 });
 
     const sentPayloads: Array<unknown> = [];
     class MockWebSocket {

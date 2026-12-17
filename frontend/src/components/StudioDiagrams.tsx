@@ -92,26 +92,25 @@ export function ConfidenceDotMeterSVG({
   );
 }
 
-export function HandSchematicSVG({
-  fingers = [1, 1, 1, 1, 1],
-  curve = false,
-  dynamic = false,
-  accentHex = '#6366F1',
-  size = 64,
-}: {
-  fingers?: number[];
-  curve?: boolean;
-  dynamic?: boolean;
-  accentHex?: string;
-  size?: number;
-}) {
+function renderSchematicHand(
+  fingers: number[],
+  curve: boolean,
+  accentHex: string,
+  offsetX = 0,
+  mirrored = false,
+) {
   const [thumb, index, middle, ring, pinky] = fingers;
+  const tx = (x: number) => (mirrored ? offsetX + (64 - x) : offsetX + x);
+  const cols = [
+    { active: index, x: 24, top: curve ? 17 : 12 },
+    { active: middle, x: 30, top: curve ? 15 : 9 },
+    { active: ring, x: 36, top: curve ? 16 : 11 },
+    { active: pinky, x: 42, top: curve ? 20 : 16 },
+  ];
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <line x1="32" y1="6" x2="32" y2="58" stroke="currentColor" strokeOpacity="0.06" strokeDasharray="2 2" />
-      <line x1="8" y1="36" x2="56" y2="36" stroke="currentColor" strokeOpacity="0.06" strokeDasharray="2 2" />
+    <g>
       <rect
-        x="20"
+        x={offsetX + 20}
         y="31"
         width="24"
         height="22"
@@ -124,37 +123,95 @@ export function HandSchematicSVG({
       />
       {thumb ? (
         <path
-          d={curve ? 'M20 42 C11 39 11 29 18 25' : 'M20 42 L11 33'}
+          d={
+            curve
+              ? `M${tx(20)} 42 C${tx(11)} 39 ${tx(11)} 29 ${tx(18)} 25`
+              : `M${tx(20)} 42 L${tx(11)} 33`
+          }
           stroke={accentHex}
           strokeWidth="2.4"
           strokeLinecap="round"
         />
       ) : (
-        <path d="M21 41 L29 39" stroke="currentColor" strokeOpacity="0.4" strokeWidth="2" strokeLinecap="round" />
+        <path
+          d={`M${tx(21)} 41 L${tx(29)} 39`}
+          stroke="currentColor"
+          strokeOpacity="0.4"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
       )}
-      {[
-        { active: index, x: 24, top: curve ? 17 : 12 },
-        { active: middle, x: 30, top: curve ? 15 : 9 },
-        { active: ring, x: 36, top: curve ? 16 : 11 },
-        { active: pinky, x: 42, top: curve ? 20 : 16 },
-      ].map((f, idx) =>
-        f.active ? (
+      {cols.map((f, idx) => {
+        const fx = tx(f.x);
+        const tipX = curve ? tx(f.x - 3) : fx;
+        const ctrlX = tx(f.x + 2);
+        return f.active ? (
           <g key={idx}>
             <path
-              d={curve ? `M${f.x} 31 Q${f.x + 2} ${(31 + f.top) / 2} ${f.x - 3} ${f.top}` : `M${f.x} 31 L${f.x} ${f.top}`}
+              d={curve ? `M${fx} 31 Q${ctrlX} ${(31 + f.top) / 2} ${tipX} ${f.top}` : `M${fx} 31 L${fx} ${f.top}`}
               stroke={accentHex}
               strokeWidth="2.3"
               strokeLinecap="round"
             />
-            <circle cx={curve ? f.x - 3 : f.x} cy={f.top} r="1.6" fill={accentHex} />
+            <circle cx={tipX} cy={f.top} r="1.6" fill={accentHex} />
           </g>
         ) : (
-          <circle key={idx} cx={f.x} cy={33.5} r="2.1" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.4" />
-        )
+          <circle key={idx} cx={fx} cy={33.5} r="2.1" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.4" />
+        );
+      })}
+    </g>
+  );
+}
+
+export function HandSchematicSVG({
+  fingers = [1, 1, 1, 1, 1],
+  secondaryFingers,
+  twoHands = false,
+  touching = false,
+  curve = false,
+  dynamic = false,
+  accentHex = '#6366F1',
+  size = 64,
+}: {
+  fingers?: number[];
+  secondaryFingers?: number[];
+  twoHands?: boolean;
+  touching?: boolean;
+  curve?: boolean;
+  dynamic?: boolean;
+  accentHex?: string;
+  size?: number;
+}) {
+  const isTwoHand = Boolean(twoHands || secondaryFingers);
+  const viewW = isTwoHand ? 96 : 64;
+  const svgW = isTwoHand ? Math.round(size * 1.45) : size;
+  return (
+    <svg width={svgW} height={size} viewBox={`0 0 ${viewW} 64`} fill="none" aria-hidden="true">
+      <line x1={viewW / 2} y1="6" x2={viewW / 2} y2="58" stroke="currentColor" strokeOpacity="0.06" strokeDasharray="2 2" />
+      <line x1="8" y1="36" x2={viewW - 8} y2="36" stroke="currentColor" strokeOpacity="0.06" strokeDasharray="2 2" />
+      {isTwoHand ? (
+        <>
+          {renderSchematicHand(secondaryFingers || fingers, curve, accentHex, -4, true)}
+          {renderSchematicHand(fingers, curve, accentHex, 36, false)}
+          {touching && (
+            <line
+              x1="38"
+              y1="28"
+              x2="58"
+              y2="28"
+              stroke={accentHex}
+              strokeOpacity="0.7"
+              strokeWidth="1.6"
+              strokeDasharray="2 2"
+            />
+          )}
+        </>
+      ) : (
+        renderSchematicHand(fingers, curve, accentHex, 0, false)
       )}
       {dynamic && (
         <path
-          d="M47 16 C55 20 55 32 47 36"
+          d={`M${viewW - 17} 16 C${viewW - 9} 20 ${viewW - 9} 32 ${viewW - 17} 36`}
           stroke={accentHex}
           strokeWidth="1.5"
           strokeDasharray="2.5 2.5"
@@ -211,7 +268,7 @@ export function PipelineDiagramSVG({
   const stages = [
     { id: 0, code: '01', title: 'Optical Capture', sub: 'Browser / Host Cam' },
     { id: 1, code: '02', title: 'Hybrid Mesh', sub: 'Hands + Face + Body' },
-    { id: 2, code: '03', title: 'ISL Classifier', sub: 'v2 + J/Z + body_v3' },
+    { id: 2, code: '03', title: 'ISL Classifier', sub: 'Hand, Face & Body' },
     { id: 3, code: '04', title: 'Compose & Speech', sub: '4-State + TTS' },
   ];
 

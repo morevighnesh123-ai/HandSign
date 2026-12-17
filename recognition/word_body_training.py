@@ -22,7 +22,7 @@ from dataset.word_sources import BODY_V2_WORDS, DEFAULT_PROMOTIONS, STARTER_WORD
 from hand_tracking.holistic import HolisticTracker
 from recognition.word_body_features import (
     BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES, HAND_FEATURE_NAMES,
-    BodyAwareFeatures, HAND_ACTIVE_V2_FEATURES, HAND_PAIR_V2_FEATURES, extract_body_aware_features,
+    BodyAwareFeatures, HAND_ACTIVE_V2_FEATURES, HAND_ACTIVE_V3_FEATURES, HAND_PAIR_V2_FEATURES, extract_body_aware_features,
 )
 from recognition.word_body_model import (
     BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_V3_MODEL, DEFAULT_BODY_WORD_MODEL, HAND_ACTIVE_FEATURES,
@@ -251,6 +251,8 @@ def _schemas_for_feature_set(feature_set: str) -> tuple[tuple[str, ...], tuple[s
         return HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES, FACE_FEATURE_NAMES, BODY_FEATURE_NAMES
     if feature_set == "v2":
         return HAND_ACTIVE_V2_FEATURES, HAND_PAIR_V2_FEATURES, FACE_V2_FEATURES, BODY_V2_FEATURES
+    if feature_set == "v3":
+        return HAND_ACTIVE_V3_FEATURES, HAND_PAIR_V2_FEATURES, FACE_V2_FEATURES, BODY_V2_FEATURES
     raise ValueError(f"Unsupported body feature set: {feature_set}.")
 
 

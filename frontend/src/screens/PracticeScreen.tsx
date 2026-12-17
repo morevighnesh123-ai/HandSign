@@ -235,10 +235,13 @@ export function PracticeScreen({
               {alphaMeta && (
                 <HandSchematicSVG
                   fingers={alphaMeta.fingers}
+                  secondaryFingers={alphaMeta.secondaryFingers}
+                  twoHands={alphaMeta.twoHands}
+                  touching={alphaMeta.touching}
                   curve={alphaMeta.curve}
                   dynamic={alphaMeta.type === 'dynamic'}
                   accentHex={accent.hexPrimary}
-                  size={56}
+                  size={52}
                 />
               )}
               {numMeta && (

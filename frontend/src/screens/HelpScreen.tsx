@@ -24,12 +24,16 @@ export function HelpScreen({
       fix: 'Only CONFIRMED signs enter Sentence Builder automatically. TENTATIVE shows the closest candidate when slightly below full confirmation margin — hold steady or click "Accept" manually. UNCERTAIN / UNKNOWN safely withholds uncertain poses.',
     },
     {
-      title: 'Dynamic J and Z not appearing in Image Analysis',
-      fix: 'Single photos have no temporal trajectory. Use Live Webcam (hold start pose, trace J/Z, pause briefly at the end) or Temporal Video upload.',
+      title: 'Live Candidate (Grey) vs Confirmed (Green)',
+      fix: 'While your hand is raised, HandSign shows a live candidate in grey without adding it yet. Lower your hand naturally to finalize the sign cleanly in green and append it once to Sentence Builder. Uncertain or unknown poses remain withheld.',
     },
     {
-      title: 'Word Mode missing THANK YOU / SORRY',
-      fix: 'Ensure upper chest, shoulders, mouth, and chin fit inside the frame (50–80 cm away). Word v3 relies on synchronized hand + face + upper-body anchors.',
+      title: 'Dynamic J and Z not appearing in Image Analysis',
+      fix: 'Single photos have no temporal trajectory. Use Live Webcam (hold start pose, trace J/Z, then lower your hand) or Temporal Video upload.',
+    },
+    {
+      title: 'Word Mode missing THANK YOU / SORRY / LOVE',
+      fix: 'Ensure upper chest, shoulders, mouth, and chin fit inside the frame (50–80 cm away). Word Mode relies on synchronized hand, face, and upper-body anchors.',
     },
   ];
 

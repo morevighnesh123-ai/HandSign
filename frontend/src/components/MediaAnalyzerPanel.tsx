@@ -303,7 +303,7 @@ export function MediaAnalyzerPanel({
             <div>
               <h3 className="text-sm font-semibold">Upload Recorded Video Clip</h3>
               <p className={`text-xs mt-1 ${theme.textMuted}`}>
-                Runs frame-by-frame streaming analysis via PyAV/OpenCV with temporal stabilization, dynamic J/Z tracking, and Body-Aware Word Mode.
+                Runs frame-by-frame streaming analysis with sign completion, motion J/Z tracking, and full-body Word recognition.
               </p>
             </div>
             <input ref={vidInputRef} type="file" accept="video/*" onChange={handleVideoPick} className="hidden" />

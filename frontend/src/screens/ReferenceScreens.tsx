@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Info, Search, Target } from 'lucide-react';
-import { ALPHABET_DATA, NUMBERS_DATA, REFERENCE_ONLY_GESTURES, WORD_GESTURE_CATALOG } from '../data/signCatalog';
+import { Check, Search, Target } from 'lucide-react';
+import { ALPHABET_DATA, NUMBERS_DATA, WORD_GESTURE_CATALOG } from '../data/signCatalog';
 import {
   DigitArticulationSketchSVG,
   DotMatrixGlyphSVG,
@@ -54,7 +54,7 @@ export function AlphabetScreen({
           <div>
             <h2 className="text-base font-semibold">ISL Alphabet Reference (A–Z)</h2>
             <p className={`text-xs mt-0.5 ${theme.textMuted}`}>
-              24 static poses ({capabilities?.models.alphabet.detail || 'static_alphabet_v2'}) plus dynamic motion recognition for J &amp; Z.
+              24 static ISL hand poses plus motion-tracked J &amp; Z across all 26 English alphabet letters.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -91,15 +91,16 @@ export function AlphabetScreen({
         {items.map((item) => {
           const isMastered = mastered.includes(item.letter);
           const srv = serverLetterMap.get(item.letter);
-          const routeLabel = srv
+          const baseRoute = srv
             ? srv.available
               ? item.type === 'dynamic'
-                ? 'Dynamic v1'
-                : 'Static v2'
-              : 'Model Missing'
+                ? 'Motion Sign'
+                : 'Static Sign'
+              : 'Unavailable'
             : item.type === 'dynamic'
-            ? 'Motion Tracked'
-            : 'Static Pose';
+            ? 'Motion Sign'
+            : 'Static Sign';
+          const routeLabel = `${baseRoute} · ${item.twoHands ? '2-Hand' : '1-Hand'}`;
 
           return (
             <div key={item.letter} className={`rounded-2xl border ${theme.bgCard} p-4 flex flex-col justify-between gap-4`}>
@@ -121,10 +122,13 @@ export function AlphabetScreen({
                 </div>
                 <HandSchematicSVG
                   fingers={item.fingers}
+                  secondaryFingers={item.secondaryFingers}
+                  twoHands={item.twoHands}
+                  touching={item.touching}
                   curve={item.curve}
                   dynamic={item.type === 'dynamic'}
                   accentHex={accent.hexPrimary}
-                  size={54}
+                  size={52}
                 />
               </div>
 
@@ -188,7 +192,7 @@ export function NumbersScreen({
         <div>
           <h2 className="text-base font-semibold">Numbers Recognition (0–9)</h2>
           <p className={`text-xs mt-0.5 ${theme.textMuted}`}>
-            Powered by {capabilities?.models.numbers.detail || 'static_numbers_v1'} with explicit class availability checks.
+            Verified Indian Sign Language hand shapes for digits 0 through 9 across live camera and uploaded media.
           </p>
         </div>
         <DigitArticulationSketchSVG accentHex={accent.hexPrimary} />
@@ -282,9 +286,9 @@ export function GestureLibraryScreen({
     <div className="space-y-6 hs-enter">
       <div className={`rounded-2xl border ${theme.bgCard} ${padCard} flex flex-wrap items-center justify-between gap-4`}>
         <div className="space-y-1 max-w-xl">
-          <h2 className="text-base font-semibold">Word Mode Vocabulary ({liveWords.size || 15} Live Signs)</h2>
+          <h2 className="text-base font-semibold">Word Mode Vocabulary ({liveWords.size || 17} Live Signs)</h2>
           <p className={`text-xs ${theme.textMuted}`}>
-            Real body-aware gestures trained in {capabilities?.models.word.detail || 'word_signs_body_v3'}. Unsupported phrases are marked honestly as reference-only.
+            Full-body ISL words using synchronized hand, face, and upper-body tracking.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -362,27 +366,6 @@ export function GestureLibraryScreen({
             </button>
           </div>
         ))}
-      </div>
-
-      {/* Honest Reference-Only Phrases (Excluded from live model) */}
-      <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-3`}>
-        <div className="flex items-center gap-2 text-xs font-semibold">
-          <Info className="w-4 h-4 text-amber-500" />
-          <span>Reference Phrases Excluded From Current Word Model</span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {REFERENCE_ONLY_GESTURES.map((ref) => (
-            <div key={ref.id} className={`p-3 rounded-xl border ${theme.bgInset} space-y-1`}>
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold">{ref.name}</span>
-                <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded border border-zinc-500/30 text-zinc-400">
-                  Reference Only
-                </span>
-              </div>
-              <p className={`text-[11px] ${theme.textMuted}`}>{ref.desc}</p>
-            </div>
-          ))}
-        </div>
       </div>
     </div>
   );

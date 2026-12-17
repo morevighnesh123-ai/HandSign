@@ -34,6 +34,7 @@ from recognition.word_body_model import (
     ChannelExpert,
     DEFAULT_BODY_V2_MODEL,
     DEFAULT_BODY_V3_MODEL,
+    DEFAULT_BODY_V5_MODEL,
     DEFAULT_BODY_WORD_MODEL,
     default_body_word_model,
 )
@@ -173,7 +174,8 @@ def test_published_body_v3_model_artifacts_evaluation_and_rollbacks():
     if not (DEFAULT_BODY_V3_MODEL / "model.json").is_file():
         pytest.skip("Local word_signs_body_v3 model artifact is not fitted in this workspace.")
 
-    assert default_body_word_model() == DEFAULT_BODY_V3_MODEL
+    expected_default = DEFAULT_BODY_V5_MODEL if (DEFAULT_BODY_V5_MODEL / "model.json").is_file() else DEFAULT_BODY_V3_MODEL
+    assert default_body_word_model() == expected_default
     loaded_v3 = WordModel.load(DEFAULT_BODY_V3_MODEL)
     assert isinstance(loaded_v3, BodyAwareWordModel)
     assert loaded_v3.labels == BODY_V3_WORDS

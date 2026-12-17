@@ -364,6 +364,7 @@ class LiveRecognitionSession:
         valid: bool,
         *,
         with_aux: bool,
+        with_pose_only: bool = False,
     ) -> tuple[
         tuple[TrackedHand, ...],
         float,
@@ -380,11 +381,24 @@ class LiveRecognitionSession:
         t_mp = perf_counter()
         fut_face = None
         fut_body = None
-        if with_aux and valid:
-            if self._aux_pool is not None:
-                if self._face_tracker is not None:
+        need_face = with_aux
+        need_pose = with_aux or with_pose_only
+        if valid:
+            if need_face and self._face_tracker is not None:
+                face_due = (
+                    getattr(self._face_tracker, "_static_images", False)
+                    or frame.shape != getattr(self._face_tracker, "_shape", None)
+                    or not (0 <= timestamp_ms - getattr(self._face_tracker, "_sample_ms", -1000) < getattr(self._face_tracker, "_interval_ms", 100))
+                )
+                if face_due and self._aux_pool is not None:
                     fut_face = self._aux_pool.submit(self._run_face, frame, timestamp_ms, True)
-                if self._body_tracker is not None:
+            if need_pose and self._body_tracker is not None:
+                pose_due = (
+                    getattr(self._body_tracker, "_static_images", False)
+                    or frame.shape != getattr(self._body_tracker, "_shape", None)
+                    or not (0 <= timestamp_ms - getattr(self._body_tracker, "_sample_ms", -1000) < getattr(self._body_tracker, "_interval_ms", 120))
+                )
+                if pose_due and self._aux_pool is not None:
                     fut_body = self._aux_pool.submit(self._run_body, frame, timestamp_ms, True)
 
         t_hand = perf_counter()
@@ -392,32 +406,34 @@ class LiveRecognitionSession:
         hand_ms = (perf_counter() - t_hand) * 1000.0
 
         raw_face: FaceLandmarks | None = None
-        raw_f_status = "invalid_frame" if not valid else "unavailable"
+        raw_f_status = "invalid_frame" if not valid else ("off" if not need_face else "unavailable")
         face_ms = 0.0
         raw_body: UpperBodyLandmarks | None = None
-        raw_p_status = "invalid_frame" if not valid else "unavailable"
+        raw_p_status = "invalid_frame" if not valid else ("off" if not need_pose else "unavailable")
         pose_ms = 0.0
 
-        if with_aux and valid:
+        if valid:
             if fut_face is not None:
                 raw_face, raw_f_status, face_ms = fut_face.result()
-            elif self._face_tracker is not None:
+            elif need_face and self._face_tracker is not None:
                 raw_face, raw_f_status, face_ms = self._run_face(frame, timestamp_ms, True)
             if fut_body is not None:
                 raw_body, raw_p_status, pose_ms = fut_body.result()
-            elif self._body_tracker is not None:
+            elif need_pose and self._body_tracker is not None:
                 raw_body, raw_p_status, pose_ms = self._run_body(frame, timestamp_ms, True)
 
         shape = frame.shape if valid else None
-        if with_aux:
+        if need_face:
             face_landmarks, f_status, f_held = self._anchor_stabilizer.stabilize_face(
                 raw_face, raw_f_status, timestamp_ms, shape, valid=valid
             )
+        else:
+            face_landmarks, f_status, f_held = None, "off", False
+        if need_pose:
             upper_body, p_status, p_held = self._anchor_stabilizer.stabilize_body(
                 raw_body, raw_p_status, timestamp_ms, shape, valid=valid
             )
         else:
-            face_landmarks, f_status, f_held = None, "off", False
             upper_body, p_status, p_held = None, "off", False
 
         mediapipe_ms = (perf_counter() - t_mp) * 1000.0
@@ -521,7 +537,7 @@ class LiveRecognitionSession:
             "accepted_event": accepted_event,
             "motion_note": None,
             "motion_distance": round(float(motion_distance), 4) if motion_distance is not None else None,
-            "lifecycle_state": "CONTINUOUS",
+            "lifecycle_state": self._words.lifecycle_state,
             "hybrid_modalities": modalities,
             "temporal_status": self._words.temporal_snapshot(),
             "word_diagnostics": {
@@ -561,7 +577,13 @@ class LiveRecognitionSession:
             face_ms,
             pose_ms,
             mediapipe_ms,
-        ) = self._observe_synchronized(frame, timestamp_ms, valid, with_aux=self._enable_hybrid_tracking)
+        ) = self._observe_synchronized(
+            frame,
+            timestamp_ms,
+            valid,
+            with_aux=self._enable_hybrid_tracking,
+            with_pose_only=not self._enable_hybrid_tracking,
+        )
 
         self._last_pose = None
         t_inf = perf_counter()
@@ -617,6 +639,9 @@ class LiveRecognitionSession:
             detected_hands=len(usable_hands),
             pose_signature=pose_sig,
             suppress_confirm=dyn_in_progress,
+            hands=usable_hands,
+            upper_body=upper_body,
+            aspect=aspect,
         )
         lifecycle_val = str(sm_state.value)
 
@@ -628,17 +653,27 @@ class LiveRecognitionSession:
             accepted = emitted[-1] if emitted else None
             if current is not None and current.label in MOTION_LETTERS:
                 motion_distance = self._dynamic.distance
-            if self._dynamic.is_feedback_active(timestamp_ms) and self._dynamic.last_decision is not None:
+            if dyn_in_progress and accepted is None:
+                lifecycle_val = StaticEventLifecycleState.CANDIDATE.value if (self._dynamic.last_decision and self._dynamic.last_decision.candidate) else StaticEventLifecycleState.SIGNING.value
+                conf_dec = ConfidenceDecision(
+                    state=RecognitionState.TENTATIVE,
+                    label=None,
+                    candidate=(self._dynamic.last_decision.candidate if self._dynamic.last_decision else None) or "J/Z",
+                    confidence=conf_dec.confidence if conf_dec else None,
+                    raw_score=None,
+                    runner_up=None,
+                    runner_up_confidence=None,
+                    margin=0.0,
+                    reason="dynamic_signing_in_progress",
+                    promotion_progress=0.45,
+                )
+            elif self._dynamic.is_feedback_active(timestamp_ms) and self._dynamic.last_decision is not None:
                 dyn_dec = self._dynamic.last_decision
                 if dyn_dec.label is not None or current is None:
                     conf_dec = dynamic_motion_confidence(dyn_dec, self._dynamic.model)
                     motion_distance = dyn_dec.distance
                     if dyn_dec.label is not None:
-                        lifecycle_val = (
-                            StaticEventLifecycleState.CONFIRMED.value
-                            if accepted is not None and accepted.label == dyn_dec.label
-                            else StaticEventLifecycleState.LOCKED.value
-                        )
+                        lifecycle_val = StaticEventLifecycleState.CONFIRMED.value
 
         if valid and self._enable_hybrid_tracking:
             self._hybrid_temp.update(timestamp_ms, hands, body=upper_body, face=face_landmarks, aspect=aspect)

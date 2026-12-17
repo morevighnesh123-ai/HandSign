@@ -29,6 +29,7 @@ RUNTIME_MODEL_DIRS = (
     "dynamic_jz_v1",
     "static_numbers_v1",
     "static_signs",
+    "word_signs_body_v5",
     "word_signs_body_v3",
     "word_signs_body_v2",
 )

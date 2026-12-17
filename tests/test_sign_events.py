@@ -154,7 +154,13 @@ def _conf_dec(state: RecognitionState, label: str | None, *, score: float = 0.86
 
 def test_static_state_machine_locks_hold_prevents_duplicates_and_rearms_on_release():
     sm = StaticSignEventStateMachine(
-        StaticStateMachineOptions(confirm_min_frames=4, confirm_min_ms=200, unlock_release_ms=220, rearm_settle_ms=80),
+        StaticStateMachineOptions(
+            complete_on_lower=False,
+            confirm_min_frames=4,
+            confirm_min_ms=200,
+            unlock_release_ms=220,
+            rearm_settle_ms=80,
+        ),
         hand_counts={"A": (1,), "B": (1,)},
     )
     sig_a = (0.5, 0.0, 0.0, 0.1, -0.5, 0.12, -0.45, 0.14, -0.40, 0.16, -0.35, 0.18, -0.30)
@@ -204,7 +210,13 @@ def test_static_state_machine_locks_hold_prevents_duplicates_and_rearms_on_relea
 
 def test_static_state_machine_rejects_noise_flicker_and_allows_pose_transition():
     sm = StaticSignEventStateMachine(
-        StaticStateMachineOptions(confirm_min_frames=4, confirm_min_ms=200, switch_label_min_ms=180, rearm_settle_ms=80),
+        StaticStateMachineOptions(
+            complete_on_lower=False,
+            confirm_min_frames=4,
+            confirm_min_ms=200,
+            switch_label_min_ms=180,
+            rearm_settle_ms=80,
+        ),
         hand_counts={"A": (1,), "B": (1,)},
     )
     sig_a = (0.5, 0.0, 0.0, 0.1, -0.5, 0.12, -0.45, 0.14, -0.40, 0.16, -0.35, 0.18, -0.30)
@@ -232,3 +244,128 @@ def test_static_state_machine_rejects_noise_flicker_and_allows_pose_transition()
         if ev_b is not None:
             emitted_b.append(ev_b.label)
     assert emitted_b == ["B"]
+
+
+def test_complete_on_lower_stays_grey_candidate_while_raised_and_confirms_once_when_lowered():
+    from types import SimpleNamespace
+
+    from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
+
+    def _hand_at(palm_y: float, tip_y_offset: float = -0.14):
+        pts = tuple(
+            Landmark(
+                i,
+                0.50 + ((i % 5) - 2) * 0.02,
+                palm_y + (tip_y_offset if i in (4, 8, 12, 16, 20) else 0.0),
+                0.0,
+            )
+            for i in range(21)
+        )
+        return (TrackedHand(1, HandObservation(pts, "Right", 0.95)),)
+
+    class _Ref:
+        @staticmethod
+        def project(pt):
+            # Shoulder midpoint sits around y=0.35 (torso_y = 0); chest y=0.55 (+0.5); lap y=0.80 (+1.1)
+            return (0.0, (pt[1] / 0.75 - 0.35) / 0.30)
+
+    body = SimpleNamespace(reference=_Ref())
+    sm = StaticSignEventStateMachine(
+        StaticStateMachineOptions(confirm_min_frames=3, confirm_min_ms=140, neutral_lower_ms=100),
+        hand_counts={"C": (1,), "L": (1,)},
+    )
+
+    t = 0
+    raised = _hand_at(0.40)
+    # 1. Holding raised for 12 frames MUST remain GREY CANDIDATE and emit NOTHING yet.
+    events: list[str] = []
+    states: list[StaticEventLifecycleState] = []
+    for _ in range(12):
+        t += 50
+        dec, ev, st, _ = sm.update(
+            t,
+            _conf_dec(RecognitionState.CONFIRMED, "C"),
+            detected_hands=1,
+            hands=raised,
+            upper_body=body,
+            aspect=0.75,
+        )
+        states.append(st)
+        assert dec.label is None and dec.candidate == "C" and dec.state is RecognitionState.TENTATIVE
+        if ev is not None:
+            events.append(ev.label)
+    assert events == []
+    assert all(st is StaticEventLifecycleState.CANDIDATE for st in states[2:])
+
+    # 2. Brief 180ms tracking drop while still high must NOT finalize prematurely!
+    for _ in range(3):
+        t += 60
+        _, ev_gap, _, _ = sm.update(
+            t, _conf_dec(RecognitionState.UNCERTAIN, None), detected_hands=0, hands=(), upper_body=body, aspect=0.75,
+        )
+        assert ev_gap is None
+
+    # 3. Hand resumes raised slightly, then lowers below chest toward rest -> FINALIZES to GREEN ONCE!
+    t += 50
+    sm.update(t, _conf_dec(RecognitionState.CONFIRMED, "C"), detected_hands=1, hands=raised, upper_body=body, aspect=0.75)
+
+    lowered = _hand_at(0.82)
+    confirmed_events: list[SignEvent] = []
+    for _ in range(6):
+        t += 60
+        dec_low, ev_low, st_low, _ = sm.update(
+            t,
+            _conf_dec(RecognitionState.UNCERTAIN, None),
+            detected_hands=1,
+            hands=lowered,
+            upper_body=body,
+            aspect=0.75,
+        )
+        if ev_low is not None:
+            confirmed_events.append(ev_low)
+    assert [ev.label for ev in confirmed_events] == ["C"]
+
+    # 4. Continuous transition without lowering (raised C held 400ms -> shifted to L) finalizes C ONCE!
+    sig_c = (0.5, 0.0, 0.0, 0.1, -0.5, 0.12, -0.45, 0.14, -0.40, 0.16, -0.35, 0.18, -0.30)
+    sig_l = (0.5, 0.0, 0.0, 0.4, -0.9, 0.02, -1.2, 0.05, -0.2, 0.08, -0.2, 0.10, -0.2)
+    raised_c = _hand_at(0.42, -0.14)
+    raised_l = _hand_at(0.42, -0.22)
+    for _ in range(7):
+        t += 60
+        _, ev_c2, _, _ = sm.update(
+            t, _conf_dec(RecognitionState.CONFIRMED, "C"), detected_hands=1,
+            pose_signature=sig_c, hands=raised_c, upper_body=body, aspect=0.75,
+        )
+        assert ev_c2 is None
+    emitted_trans: list[str] = []
+    for _ in range(5):
+        t += 60
+        _, ev_t, st_t, _ = sm.update(
+            t, _conf_dec(RecognitionState.CONFIRMED, "L"), detected_hands=1,
+            pose_signature=sig_l, hands=raised_l, upper_body=body, aspect=0.75,
+        )
+        if ev_t is not None:
+            emitted_trans.append(ev_t.label)
+    assert emitted_trans == ["C"]
+    assert sm.state is StaticEventLifecycleState.CANDIDATE
+
+    # 5. Uncertain low-confidence completion when lowered must NOT falsely confirm GREEN!
+    sm_unc = StaticSignEventStateMachine(
+        StaticStateMachineOptions(confirm_min_frames=3, confirm_min_ms=140, neutral_lower_ms=100),
+        hand_counts={"C": (1,)},
+    )
+    for _ in range(6):
+        t += 60
+        _, ev_u, _, _ = sm_unc.update(
+            t, _conf_dec(RecognitionState.UNCERTAIN, "C", score=0.32, margin=0.03),
+            detected_hands=1, hands=raised, upper_body=body, aspect=0.75,
+        )
+        assert ev_u is None
+    for _ in range(4):
+        t += 60
+        dec_u, ev_u2, _, _ = sm_unc.update(
+            t, _conf_dec(RecognitionState.UNCERTAIN, None),
+            detected_hands=1, hands=lowered, upper_body=body, aspect=0.75,
+        )
+        assert ev_u2 is None
+        assert dec_u.state is not RecognitionState.CONFIRMED

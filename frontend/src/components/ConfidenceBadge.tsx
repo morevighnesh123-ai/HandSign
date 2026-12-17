@@ -4,14 +4,32 @@ import type { RecognitionState } from '../types/handsign';
 
 export function ConfidenceBadge({
   state,
+  lifecycleState,
   compact = false,
   themeMode = 'dark',
 }: {
   state: RecognitionState;
+  lifecycleState?: string;
   compact?: boolean;
   themeMode?: 'dark' | 'light';
 }) {
-  const meta = stateBadgeStyle(state, themeMode);
+  const isLivePending =
+    state !== 'CONFIRMED' &&
+    state !== 'NO_HAND' &&
+    state !== 'DISCONNECTED' &&
+    (lifecycleState === 'SIGNING' || lifecycleState === 'CANDIDATE' || lifecycleState === 'FINALIZING');
+
+  const meta = isLivePending
+    ? {
+        label: lifecycleState === 'FINALIZING' ? 'FINALIZING' : lifecycleState === 'SIGNING' ? 'SIGNING' : 'CANDIDATE',
+        classes:
+          themeMode === 'light'
+            ? 'bg-zinc-500/15 border-zinc-500/35 text-zinc-700'
+            : 'bg-zinc-500/15 border-zinc-400/35 text-zinc-300',
+        description: 'Live candidate in progress — lower hand when done to confirm.',
+      }
+    : stateBadgeStyle(state, themeMode);
+
   return (
     <span
       title={meta.description}

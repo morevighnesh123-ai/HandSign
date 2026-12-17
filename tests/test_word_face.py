@@ -180,7 +180,10 @@ def test_published_candidate_live_events_match_frozen_replay_with_and_without_fa
     dataset, cache = word_faces.DEFAULT_WORD_DATASET, word_faces.DEFAULT_FACE_CACHE
     if not all(p.is_file() for p in (DEFAULT_OUTPUT / "evaluation.json", cache / "summary.json", dataset / "inventory.json")):
         pytest.skip("Public word caches and fitted local candidate are optional.")
-    result = json.loads((DEFAULT_OUTPUT / "evaluation.json").read_text(encoding="utf-8"))
+    try:
+        result = json.loads((DEFAULT_OUTPUT / "evaluation.json").read_text(encoding="utf-8"))
+    except OSError as exc:
+        pytest.skip(f"Optional local word candidate artifact is unreadable: {exc}")
     assert result["baseline_sha256"] == live.file_digest(DEFAULT_BASELINE / "model.json")
     model = WordModel.load(DEFAULT_OUTPUT)
     entries = {e.id: e for e in load_entries(dataset)}

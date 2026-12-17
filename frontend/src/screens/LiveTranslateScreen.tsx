@@ -95,8 +95,16 @@ export function LiveTranslateScreen({
 
   const isConnected = cameraProps.cameraState === 'connected';
   const candidate = latestPrediction?.label || latestPrediction?.candidate || null;
-  const isTentative = isConnected && recognitionState === 'TENTATIVE' && Boolean(candidate);
-  const isLocked = isConnected && latestPrediction?.lifecycle_state === 'LOCKED';
+  const lifecycle = latestPrediction?.lifecycle_state || '';
+  const isLivePending =
+    isConnected &&
+    recognitionState !== 'CONFIRMED' &&
+    recognitionState !== 'UNKNOWN' &&
+    recognitionState !== 'NO_HAND' &&
+    (lifecycle === 'SIGNING' || lifecycle === 'CANDIDATE' || lifecycle === 'FINALIZING');
+  const isConfirmedCompleted = isConnected && recognitionState === 'CONFIRMED' && Boolean(candidate);
+  const isTentative = isConnected && recognitionState === 'TENTATIVE' && Boolean(candidate) && !isLivePending;
+  const isLocked = isConnected && lifecycle === 'LOCKED';
   const confPct = latestPrediction?.confidence != null ? Math.round(latestPrediction.confidence * 100) : null;
   const promoPct = Math.round((latestPrediction?.promotion_progress ?? 0) * 100);
   const [showTimeline, setShowTimeline] = useState(false);
@@ -319,7 +327,15 @@ export function LiveTranslateScreen({
 
           {/* RIGHT: LARGE RECOGNITION OUTPUT + SENTENCE BUILDER + COLLAPSIBLE TIMELINE */}
           <section className="xl:col-span-5 space-y-4">
-            <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-4`}>
+            <div
+              className={`rounded-2xl border ${theme.bgCard} ${
+                isConfirmedCompleted
+                  ? 'border-emerald-500/45 ring-1 ring-emerald-500/20'
+                  : isLivePending
+                  ? 'border-zinc-500/35'
+                  : ''
+              } ${padCard} space-y-4 transition-colors duration-150`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className={`text-[10px] font-mono uppercase tracking-[0.12em] ${theme.textMuted}`}>
                   Recognition Decision
@@ -332,6 +348,7 @@ export function LiveTranslateScreen({
                   )}
                   <ConfidenceBadge
                     state={isConnected ? recognitionState : 'DISCONNECTED'}
+                    lifecycleState={latestPrediction?.lifecycle_state}
                     themeMode={theme.mode}
                     compact
                   />
@@ -342,19 +359,38 @@ export function LiveTranslateScreen({
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-4">
                     <div className={`p-3 rounded-xl border shrink-0 ${theme.bgInset}`}>
-                      <DotMatrixGlyphSVG char={candidate} accentHex={accent.hexPrimary} size={52} />
+                      <DotMatrixGlyphSVG
+                        char={candidate}
+                        accentHex={isConfirmedCompleted ? '#10B981' : isLivePending ? '#9CA3AF' : accent.hexPrimary}
+                        size={52}
+                      />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-4xl sm:text-5xl xl:text-6xl font-bold tracking-tight truncate">
+                      <div
+                        data-testid="live-decision-label"
+                        className={`text-4xl sm:text-5xl xl:text-6xl font-bold tracking-tight truncate ${
+                          isConfirmedCompleted
+                            ? theme.mode === 'dark'
+                              ? 'text-emerald-400'
+                              : 'text-emerald-700'
+                            : isLivePending
+                            ? theme.mode === 'dark'
+                              ? 'text-zinc-400'
+                              : 'text-zinc-600'
+                            : ''
+                        }`}
+                      >
                         {candidate}
                       </div>
-                      <div className={`text-xs mt-1.5 ${theme.textMuted}`}>
-                        {recognitionState === 'CONFIRMED'
-                          ? isLocked
-                            ? 'Confirmed and held — relax or switch handshape for next sign'
-                            : 'Confirmed prediction added to Sentence Builder'
-                          : recognitionState === 'TENTATIVE'
-                          ? 'Tentative — hold sign steady to promote or accept manually'
+                      <div className={`text-xs mt-1.5 ${isConfirmedCompleted ? 'text-emerald-500 font-medium' : theme.textMuted}`}>
+                        {isConfirmedCompleted
+                          ? 'Completed & confirmed — added once to Sentence Builder'
+                          : isLivePending
+                          ? lifecycle === 'FINALIZING'
+                            ? 'Lowering detected — finalizing complete sign...'
+                            : 'Live candidate — keep signing, lower hand when done to confirm'
+                          : isTentative
+                          ? 'Tentative post-completion result — tap Accept if intended'
                           : 'Low-confidence observation withheld'}
                       </div>
                     </div>
@@ -368,18 +404,34 @@ export function LiveTranslateScreen({
                         </span>
                         <span>{confPct}%</span>
                       </div>
-                      <ConfidenceDotMeterSVG value={confPct} accentHex={accent.hexPrimary} />
+                      <ConfidenceDotMeterSVG
+                        value={confPct}
+                        accentHex={isConfirmedCompleted ? '#10B981' : isLivePending ? '#9CA3AF' : accent.hexPrimary}
+                      />
                     </div>
                   )}
 
-                  {isTentative && (
+                  {(isLivePending || isTentative) && (
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[10.5px] font-mono text-amber-400">
-                        <span>PROMOTION EVIDENCE</span>
+                      <div
+                        className={`flex items-center justify-between text-[10.5px] font-mono ${
+                          isLivePending ? theme.textMuted : 'text-amber-400'
+                        }`}
+                      >
+                        <span>{isLivePending ? 'GESTURE STABILITY · LOWER TO CONFIRM' : 'PROMOTION EVIDENCE'}</span>
                         <span>{promoPct}%</span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-amber-500/15 overflow-hidden">
-                        <div className="h-full bg-amber-400 transition-all duration-150" style={{ width: `${promoPct}%` }} />
+                      <div
+                        className={`h-1.5 rounded-full overflow-hidden ${
+                          isLivePending ? 'bg-zinc-500/20' : 'bg-amber-500/15'
+                        }`}
+                      >
+                        <div
+                          className={`h-full transition-all duration-150 ${
+                            isLivePending ? 'bg-zinc-400' : 'bg-amber-400'
+                          }`}
+                          style={{ width: `${promoPct}%` }}
+                        />
                       </div>
                     </div>
                   )}

@@ -134,8 +134,8 @@ def word_confidence_decision(
             hard_rej = "ambiguous_model_vote"
         elif decision.reason != "recognized":
             hard_rej = decision.reason
-        # Allow word_unknown slightly below confirm_floor into TENTATIVE only if OOD is near-range
-        if hard_rej == "word_unknown":
+        # Never promote a model-rejected word_unknown decision into CONFIRMED; keep <= TENTATIVE.
+        if hard_rej == "word_unknown" and decision.label is not None:
             hard_rej = None
         raw_floor = model.min_confidence.get(decision.candidate, model.default_min_confidence) if decision.candidate else 0.55
         # Guard against overly low per-class floors (e.g. 0.45 in multi-class expansion) during live inference.

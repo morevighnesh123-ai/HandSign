@@ -319,10 +319,13 @@ def stabilize_predictions(
 
 
 class StaticEventLifecycleState(StrEnum):
-    """Explicit event lifecycle preventing duplicate emissions and noise flickering."""
+    """Explicit event lifecycle enforcing GREY live candidates and GREEN completion events."""
 
-    IDLE = "IDLE"
+    WAITING = "WAITING"
+    IDLE = "WAITING"
+    SIGNING = "SIGNING"
     CANDIDATE = "CANDIDATE"
+    FINALIZING = "FINALIZING"
     CONFIRMED = "CONFIRMED"
     LOCKED = "LOCKED"
     REARMING = "REARMING"
@@ -330,19 +333,30 @@ class StaticEventLifecycleState(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class StaticStateMachineOptions:
-    """Configurable temporal & pose-transition rules for static Alphabet / Number events."""
+    """Configurable temporal, hand-lowering, and pose-transition rules for Alphabet / Number events."""
 
-    confirm_min_frames: int = 4
-    confirm_min_ms: int = 240
-    tentative_promote_min_frames: int = 6
-    tentative_promote_min_ms: int = 340
+    complete_on_lower: bool = True
+    confirm_min_frames: int = 3
+    confirm_min_ms: int = 140
+    tentative_promote_min_frames: int = 5
+    tentative_promote_min_ms: int = 240
     tentative_promote_min_avg_confidence: float = 0.52
-    min_dominant_ratio: float = 0.72
-    brief_gap_tolerance_ms: int = 240
+    min_dominant_ratio: float = 0.65
+    brief_gap_tolerance_ms: int = 360
+    abandon_gap_ms: int = 920
+    neutral_lower_ms: int = 120
+    lower_torso_y: float = 0.84
+    lower_drop_torso_y: float = 0.28
+    lower_drop_palms: float = 1.60
+    lower_frame_y: float = 0.68
     unlock_release_ms: int = 220
     unlock_pose_shift_palms: float = 0.36
-    switch_label_min_ms: int = 180
+    switch_label_min_frames: int = 3
+    switch_label_min_ms: int = 150
+    switch_min_prior_frames: int = 5
+    switch_min_prior_ms: int = 360
     rearm_settle_ms: int = 100
+    confirm_display_hold_ms: int = 900
     history_window_ms: int = 480
 
 
@@ -385,8 +399,43 @@ def _signature_distance(a: tuple[float, ...] | None, b: tuple[float, ...] | None
     return float(shape_delta + count_delta)
 
 
+def _hand_vertical_kinematics(
+    hands: Sequence["TrackedHand"],
+    upper_body: object | None,
+    aspect: float,
+) -> tuple[float, float, float, float | None] | None:
+    """Return `(raw_palm_y, scaled_palm_y, palm_scale, torso_y)` for highest visible hand."""
+    if not hands or not isfinite(aspect) or aspect <= 0:
+        return None
+    best: tuple[float, float, float, float | None] | None = None
+    ref = getattr(upper_body, "reference", None)
+    for hand in hands:
+        pts = hand.observation.landmarks
+        cx = sum(pts[idx].x for idx in (0, 5, 9, 13, 17)) / 5.0
+        raw_y = sum(pts[idx].y for idx in (0, 5, 9, 13, 17)) / 5.0
+        scaled_y = aspect * raw_y
+        scale = max(
+            0.015,
+            0.5 * (
+                hypot(pts[9].x - pts[0].x, aspect * (pts[9].y - pts[0].y))
+                + hypot(pts[17].x - pts[5].x, aspect * (pts[17].y - pts[5].y))
+            ),
+        )
+        torso_y: float | None = None
+        if ref is not None:
+            try:
+                _, ty = ref.project((cx, scaled_y))
+                if isfinite(ty):
+                    torso_y = float(ty)
+            except (TypeError, ValueError, ZeroDivisionError):
+                torso_y = None
+        if best is None or scaled_y < best[1]:
+            best = (raw_y, scaled_y, scale, torso_y)
+    return best
+
+
 class StaticSignEventStateMachine:
-    """Temporal static sign event engine: IDLE -> CANDIDATE -> CONFIRMED -> LOCKED -> REARMING."""
+    """Temporal static sign event engine with GREY candidate hold and GREEN completion confirmation."""
 
     def __init__(
         self,
@@ -396,8 +445,25 @@ class StaticSignEventStateMachine:
     ) -> None:
         self.options = options
         self._hand_counts = hand_counts
-        self.state: StaticEventLifecycleState = StaticEventLifecycleState.IDLE
+        self.state: StaticEventLifecycleState = StaticEventLifecycleState.WAITING
         self._votes: deque[tuple[int, str | None, float, bool, int]] = deque()
+        # Complete-on-lower active segment history:
+        # (ts, eligible_label, score, is_direct, hands_count, is_tail_transition, pose_signature, raw_decision)
+        self._seg_frames: list[tuple[int, str | None, float, bool, int, bool, tuple[float, ...] | None, "ConfidenceDecision"]] = []
+        self._seg_active: bool = False
+        self._had_raised_peak: bool = False
+        self._min_scaled_y: float | None = None
+        self._min_torso_y: float | None = None
+        self._last_kin_ts: int | None = None
+        self._last_kin: tuple[float, float, float, float | None] | None = None
+        self._last_down_vel: float = 0.0
+        self._lower_since_ms: int | None = None
+        self._absent_since_ms: int | None = None
+        self._resting_floor_scaled_y: float | None = None
+        self._resting_floor_torso_y: float | None = None
+        self._recent_confirmed_until_ms: int = -1
+        self._recent_confirmed_dec: "ConfidenceDecision | None" = None
+        self._recent_confirmed_event: SignEvent | None = None
         self._candidate_label: str | None = None
         self._candidate_start_ms: int = 0
         self._candidate_last_ms: int = 0
@@ -418,11 +484,15 @@ class StaticSignEventStateMachine:
 
     @property
     def current_event(self) -> SignEvent | None:
-        return self._locked_event
+        return self._locked_event or self._recent_confirmed_event
 
     def reset(self) -> None:
-        self.state = StaticEventLifecycleState.IDLE
+        self.state = StaticEventLifecycleState.WAITING
         self._votes.clear()
+        self._reset_segment_buffers()
+        self._recent_confirmed_until_ms = -1
+        self._recent_confirmed_dec = None
+        self._recent_confirmed_event = None
         self._candidate_label = None
         self._candidate_start_ms = 0
         self._candidate_last_ms = 0
@@ -437,9 +507,28 @@ class StaticSignEventStateMachine:
         self._alt_since_ms = None
         self._rearm_since_ms = None
 
+    def _reset_segment_buffers(self, *, keep_resting_floor: bool = False) -> None:
+        self._seg_frames.clear()
+        self._seg_active = False
+        self._had_raised_peak = False
+        self._min_scaled_y = None
+        self._min_torso_y = None
+        self._last_kin_ts = None
+        self._last_kin = None
+        self._last_down_vel = 0.0
+        self._lower_since_ms = None
+        self._absent_since_ms = None
+        if not keep_resting_floor:
+            self._resting_floor_scaled_y = None
+            self._resting_floor_torso_y = None
+
     def force_rearm(self, timestamp_ms: int) -> None:
         """Move cleanly into REARMING (used after Dynamic J/Z steals focus)."""
         self._votes.clear()
+        self._reset_segment_buffers()
+        self._recent_confirmed_until_ms = -1
+        self._recent_confirmed_dec = None
+        self._recent_confirmed_event = None
         self._candidate_label = None
         self._locked_label = None
         self._locked_event = None
@@ -459,15 +548,13 @@ class StaticSignEventStateMachine:
         detected_hands: int,
         pose_signature: tuple[float, ...] | None = None,
         suppress_confirm: bool = False,
+        hands: Sequence["TrackedHand"] = (),
+        upper_body: object | None = None,
+        aspect: float = 0.75,
     ) -> tuple["ConfidenceDecision", SignEvent | None, StaticEventLifecycleState, SignEvent | None]:
         from recognition.confidence_state import ConfidenceDecision, RecognitionState
 
         opts = self.options
-
-        # Prune vote buffer to sliding window.
-        while self._votes and timestamp_ms - self._votes[0][0] > opts.history_window_ms:
-            self._votes.popleft()
-
         eligible_label: str | None = None
         eligible_score = raw_decision.confidence if raw_decision.confidence is not None else 0.0
         is_direct_confirm = (
@@ -482,6 +569,25 @@ class StaticSignEventStateMachine:
         raw_cand = raw_decision.label if is_direct_confirm else (raw_decision.candidate if is_tentative else None)
         if raw_cand is not None and raw_cand in self._hand_counts and detected_hands in self._hand_counts[raw_cand]:
             eligible_label = raw_cand
+
+        if opts.complete_on_lower:
+            return self._update_complete_on_lower(
+                timestamp_ms,
+                raw_decision,
+                eligible_label=eligible_label,
+                eligible_score=eligible_score,
+                is_direct_confirm=is_direct_confirm,
+                detected_hands=detected_hands,
+                pose_signature=pose_signature,
+                suppress_confirm=suppress_confirm,
+                hands=hands,
+                upper_body=upper_body,
+                aspect=aspect,
+            )
+
+        # Prune vote buffer to sliding window (legacy mode).
+        while self._votes and timestamp_ms - self._votes[0][0] > opts.history_window_ms:
+            self._votes.popleft()
 
         # --- LOCKED: Hold single emission cleanly until deliberate neutral release, pose shift, or new stable sign ---
         if self.state in (StaticEventLifecycleState.CONFIRMED, StaticEventLifecycleState.LOCKED):
@@ -789,3 +895,421 @@ class StaticSignEventStateMachine:
             margin=raw_decision.margin,
             reason="rearming_transition",
         )
+
+    def _update_complete_on_lower(
+        self,
+        timestamp_ms: int,
+        raw_decision: "ConfidenceDecision",
+        *,
+        eligible_label: str | None,
+        eligible_score: float,
+        is_direct_confirm: bool,
+        detected_hands: int,
+        pose_signature: tuple[float, ...] | None,
+        suppress_confirm: bool,
+        hands: Sequence["TrackedHand"],
+        upper_body: object | None,
+        aspect: float,
+    ) -> tuple["ConfidenceDecision", SignEvent | None, StaticEventLifecycleState, SignEvent | None]:
+        from recognition.confidence_state import ConfidenceDecision, RecognitionState
+
+        opts = self.options
+
+        if self.state is StaticEventLifecycleState.REARMING:
+            if self._rearm_since_ms is None:
+                self._rearm_since_ms = timestamp_ms
+            if timestamp_ms - self._rearm_since_ms >= opts.rearm_settle_ms:
+                self._rearm_since_ms = None
+                self.state = StaticEventLifecycleState.WAITING
+            elif detected_hands <= 0:
+                if timestamp_ms <= self._recent_confirmed_until_ms and self._recent_confirmed_dec is not None:
+                    return self._recent_confirmed_dec, None, StaticEventLifecycleState.CONFIRMED, self._recent_confirmed_event
+                return self._rearming_decision(raw_decision, detected_hands), None, StaticEventLifecycleState.REARMING, None
+
+        if suppress_confirm and not self._seg_active:
+            return raw_decision, None, StaticEventLifecycleState.WAITING, None
+
+        kin = _hand_vertical_kinematics(hands, upper_body, aspect) if detected_hands > 0 else None
+
+        # 1. No usable hands visible: distinguish clean downward lowering exit vs transient occlusion gap.
+        if detected_hands <= 0:
+            self._resting_floor_scaled_y = None
+            self._resting_floor_torso_y = None
+            if self._seg_active:
+                if self._absent_since_ms is None:
+                    self._absent_since_ms = timestamp_ms
+                absent_ms = timestamp_ms - self._absent_since_ms
+                last_raw_y = self._last_kin[0] if self._last_kin is not None else 0.0
+                last_scaled_y = self._last_kin[1] if self._last_kin is not None else 0.0
+                last_scale = self._last_kin[2] if self._last_kin is not None else 0.08
+                last_torso_y = self._last_kin[3] if self._last_kin is not None else None
+                drop_palms = ((last_scaled_y - self._min_scaled_y) / max(0.015, last_scale)) if self._min_scaled_y is not None else 0.0
+                exited_downward = bool(
+                    self._lower_since_ms is not None
+                    or (
+                        self._had_raised_peak
+                        and (
+                            last_raw_y >= opts.lower_frame_y
+                            or (last_torso_y is not None and last_torso_y >= 0.72)
+                            or drop_palms >= 1.0
+                            or self._last_down_vel >= 1.2
+                        )
+                    )
+                )
+                lower_elapsed = (
+                    timestamp_ms - self._lower_since_ms
+                    if self._lower_since_ms is not None
+                    else absent_ms
+                )
+                if exited_downward and (lower_elapsed >= opts.neutral_lower_ms or absent_ms >= 60):
+                    return self._finalize_segment(timestamp_ms, raw_decision, reason_prefix="lowered_exit")
+                if not exited_downward and absent_ms <= opts.brief_gap_tolerance_ms:
+                    live_cand = self._current_core_candidate()
+                    if live_cand is not None:
+                        return self._pending_candidate_decision(
+                            raw_decision, live_cand, self._candidate_progress_core(timestamp_ms), reason="candidate_brief_gap",
+                        ), None, StaticEventLifecycleState.CANDIDATE, None
+                if absent_ms >= opts.abandon_gap_ms or (not exited_downward and absent_ms > opts.brief_gap_tolerance_ms):
+                    self._reset_segment_buffers()
+                    self.state = StaticEventLifecycleState.WAITING
+                    return raw_decision, None, self.state, None
+
+            if timestamp_ms <= self._recent_confirmed_until_ms and self._recent_confirmed_dec is not None:
+                return self._recent_confirmed_dec, None, StaticEventLifecycleState.CONFIRMED, self._recent_confirmed_event
+            self.state = StaticEventLifecycleState.WAITING
+            return raw_decision, None, StaticEventLifecycleState.WAITING, None
+
+        # 2. Hands visible: analyze vertical kinematics for raised signing vs hand lowered.
+        self._absent_since_ms = None
+        down_vel = 0.0
+        is_lowered_now = False
+        if kin is not None:
+            raw_y, scaled_y, palm_scale, torso_y = kin
+            if self._last_kin is not None and self._last_kin_ts is not None and timestamp_ms > self._last_kin_ts:
+                dt_s = max(0.015, (timestamp_ms - self._last_kin_ts) / 1000.0)
+                down_vel = (scaled_y - self._last_kin[1]) / max(0.015, palm_scale) / dt_s
+            self._last_kin = kin
+            self._last_kin_ts = timestamp_ms
+            self._last_down_vel = down_vel
+
+            pose_raised = torso_y is not None and torso_y <= 0.78
+            if torso_y is not None:
+                self._min_torso_y = torso_y if self._min_torso_y is None else min(self._min_torso_y, torso_y)
+            self._min_scaled_y = scaled_y if self._min_scaled_y is None else min(self._min_scaled_y, scaled_y)
+            if pose_raised or len(self._seg_frames) >= 2:
+                self._had_raised_peak = True
+
+            pose_lowered = bool(
+                torso_y is not None
+                and self._had_raised_peak
+                and self._min_torso_y is not None
+                and (
+                    (torso_y >= opts.lower_torso_y and (torso_y - self._min_torso_y) >= opts.lower_drop_torso_y)
+                    or torso_y >= 1.05
+                )
+            )
+            drop_palms = (scaled_y - self._min_scaled_y) / max(0.015, palm_scale)
+            palm_lowered = bool(
+                self._had_raised_peak
+                and drop_palms >= opts.lower_drop_palms
+                and (raw_y >= opts.lower_frame_y or torso_y is None)
+            )
+            is_lowered_now = pose_lowered or palm_lowered
+
+            # If a previous sign already lowered to rest and the hand stays still down low, do not start a phantom sign.
+            still_at_rest_floor = False
+            if not self._seg_active:
+                if self._resting_floor_torso_y is not None and torso_y is not None:
+                    still_at_rest_floor = torso_y >= min(opts.lower_torso_y, self._resting_floor_torso_y - 0.12)
+                elif self._resting_floor_scaled_y is not None:
+                    still_at_rest_floor = scaled_y >= self._resting_floor_scaled_y - 0.65 * palm_scale
+                if still_at_rest_floor:
+                    is_lowered_now = True
+                else:
+                    self._resting_floor_scaled_y = None
+                    self._resting_floor_torso_y = None
+        else:
+            # No geometry kwargs supplied cleanly -> infer active peak once >= 2 valid candidate frames collected
+            if len(self._seg_frames) >= 2:
+                self._had_raised_peak = True
+
+        # Hand is currently lowered cleanly after active signing -> complete once neutral hold met.
+        if is_lowered_now:
+            if self._seg_active:
+                if self._lower_since_ms is None:
+                    self._lower_since_ms = timestamp_ms
+                if timestamp_ms - self._lower_since_ms >= opts.neutral_lower_ms:
+                    if kin is not None:
+                        self._resting_floor_scaled_y = kin[1]
+                        self._resting_floor_torso_y = kin[3]
+                    return self._finalize_segment(timestamp_ms, raw_decision, reason_prefix="hand_lowered", keep_resting_floor=True)
+                live_cand = self._current_core_candidate()
+                self.state = StaticEventLifecycleState.FINALIZING
+                return self._pending_candidate_decision(
+                    raw_decision, live_cand or raw_decision.candidate, 0.96, reason="finalizing_hand_lower",
+                ), None, StaticEventLifecycleState.FINALIZING, None
+            if timestamp_ms <= self._recent_confirmed_until_ms and self._recent_confirmed_dec is not None:
+                return self._recent_confirmed_dec, None, StaticEventLifecycleState.CONFIRMED, self._recent_confirmed_event
+            self.state = StaticEventLifecycleState.WAITING
+            return ConfidenceDecision(
+                state=RecognitionState.UNKNOWN, label=None, candidate=None,
+                confidence=raw_decision.confidence, raw_score=raw_decision.raw_score,
+                runner_up=None, runner_up_confidence=None, margin=0.0, reason="hands_lowered_neutral",
+            ), None, StaticEventLifecycleState.WAITING, None
+
+        # Hand is actively raised: clear previous post-confirm display hold so next GREY candidate takes focus!
+        self._lower_since_ms = None
+        self._recent_confirmed_until_ms = -1
+        self._recent_confirmed_dec = None
+        self._recent_confirmed_event = None
+        if suppress_confirm:
+            # A dynamic J/Z stroke is underway while hand stays raised: freeze static votes without discarding prior settled core,
+            # allowing hand-lowering completion above to still work cleanly if this drop is a lowering stroke.
+            if self._seg_active and (live_cand := self._current_core_candidate()) is not None:
+                return (
+                    self._pending_candidate_decision(
+                        raw_decision, live_cand, self._candidate_progress_core(timestamp_ms), reason="candidate_motion_paused",
+                    ),
+                    None,
+                    StaticEventLifecycleState.CANDIDATE,
+                    None,
+                )
+            return raw_decision, None, StaticEventLifecycleState.SIGNING, None
+        if not self._seg_active:
+            self._seg_active = True
+
+        is_tail = down_vel >= 2.2
+        self._seg_frames.append((
+            timestamp_ms, eligible_label, eligible_score, is_direct_confirm,
+            detected_hands, is_tail, pose_signature, raw_decision,
+        ))
+        if len(self._seg_frames) > 120:
+            self._seg_frames.pop(0)
+
+        # Continuous signing fallback: if a clear prior settled sign transitions cleanly into a distinct pose
+        # without full hand lowering, finalize the prior segment ONCE and seed the new candidate!
+        if len(self._seg_frames) >= opts.switch_min_prior_frames + opts.switch_label_min_frames:
+            newest_lbl = self._seg_frames[-1][1]
+            if newest_lbl is not None:
+                run_start = len(self._seg_frames) - 1
+                while run_start > 0 and self._seg_frames[run_start - 1][1] == newest_lbl:
+                    run_start -= 1
+                tail_slice = self._seg_frames[run_start:]
+                if (
+                    len(tail_slice) >= opts.switch_label_min_frames
+                    and (tail_slice[-1][0] - tail_slice[0][0]) >= opts.switch_label_min_ms
+                ):
+                    prior_rows = self._seg_frames[:run_start]
+                    prior_cand = self._core_summary(prior_rows)
+                    if (
+                        prior_cand is not None
+                        and prior_cand[0] != newest_lbl
+                        and prior_cand[1] >= opts.switch_min_prior_frames
+                        and prior_cand[2] >= opts.switch_min_prior_ms
+                    ):
+                        sig_before = next((r[6] for r in reversed(prior_rows) if r[6] is not None), None)
+                        sig_now = tail_slice[-1][6]
+                        shifted = sig_before is None or sig_now is None or _signature_distance(sig_before, sig_now) >= 0.18
+                        if shifted:
+                            conf_dec, ev, _, _ = self._finalize_segment(
+                                tail_slice[0][0] - 1,
+                                raw_decision,
+                                override_rows=prior_rows,
+                                reason_prefix="sign_transition",
+                                keep_recent_hold=False,
+                            )
+                            if ev is not None:
+                                # Immediately seed new candidate B cleanly in GREY so UI doesn't flash dead space.
+                                self._seg_active = True
+                                self._seg_frames = list(tail_slice)
+                                self._had_raised_peak = True
+                                self._candidate_label = newest_lbl
+                                return conf_dec, ev, StaticEventLifecycleState.CONFIRMED, ev
+
+        live_cand = self._current_core_candidate()
+        if live_cand is not None:
+            self._candidate_label = live_cand
+            self.state = StaticEventLifecycleState.CANDIDATE
+            return (
+                self._pending_candidate_decision(
+                    raw_decision, live_cand, self._candidate_progress_core(timestamp_ms), reason="live_candidate_signing",
+                ),
+                None,
+                StaticEventLifecycleState.CANDIDATE,
+                None,
+            )
+
+        self.state = StaticEventLifecycleState.SIGNING
+        signing_dec = ConfidenceDecision(
+            state=raw_decision.state if raw_decision.state in (RecognitionState.UNCERTAIN, RecognitionState.UNKNOWN) else RecognitionState.UNCERTAIN,
+            label=None,
+            candidate=raw_decision.candidate,
+            confidence=raw_decision.confidence,
+            raw_score=raw_decision.raw_score,
+            runner_up=raw_decision.runner_up,
+            runner_up_confidence=raw_decision.runner_up_confidence,
+            margin=raw_decision.margin,
+            reason=raw_decision.reason or "signing_in_progress",
+            promotion_progress=0.15,
+        )
+        return signing_dec, None, StaticEventLifecycleState.SIGNING, None
+
+    def _core_rows(self, rows: list | None = None) -> list:
+        src = self._seg_frames if rows is None else rows
+        core = [r for r in src if not r[5]]
+        return core if len(core) >= 2 else src
+
+    def _core_summary(self, rows: list | None = None) -> tuple[str, int, int, float, int, int, float, int, "ConfidenceDecision"] | None:
+        core = self._core_rows(rows)
+        valid = [r for r in core if r[1] is not None]
+        if not valid:
+            return None
+        weights: Counter[str] = Counter()
+        for r in valid:
+            weights[r[1]] += 1
+        winner, win_count = weights.most_common(1)[0]
+        win_rows = [r for r in valid if r[1] == winner]
+        span_ms = (win_rows[-1][0] - win_rows[0][0]) if len(win_rows) >= 2 else 0
+        avg_conf = sum(r[2] for r in win_rows) / max(1, len(win_rows))
+        direct_cnt = sum(1 for r in win_rows if r[3])
+        hands_mode = Counter(r[4] for r in win_rows).most_common(1)[0][0]
+        dominance = win_count / max(1, len(core))
+        last_dec = win_rows[-1][7]
+        return winner, win_count, span_ms, avg_conf, direct_cnt, hands_mode, dominance, win_rows[0][0], last_dec
+
+    def _current_core_candidate(self) -> str | None:
+        summary = self._core_summary()
+        if summary is None:
+            return None
+        return summary[0]
+
+    def _candidate_progress_core(self, timestamp_ms: int) -> float:
+        summary = self._core_summary()
+        if summary is None:
+            return 0.15
+        _, win_count, span_ms, _, _, _, _, _, _ = summary
+        p_frames = win_count / max(1, self.options.confirm_min_frames)
+        p_time = span_ms / max(1, self.options.confirm_min_ms)
+        return round(float(max(0.15, min(0.95, min(p_frames, p_time)))), 3)
+
+    def _pending_candidate_decision(
+        self,
+        raw_decision: "ConfidenceDecision",
+        candidate: str | None,
+        progress: float,
+        *,
+        reason: str,
+    ) -> "ConfidenceDecision":
+        from recognition.confidence_state import ConfidenceDecision, RecognitionState
+
+        return ConfidenceDecision(
+            state=RecognitionState.TENTATIVE if candidate else raw_decision.state,
+            label=None,
+            candidate=candidate,
+            confidence=raw_decision.confidence,
+            raw_score=raw_decision.raw_score,
+            runner_up=raw_decision.runner_up,
+            runner_up_confidence=raw_decision.runner_up_confidence,
+            margin=raw_decision.margin,
+            reason=reason,
+            promotion_progress=progress,
+        )
+
+    def _finalize_segment(
+        self,
+        timestamp_ms: int,
+        raw_decision: "ConfidenceDecision",
+        *,
+        override_rows: list | None = None,
+        reason_prefix: str = "completed",
+        keep_recent_hold: bool = True,
+        keep_resting_floor: bool = False,
+    ) -> tuple["ConfidenceDecision", SignEvent | None, StaticEventLifecycleState, SignEvent | None]:
+        from recognition.confidence_state import ConfidenceDecision, RecognitionState
+
+        opts = self.options
+        summary = self._core_summary(override_rows)
+        if override_rows is None:
+            self._reset_segment_buffers(keep_resting_floor=keep_resting_floor)
+
+        if summary is None:
+            self.state = StaticEventLifecycleState.WAITING
+            return ConfidenceDecision(
+                state=RecognitionState.UNKNOWN, label=None, candidate=raw_decision.candidate,
+                confidence=raw_decision.confidence, raw_score=raw_decision.raw_score,
+                runner_up=raw_decision.runner_up, runner_up_confidence=raw_decision.runner_up_confidence,
+                margin=raw_decision.margin, reason=f"{reason_prefix}_unclear",
+            ), None, StaticEventLifecycleState.WAITING, None
+
+        winner, win_count, span_ms, avg_conf, direct_cnt, hands_mode, dominance, start_ms, sample_dec = summary
+        strong_enough = (
+            win_count >= opts.confirm_min_frames
+            and span_ms >= opts.confirm_min_ms
+            and dominance >= opts.min_dominant_ratio
+            and (direct_cnt >= 1 or (win_count >= opts.tentative_promote_min_frames and avg_conf >= opts.tentative_promote_min_avg_confidence))
+        )
+        if not strong_enough:
+            self._rearm_since_ms = timestamp_ms
+            self.state = StaticEventLifecycleState.REARMING
+            unc_dec = ConfidenceDecision(
+                state=RecognitionState.TENTATIVE if win_count >= 2 and avg_conf >= 0.45 else RecognitionState.UNCERTAIN,
+                label=None,
+                candidate=winner,
+                confidence=round(avg_conf, 4),
+                raw_score=sample_dec.raw_score,
+                runner_up=sample_dec.runner_up,
+                runner_up_confidence=sample_dec.runner_up_confidence,
+                margin=sample_dec.margin,
+                reason=f"{reason_prefix}_insufficient_confidence",
+                promotion_progress=round(min(0.9, avg_conf), 3),
+            )
+            return unc_dec, None, StaticEventLifecycleState.REARMING, None
+
+        end_ms = max(start_ms + 1, timestamp_ms)
+        event = SignEvent(
+            label=winner,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            duration_ms=end_ms - start_ms,
+            supporting_frames=win_count,
+            support_duration_ms=span_ms,
+            average_model_score=round(avg_conf, 4),
+            detected_hands=hands_mode,
+        )
+        conf_dec = ConfidenceDecision(
+            state=RecognitionState.CONFIRMED,
+            label=winner,
+            candidate=winner,
+            confidence=round(avg_conf, 4),
+            raw_score=sample_dec.raw_score,
+            runner_up=sample_dec.runner_up,
+            runner_up_confidence=sample_dec.runner_up_confidence,
+            margin=sample_dec.margin,
+            reason=f"{reason_prefix}_confirmed",
+            promotion_progress=1.0,
+        )
+        if keep_recent_hold:
+            self._recent_confirmed_until_ms = timestamp_ms + opts.confirm_display_hold_ms
+            self._recent_confirmed_dec = conf_dec
+            self._recent_confirmed_event = event
+        self._rearm_since_ms = timestamp_ms
+        self.state = StaticEventLifecycleState.CONFIRMED
+        return conf_dec, event, StaticEventLifecycleState.CONFIRMED, event
+
+    def finalize_eof(self, timestamp_ms: int) -> tuple["ConfidenceDecision", SignEvent | None]:
+        """Flush a settled raised sign at video EOF without inventing weak fragments."""
+        from recognition.confidence_state import ConfidenceDecision, RecognitionState
+
+        if not self._seg_active or not self._seg_frames:
+            return ConfidenceDecision(
+                state=RecognitionState.UNKNOWN, label=None, candidate=None,
+                confidence=None, raw_score=None, runner_up=None,
+                runner_up_confidence=None, margin=0.0, reason="eof_empty",
+            ), None
+        dec, ev, _, _ = self._finalize_segment(
+            timestamp_ms,
+            self._seg_frames[-1][7],
+            reason_prefix="eof_completed",
+            keep_recent_hold=False,
+        )
+        return dec, ev

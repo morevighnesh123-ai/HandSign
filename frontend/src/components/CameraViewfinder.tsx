@@ -100,7 +100,10 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
       : latestPrediction?.fps ?? null;
 
   const isCustomAspect = aspectRatio !== 'auto';
-  const fitClass = isCustomAspect ? 'object-cover' : 'object-contain';
+  const effectiveFitMode: 'cover' | 'contain' = fillContainer || isCustomAspect ? 'cover' : 'contain';
+  const fitClass = effectiveFitMode === 'cover' ? 'object-cover' : 'object-contain';
+  const sourceWidth = videoRef.current?.videoWidth || latestPrediction?.resolution?.[0] || 640;
+  const sourceHeight = videoRef.current?.videoHeight || latestPrediction?.resolution?.[1] || 480;
   const aspectClass =
     aspectRatio === '16:9'
       ? 'aspect-video'
@@ -186,28 +189,21 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
           </button>
 
           {onChangeAspectRatio && (
-            <div
-              role="group"
-              aria-label="Camera aspect ratio"
-              className={`inline-flex items-center rounded-lg border p-0.5 ${theme.bgInset}`}
-            >
-              {ASPECT_OPTIONS.map((opt) => {
-                const active = aspectRatio === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChangeAspectRatio(opt.id)}
-                    aria-pressed={active}
-                    className={`px-2 py-1 rounded-md text-[11px] font-mono transition ${
-                      active ? `${accentSoft} font-semibold` : `${theme.textMuted} hover:opacity-90`
-                    }`}
-                  >
+            <label className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-mono ${theme.bgInset}`}>
+              <span className={`hidden sm:inline ${theme.textMuted}`}>Ratio</span>
+              <select
+                aria-label="Camera aspect ratio"
+                value={aspectRatio}
+                onChange={(e) => onChangeAspectRatio(e.target.value as CameraAspectRatio)}
+                className="bg-transparent outline-none cursor-pointer font-mono text-[11px]"
+              >
+                {ASPECT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="bg-zinc-900 text-zinc-100">
                     {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
 
           {onFullscreen && (
@@ -263,9 +259,9 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               showLinks={showLinks}
               mirrored={mirrorCamera}
               accentHex={accent.hexPrimary}
-              frameWidth={latestPrediction?.resolution?.[0]}
-              frameHeight={latestPrediction?.resolution?.[1]}
-              fitMode={isCustomAspect ? 'cover' : 'contain'}
+              frameWidth={sourceWidth}
+              frameHeight={sourceHeight}
+              fitMode={effectiveFitMode}
               landmarkSubRef={landmarkSubRef}
             />
           )}
@@ -292,7 +288,11 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
                 {displayedFps != null ? displayedFps.toFixed(0) : '—'} FPS · {latestPrediction?.processing_ms?.toFixed(0) || '—'} ms
               </span>
             )}
-            <ConfidenceBadge state={isConnected ? recognitionState : 'DISCONNECTED'} compact />
+            <ConfidenceBadge
+              state={isConnected ? recognitionState : 'DISCONNECTED'}
+              lifecycleState={latestPrediction?.lifecycle_state}
+              compact
+            />
           </div>
         </div>
 

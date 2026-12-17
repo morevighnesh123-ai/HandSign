@@ -26,6 +26,7 @@ from recognition.word_body_features import (
 )
 from recognition.word_body_model import (
     DEFAULT_BODY_V3_MODEL,
+    DEFAULT_BODY_V5_MODEL,
     BodyAwareWordModel,
     ChannelExpert,
     default_body_word_model,
@@ -271,8 +272,9 @@ def test_augment_training_live_windows_deduplicates_isolated_span() -> None:
 
 
 def test_default_word_model_remains_v3_and_local_v4_candidate_valid_when_present() -> None:
-    # Even when word_signs_body_v4 candidate exists locally, default stays v3 until live HELLO/WORK matches v3.
-    if (DEFAULT_BODY_V3_MODEL / "model.json").is_file():
+    if (DEFAULT_BODY_V5_MODEL / "model.json").is_file():
+        assert default_body_word_model() == DEFAULT_BODY_V5_MODEL
+    elif (DEFAULT_BODY_V3_MODEL / "model.json").is_file():
         assert default_body_word_model() == DEFAULT_BODY_V3_MODEL
 
     v4_dir = Path("model/trained/word_signs_body_v4")

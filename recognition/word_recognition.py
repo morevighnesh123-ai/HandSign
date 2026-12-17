@@ -137,8 +137,14 @@ class WordSegmenter:
         self._blank_since = -1
         self._blank_frames = 0
         self._rows: list[RecordingFrame] = []
-        self._rest = RestBoundary(track_height=self._phases, require_settled=self._body_aware) if self._temporal else None
+        self._rest = (
+            RestBoundary(track_height=self._phases, require_settled=self._body_aware, body_aware=self._body_aware)
+            if self._temporal
+            else None
+        )
         self._missing_frames = self._pending_frames = 0
+        self._torso_min_y: float | None = None
+        self._torso_lower_since_ms: int | None = None
 
     def _reset(self) -> None:
         self._armed = False
@@ -147,7 +153,13 @@ class WordSegmenter:
         self._blank_since = -1
         self._blank_frames = 0
         self._missing_frames = self._pending_frames = 0
-        self._rest = RestBoundary(track_height=self._phases, require_settled=self._body_aware) if self._temporal else None
+        self._torso_min_y = None
+        self._torso_lower_since_ms = None
+        self._rest = (
+            RestBoundary(track_height=self._phases, require_settled=self._body_aware, body_aware=self._body_aware)
+            if self._temporal
+            else None
+        )
         if self._end_hold is not None:
             self._end_hold = BodyEndPoseHold() if self._body_aware else EndPoseHold()
 
@@ -197,7 +209,7 @@ class WordSegmenter:
         return result.clip
 
     def update(self, time_ms: int, hands: tuple[TrackedHand, ...], *, aspect: float,
-               valid: bool = True) -> WordClip | None:
+               valid: bool = True, upper_body: object | None = None) -> WordClip | None:
         if time_ms <= self._last_time or not isfinite(aspect) or aspect <= 0:
             raise ValueError("Word recognition requires increasing timestamps and a positive frame aspect.")
         self.boundary = None
@@ -214,6 +226,7 @@ class WordSegmenter:
             self.status = "invalid_frame"
             self._blank_since = -1
             self._blank_frames = 0
+            self._torso_lower_since_ms = None
             if self._rest is not None:
                 self._rest.pause()
                 self._pending_frames += bool(self._rows)
@@ -221,15 +234,18 @@ class WordSegmenter:
         self._last_valid = time_ms
 
         if not hands:
+            self._torso_lower_since_ms = None
             if self._rest is not None:
                 self._rest.pause()
                 self._pending_frames += bool(self._rows)
             if self._blank_since < 0:
                 self._blank_since = time_ms
             self._blank_frames += 1
+            min_blank_frames = 2 if self._body_aware else 3
+            min_blank_ms = 140 if self._body_aware else 300
             if (self._rows and self._rest is not None and self._rest.height is not None
-                    and self._rest.height.lowered and self._blank_frames >= 3
-                    and 300 <= time_ms - self._blank_since < RELEASE_MS):
+                    and self._rest.height.lowered and self._blank_frames >= min_blank_frames
+                    and min_blank_ms <= time_ms - self._blank_since < RELEASE_MS):
                 return self._finish(aspect, boundary="lowered_then_clear", rearm=False)
             # A full uninterrupted release still rearms after an earlier event.
             if self._blank_frames < 3 or time_ms - self._blank_since < RELEASE_MS:
@@ -255,6 +271,33 @@ class WordSegmenter:
         self._missing_frames += self._pending_frames
         self._pending_frames = 0
         self.status = "word_collecting_end_hold" if self._end_hold is not None else "word_collecting"
+
+        # Upper-body shoulder/torso lowering completion signal (primary completion cue when pose is available).
+        ref = getattr(upper_body, "reference", None)
+        if self._body_aware and ref is not None and len(self._rows) >= 6:
+            highest_ty: float | None = None
+            for hand in hands:
+                pts = hand.observation.landmarks
+                cx = sum(pts[idx].x for idx in (0, 5, 9, 13, 17)) / 5.0
+                sy = aspect * sum(pts[idx].y for idx in (0, 5, 9, 13, 17)) / 5.0
+                try:
+                    _, ty = ref.project((cx, sy))
+                    if isfinite(ty) and (highest_ty is None or ty < highest_ty):
+                        highest_ty = float(ty)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    pass
+            if highest_ty is not None:
+                self._torso_min_y = highest_ty if self._torso_min_y is None else min(self._torso_min_y, highest_ty)
+                peaked = self._torso_min_y <= 0.78
+                lowered_now = peaked and ((highest_ty >= 0.86 and highest_ty - self._torso_min_y >= 0.28) or highest_ty >= 1.05)
+                if lowered_now:
+                    if self._torso_lower_since_ms is None:
+                        self._torso_lower_since_ms = time_ms
+                    elif time_ms - self._torso_lower_since_ms >= 120:
+                        return self._finish(aspect, boundary="lowered_to_rest", rearm=False)
+                else:
+                    self._torso_lower_since_ms = None
+
         if self._rest is not None and self._rest.update(time_ms, hands, aspect):
             return self._finish(aspect, boundary=self._rest.boundary, rearm=False)
         if self._end_hold is not None and self._end_hold.update(time_ms, hands, aspect):

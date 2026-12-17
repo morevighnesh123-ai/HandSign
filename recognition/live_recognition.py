@@ -298,6 +298,10 @@ class _LiveWords:
         self._last_eval_until_ms: int = -1
         self._last_eval_status: str = "word_ready"
         self._stroke_votes: deque[tuple[int, str | None, float]] = deque(maxlen=24)
+        self.lifecycle_state: str = "WAITING"
+        self._confirmed_hold_until_ms: int = -1
+        self._confirmed_hold_dec: ConfidenceDecision | None = None
+        self._confirmed_hold_event: SignEvent | None = None
 
     def temporal_snapshot(self) -> dict[str, object]:
         min_frames = 6
@@ -316,6 +320,7 @@ class _LiveWords:
             "min_duration_ms": min_dur,
             "ready": bool(win_frames >= min_frames and win_dur >= min_dur),
             "segment_state": self._segmenter.status,
+            "lifecycle_state": self.lifecycle_state,
             "in_progress": bool(win_frames > 0),
             "continuous_active": self.continuous,
         }
@@ -547,7 +552,7 @@ class _LiveWords:
             # The segmenter permits six seconds of signing plus its release dwell.
             while self._positions and time_ms - self._positions[0][0] > 7_000:
                 self._positions.popleft()
-        clip = self._segmenter.update(time_ms, hands, aspect=aspect, valid=valid)
+        clip = self._segmenter.update(time_ms, hands, aspect=aspect, valid=valid, upper_body=upper_body)
         if self.continuous and clip is None and valid and hands:
             if self._segmenter.reset_reason in ("camera_gap", "tracking_gap", "long_window"):
                 self._segmenter.rearm_continuous(
@@ -651,19 +656,28 @@ class _LiveWords:
                         frame_count=clip.frames, hands_count=clip.hands, time_ms=time_ms,
                     )
                     if accepted is not None:
+                        self.lifecycle_state = "CONFIRMED"
+                        self._confirmed_hold_until_ms = time_ms + 900
+                        self._confirmed_hold_dec = self.last_confidence_decision
+                        self._confirmed_hold_event = accepted
                         if self._segmenter.boundary == "held_after_motion":
                             self._segmenter.confirm_end_hold()
                         if self.continuous:
                             self._segmenter.rearm_continuous()
-                elif self.continuous:
-                    self._reset_continuous_stroke(None)
-                    if not self._segmenter._armed and valid and hands:
-                        # Keep collecting fresh frames after an unconfirmed boundary when hands stay visible.
-                        if self._segmenter.boundary in ("held_after_motion", "lowered_to_rest", "returned_to_rest"):
-                            self._segmenter.rearm_continuous()
+                    else:
+                        self.lifecycle_state = "REARMING"
+                else:
+                    self.lifecycle_state = "REARMING"
+                    if self.continuous:
+                        self._reset_continuous_stroke(None)
+                        if not self._segmenter._armed and valid and hands:
+                            # Keep collecting fresh frames after an unconfirmed boundary when hands stay visible.
+                            if self._segmenter.boundary in ("held_after_motion", "lowered_to_rest", "returned_to_rest"):
+                                self._segmenter.rearm_continuous()
                 self._word = accepted
-                if self.continuous and accepted is not None:
-                    self._pause_finalized_at_ms = time_ms
+                if accepted is not None:
+                    if self.continuous:
+                        self._pause_finalized_at_ms = time_ms
                     return self._word, accepted, "stable", self._distance
             else:
                 if self.model.face_context is not None:
@@ -699,6 +713,7 @@ class _LiveWords:
             self._word, self._distance = None, None
             self.last_rejection_reason = "word_incomplete"
             self.last_confidence_decision = word_confidence_decision(None, self.model, fallback_status="word_incomplete")
+            self.lifecycle_state = "REARMING"
             self._status, self._until = status, time_ms + 900
             if self.continuous and valid and hands:
                 self._reset_continuous_stroke(time_ms)
@@ -706,9 +721,15 @@ class _LiveWords:
         elif status not in ("word_ready", "word_wait_release"):
             self._until = -1
 
+        # Clear completed GREEN display hold as soon as user starts actively signing a new gesture.
+        if hands and self._stroke_excursion_palms() >= 0.28 and self._motion_resumed_since_confirm:
+            self._confirmed_hold_until_ms = -1
+            self._confirmed_hold_dec = None
+            self._confirmed_hold_event = None
+
         # In continuous live sessions:
-        # Surface TENTATIVE candidate preview while the gesture is actively unfolding (never auto-confirming mid-stroke
-        # or chopping active segments before a true boundary completes!).
+        # Surface GREY CANDIDATE / SIGNING preview while the gesture is actively unfolding
+        # (never confirming mid-stroke or adding to Sentence Builder before completion!).
         if (
             self.continuous
             and self.is_body_aware
@@ -752,15 +773,24 @@ class _LiveWords:
                             reason="awaiting_sign_completion",
                             promotion_progress=round(min(0.9, max(0.35, ((time_ms - eval_start) / 1_100))), 3),
                         )
+                    self.lifecycle_state = "CANDIDATE" if raw_cd.candidate else "SIGNING"
                     self.last_confidence_decision = raw_cd
                     self._last_eval_status = raw_cd.reason
                     self._last_eval_until_ms = time_ms + 320
                     return None, None, raw_cd.reason, self._distance
 
+        if self._confirmed_hold_until_ms >= time_ms and self._confirmed_hold_dec is not None:
+            self.lifecycle_state = "CONFIRMED"
+            self.last_confidence_decision = self._confirmed_hold_dec
+            return self._confirmed_hold_event, None, "stable", self._distance
+
         if time_ms <= self._until:
+            self.lifecycle_state = "CONFIRMED" if self._word is not None else "REARMING"
             return self._word, accepted, self._status, self._distance
         if self.continuous and time_ms <= self._last_eval_until_ms and self.last_confidence_decision is not None:
+            self.lifecycle_state = "CANDIDATE" if self.last_confidence_decision.candidate else "SIGNING"
             return None, accepted, self._last_eval_status, self._distance
+        self.lifecycle_state = "SIGNING" if (valid and hands and self._window_frames > 0) else "WAITING"
         self.last_confidence_decision = word_confidence_decision(None, self.model, fallback_status=status) if self.model is not None else None
         return None, accepted, status, None
 

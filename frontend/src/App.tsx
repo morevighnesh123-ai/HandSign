@@ -4,6 +4,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Command,
   Hash,
@@ -42,9 +43,11 @@ import { getSavedBackendUrl } from './services/backendConnection';
 import {
   captureVideoFrameJpeg,
   captureVideoFrameJpegBlob,
+  createAsyncJpegEncoder,
   getRecommendedStreamProfile,
   openBrowserCamera,
   stopMediaStream,
+  type AsyncJpegEncoder,
 } from './services/cameraService';
 import { subscribeAppLifecycle } from './services/lifecycle';
 import type { SocketConnectionStatus } from './services/liveSocket';
@@ -88,7 +91,7 @@ import type {
 } from './types/handsign';
 
 function getDefaultTargetFps(): number {
-  return detectPlatform() === 'capacitor' ? 24 : 30;
+  return 30;
 }
 
 const DEFAULT_PIPELINE_METRICS: RuntimePipelineMetrics = {
@@ -234,6 +237,21 @@ export function HandSignStudioApp() {
   });
   const [activePage, setActivePage] = useState<PageId>('translate');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readSyncStorage('handsign_sidebar_collapsed') === '1'
+  );
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      void appStorage.setItem('handsign_sidebar_collapsed', next ? '1' : '0');
+      try {
+        window.localStorage.setItem('handsign_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // Ignore restricted storage environments
+      }
+      return next;
+    });
+  }, []);
   const [signsMenuOpen, setSignsMenuOpen] = useState(true);
   const [moreNavOpen, setMoreNavOpen] = useState(false);
   const [isCameraFullscreen, setIsCameraFullscreen] = useState(false);
@@ -318,6 +336,7 @@ export function HandSignStudioApp() {
   const fullscreenVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const asyncEncoderRef = useRef<AsyncJpegEncoder | null>(null);
   const framePumpTimerRef = useRef<number | null>(null);
   const framePumpCleanupRef = useRef<(() => void) | null>(null);
   const landmarkSubRef = useRef<((payload: LandmarkPayload | null) => void) | null>(null);
@@ -330,10 +349,12 @@ export function HandSignStudioApp() {
     seq: 0,
     encodingInFlight: false,
     lastSentPerfMs: 0,
-    lastVideoTime: -1,
+    lastSeenVideoTime: -1,
+    lastSentVideoTime: -1,
     cameraFrameTimes: [] as number[],
     processedFrameTimes: [] as number[],
     droppedFrames: 0,
+    serverDroppedFrames: 0,
   });
   const socketRef = useRef<LiveRecognitionConnection | null>(null);
   const lastAcceptedEventSigRef = useRef<string | null>(null);
@@ -561,22 +582,25 @@ export function HandSignStudioApp() {
 
   const appendConfirmedToken = useCallback(
     (label: string, category: 'Alphabet' | 'Numbers' | 'Gestures', scorePercent: number | null) => {
+      const cleanToken = label.trim().toUpperCase();
+      if (!cleanToken || cleanToken === 'UNKNOWN' || cleanToken === 'UNCERTAIN' || cleanToken === 'OTHER') {
+        return;
+      }
       pushUndo();
       if (category === 'Gestures') {
-        const cleanWord = label.trim().toUpperCase();
         setSentence((prev) => {
           const pending = currentWordLetters.join('');
-          return [prev, pending, cleanWord].filter(Boolean).join(' ');
+          return [prev, pending, cleanToken].filter(Boolean).join(' ');
         });
         setCurrentWordLetters([]);
-        if (autoSpeakRef.current) handleSpeak(cleanWord);
+        if (autoSpeakRef.current) handleSpeak(cleanToken);
       } else {
-        setCurrentWordLetters((prev) => [...prev, label]);
-        if (autoSpeakRef.current) handleSpeak(label);
+        setCurrentWordLetters((prev) => [...prev, cleanToken]);
+        if (autoSpeakRef.current) handleSpeak(cleanToken);
       }
       setRecentTimeline((prev) => [
         {
-          label,
+          label: cleanToken,
           category,
           confidence: scorePercent,
           state: 'CONFIRMED',
@@ -640,6 +664,10 @@ export function HandSignStudioApp() {
     }
     stopMediaStream(mediaStreamRef.current);
     mediaStreamRef.current = null;
+    if (asyncEncoderRef.current) {
+      asyncEncoderRef.current.dispose();
+      asyncEncoderRef.current = null;
+    }
     if (videoRef.current) videoRef.current.srcObject = null;
     if (fullscreenVideoRef.current) fullscreenVideoRef.current.srcObject = null;
     landmarkSubRef.current?.(null);
@@ -649,10 +677,12 @@ export function HandSignStudioApp() {
       seq: 0,
       encodingInFlight: false,
       lastSentPerfMs: 0,
-      lastVideoTime: -1,
+      lastSeenVideoTime: -1,
+      lastSentVideoTime: -1,
       cameraFrameTimes: [],
       processedFrameTimes: [],
       droppedFrames: 0,
+      serverDroppedFrames: 0,
     };
     setHostPreviewUrl(null);
     setCameraState('idle');
@@ -763,10 +793,16 @@ export function HandSignStudioApp() {
               ? `${pred.resolution[0]}x${pred.resolution[1]}`
               : pipelineMetricsRef.current.resolution;
 
+          const srvDropped =
+            typeof (pred as unknown as { server_dropped_frames?: number }).server_dropped_frames === 'number'
+              ? (pred as unknown as { server_dropped_frames: number }).server_dropped_frames
+              : 0;
+          pumpStatsRef.current.serverDroppedFrames = Math.max(pumpStatsRef.current.serverDroppedFrames, srvDropped);
+
           pipelineMetricsRef.current = {
             cameraFps: pipelineMetricsRef.current.cameraFps,
             processedFps: source === 'host' ? Math.round(pred.fps || procFps) : procFps,
-            droppedFrames: pumpStatsRef.current.droppedFrames,
+            droppedFrames: pumpStatsRef.current.droppedFrames + pumpStatsRef.current.serverDroppedFrames,
             wsLatencyMs: wsRtt,
             avgBackendMs:
               typeof pred.avg_processing_ms === 'number'
@@ -818,6 +854,7 @@ export function HandSignStudioApp() {
 
       if (source === 'browser') {
         if (!captureCanvasRef.current) captureCanvasRef.current = document.createElement('canvas');
+        if (!asyncEncoderRef.current) asyncEncoderRef.current = createAsyncJpegEncoder();
         let pumpDisposed = false;
         let rafId: number | null = null;
         let vfcId: number | null = null;
@@ -840,32 +877,34 @@ export function HandSignStudioApp() {
           const stats = pumpStatsRef.current;
           const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
           const videoTime = activeEl.currentTime;
-          const isNewCameraFrame = Number.isFinite(videoTime) && videoTime !== stats.lastVideoTime;
+          const hasValidTime = Number.isFinite(videoTime);
+          const isNewCameraFrame = hasValidTime && videoTime !== stats.lastSeenVideoTime;
+          const hasUnsentFrame = !hasValidTime || videoTime !== stats.lastSentVideoTime;
 
           if (isNewCameraFrame) {
-            stats.lastVideoTime = videoTime;
+            stats.lastSeenVideoTime = videoTime;
             pipelineMetricsRef.current = {
               ...pipelineMetricsRef.current,
               cameraFps: updateRollingFps(stats.cameraFrameTimes, nowPerf),
               resolution: `${activeEl.videoWidth}x${activeEl.videoHeight}`,
             };
-          } else if (stats.lastSentPerfMs > 0) {
-            // Skip duplicate still video frames that have already been sent unless element switched.
+          } else if (stats.lastSentPerfMs > 0 && !hasUnsentFrame) {
+            // Only skip if this exact video timestamp has already been dispatched.
             return;
           }
 
           const cappedTarget = Math.max(8, Math.min(streamProfile.maxFps, effectiveTargetFpsRef.current));
-          const minIntervalMs = Math.max(16, Math.round(1000 / cappedTarget) - 4);
+          const minIntervalMs = Math.max(10, Math.floor(1000 / cappedTarget) - 6);
           if (nowPerf - stats.lastSentPerfMs < minIntervalMs) {
             return;
           }
 
           if (!sock.canSendFrame() || stats.encodingInFlight) {
-            if (isNewCameraFrame) {
+            if (isNewCameraFrame && hasUnsentFrame) {
               stats.droppedFrames += 1;
               pipelineMetricsRef.current = {
                 ...pipelineMetricsRef.current,
-                droppedFrames: stats.droppedFrames,
+                droppedFrames: stats.droppedFrames + stats.serverDroppedFrames,
               };
             }
             return;
@@ -873,12 +912,37 @@ export function HandSignStudioApp() {
 
           stats.encodingInFlight = true;
           stats.lastSentPerfMs = nowPerf;
+          if (hasValidTime) stats.lastSentVideoTime = videoTime;
           const seq = ++stats.seq;
           const sentEpochMs = Date.now();
           const canvas = captureCanvasRef.current;
-
+          const workerEnc = asyncEncoderRef.current;
+          const sendBuf = typeof sock.sendBinaryJpegBuffer === 'function' ? sock.sendBinaryJpegBuffer.bind(sock) : null;
           const sendBin = typeof sock.sendBinaryFrame === 'function' ? sock.sendBinaryFrame.bind(sock) : null;
-          if (sendBin) {
+
+          if (workerEnc && sendBuf) {
+            void workerEnc
+              .encode(activeEl, streamProfile.maxWidth, streamProfile.jpegQuality)
+              .then(async (jpegBuf) => {
+                if (pumpDisposed || !socketRef.current) return;
+                if (jpegBuf) {
+                  sendBuf(jpegBuf, { seq, sentMs: sentEpochMs });
+                } else if (sendBin) {
+                  const captured = await captureVideoFrameJpegBlob(
+                    activeEl,
+                    canvas,
+                    streamProfile.maxWidth,
+                    streamProfile.jpegQuality
+                  );
+                  if (pumpDisposed || !socketRef.current) return;
+                  if (captured) await sendBin(captured.blob, { seq, sentMs: sentEpochMs });
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                stats.encodingInFlight = false;
+              });
+          } else if (sendBin) {
             void captureVideoFrameJpegBlob(
               activeEl,
               canvas,
@@ -1372,14 +1436,16 @@ export function HandSignStudioApp() {
         />
       )}
 
-      {/* SIDEBAR (Desktop persistent / Mobile drawer) */}
+      {/* SIDEBAR (Desktop collapsible rail / Mobile drawer) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 border-r pt-safe pb-safe flex flex-col justify-between transition-transform duration-200 lg:sticky lg:top-0 lg:h-dvh-full lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 ${
+          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-64'
+        } border-r pt-safe pb-safe flex flex-col justify-between transition-[transform,width] duration-200 lg:sticky lg:top-0 lg:h-dvh-full lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         } ${activeTheme.bgSidebar}`}
       >
-        <div className="p-4 space-y-5 overflow-y-auto">
-          <div className="flex items-center justify-between">
+        <div className={`${sidebarCollapsed ? 'lg:p-2.5 p-4' : 'p-4'} space-y-5 overflow-y-auto`}>
+          <div className={`flex items-center ${sidebarCollapsed ? 'lg:justify-center justify-between' : 'justify-between'} gap-1.5`}>
             <button
               type="button"
               onClick={() => {
@@ -1387,52 +1453,81 @@ export function HandSignStudioApp() {
                 setSidebarOpen(false);
               }}
               className="flex items-center gap-2.5 text-left"
+              title="HandSign Home"
             >
               <HandSignLogo size={32} accentHex={accent.hexPrimary} darkMode={darkMode} />
-              <div>
+              <div className={sidebarCollapsed ? 'lg:hidden' : ''}>
                 <div className="text-sm font-bold tracking-tight">HandSign</div>
                 <div className={`text-[10px] font-mono ${activeTheme.textMuted}`}>ISL TRANSLATOR</div>
               </div>
             </button>
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(false)}
-              className={`lg:hidden p-1.5 rounded-lg border ${activeTheme.btnSecondary}`}
-              aria-label="Close navigation menu"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                className={`hidden lg:inline-flex p-1.5 rounded-lg border ${activeTheme.btnSecondary} hs-press`}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              >
+                {sidebarCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                className={`lg:hidden p-1.5 rounded-lg border ${activeTheme.btnSecondary}`}
+                aria-label="Close navigation menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <nav className="space-y-1">
-            <button type="button" onClick={() => { navigateTo('translate'); setSidebarOpen(false); }} className={navItemClass(activePage === 'translate')}>
+            <button
+              type="button"
+              title="Live Translate"
+              onClick={() => { navigateTo('translate'); setSidebarOpen(false); }}
+              className={`${navItemClass(activePage === 'translate')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+            >
               <span className="flex items-center gap-2.5">
-                <Video className="w-4 h-4" style={{ color: activePage === 'translate' ? accent.hexPrimary : undefined }} />
-                <span>Live Translate</span>
+                <Video className="w-4 h-4 shrink-0" style={{ color: activePage === 'translate' ? accent.hexPrimary : undefined }} />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Live Translate</span>
               </span>
-              {cameraState === 'connected' && <span className="w-2 h-2 rounded-full bg-emerald-500" />}
+              {cameraState === 'connected' && <span className={`w-2 h-2 rounded-full bg-emerald-500 ${sidebarCollapsed ? 'lg:hidden' : ''}`} />}
             </button>
 
-            <button type="button" onClick={() => { navigateTo('practice'); setSidebarOpen(false); }} className={navItemClass(activePage === 'practice')}>
+            <button
+              type="button"
+              title="Practice & Media"
+              onClick={() => { navigateTo('practice'); setSidebarOpen(false); }}
+              className={`${navItemClass(activePage === 'practice')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+            >
               <span className="flex items-center gap-2.5">
-                <Target className="w-4 h-4" style={{ color: activePage === 'practice' ? accent.hexPrimary : undefined }} />
-                <span>Practice &amp; Media</span>
+                <Target className="w-4 h-4 shrink-0" style={{ color: activePage === 'practice' ? accent.hexPrimary : undefined }} />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Practice &amp; Media</span>
               </span>
             </button>
 
             <div>
               <button
                 type="button"
-                onClick={() => setSignsMenuOpen((o) => !o)}
-                className={navItemClass(activePage === 'alphabet' || activePage === 'numbers')}
+                title="Signs Reference (Alphabets A–Z)"
+                onClick={() => {
+                  if (sidebarCollapsed) {
+                    navigateTo('alphabet');
+                  } else {
+                    setSignsMenuOpen((o) => !o);
+                  }
+                }}
+                className={`${navItemClass(activePage === 'alphabet' || activePage === 'numbers')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
               >
                 <span className="flex items-center gap-2.5">
-                  <Type className="w-4 h-4" style={{ color: activePage === 'alphabet' || activePage === 'numbers' ? accent.hexPrimary : undefined }} />
-                  <span>Signs Reference</span>
+                  <Type className="w-4 h-4 shrink-0" style={{ color: activePage === 'alphabet' || activePage === 'numbers' ? accent.hexPrimary : undefined }} />
+                  <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Signs Reference</span>
                 </span>
               </button>
               {signsMenuOpen && (
-                <div className={`ml-5 pl-3 mt-1 space-y-1 border-l ${activeTheme.borderHairline}`}>
+                <div className={`ml-5 pl-3 mt-1 space-y-1 border-l ${activeTheme.borderHairline} ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
                   <button
                     type="button"
                     onClick={() => { navigateTo('alphabet'); setSidebarOpen(false); }}
@@ -1455,19 +1550,39 @@ export function HandSignStudioApp() {
                   </button>
                 </div>
               )}
+              {sidebarCollapsed && (
+                <button
+                  type="button"
+                  title="Numbers (0–9)"
+                  onClick={() => navigateTo('numbers')}
+                  className={`hidden lg:flex ${navItemClass(activePage === 'numbers')} justify-center px-0 mt-1`}
+                >
+                  <Hash className="w-4 h-4 shrink-0" style={{ color: activePage === 'numbers' ? accent.hexPrimary : undefined }} />
+                </button>
+              )}
             </div>
 
-            <button type="button" onClick={() => { navigateTo('gestures'); setSidebarOpen(false); }} className={navItemClass(activePage === 'gestures')}>
+            <button
+              type="button"
+              title="Word Vocabulary"
+              onClick={() => { navigateTo('gestures'); setSidebarOpen(false); }}
+              className={`${navItemClass(activePage === 'gestures')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+            >
               <span className="flex items-center gap-2.5">
-                <Sparkles className="w-4 h-4" style={{ color: activePage === 'gestures' ? accent.hexPrimary : undefined }} />
-                <span>Word Vocabulary</span>
+                <Sparkles className="w-4 h-4 shrink-0" style={{ color: activePage === 'gestures' ? accent.hexPrimary : undefined }} />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Word Vocabulary</span>
               </span>
             </button>
 
-            <button type="button" onClick={() => { navigateTo('settings'); setSidebarOpen(false); }} className={navItemClass(activePage === 'settings')}>
+            <button
+              type="button"
+              title="Settings"
+              onClick={() => { navigateTo('settings'); setSidebarOpen(false); }}
+              className={`${navItemClass(activePage === 'settings')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+            >
               <span className="flex items-center gap-2.5">
-                <Settings className="w-4 h-4" style={{ color: activePage === 'settings' ? accent.hexPrimary : undefined }} />
-                <span>Settings</span>
+                <Settings className="w-4 h-4 shrink-0" style={{ color: activePage === 'settings' ? accent.hexPrimary : undefined }} />
+                <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Settings</span>
               </span>
             </button>
 
@@ -1475,30 +1590,47 @@ export function HandSignStudioApp() {
               <button
                 type="button"
                 onClick={() => setMoreNavOpen((v) => !v)}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-mono uppercase tracking-wider ${activeTheme.textMuted} ${activeTheme.hoverRow}`}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-mono uppercase tracking-wider ${activeTheme.textMuted} ${activeTheme.hoverRow} ${
+                  sidebarCollapsed ? 'lg:hidden' : ''
+                }`}
               >
                 <span>More</span>
                 {moreNavOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               </button>
-              {moreNavOpen && (
-                <div className="mt-1 space-y-1">
-                  <button type="button" onClick={() => { navigateTo('dashboard'); setSidebarOpen(false); }} className={navItemClass(activePage === 'dashboard')}>
+              {(moreNavOpen || sidebarCollapsed) && (
+                <div className={`mt-1 space-y-1 ${moreNavOpen ? '' : 'hidden lg:block'}`}>
+                  <button
+                    type="button"
+                    title="System Overview"
+                    onClick={() => { navigateTo('dashboard'); setSidebarOpen(false); }}
+                    className={`${navItemClass(activePage === 'dashboard')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+                  >
                     <span className="flex items-center gap-2.5">
-                      <LayoutDashboard className="w-4 h-4" style={{ color: activePage === 'dashboard' ? accent.hexPrimary : undefined }} />
-                      <span>System Overview</span>
+                      <LayoutDashboard className="w-4 h-4 shrink-0" style={{ color: activePage === 'dashboard' ? accent.hexPrimary : undefined }} />
+                      <span className={sidebarCollapsed ? 'lg:hidden' : ''}>System Overview</span>
                     </span>
                   </button>
-                  <button type="button" onClick={() => { navigateTo('history'); setSidebarOpen(false); }} className={navItemClass(activePage === 'history')}>
+                  <button
+                    type="button"
+                    title="History"
+                    onClick={() => { navigateTo('history'); setSidebarOpen(false); }}
+                    className={`${navItemClass(activePage === 'history')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+                  >
                     <span className="flex items-center gap-2.5">
-                      <History className="w-4 h-4" style={{ color: activePage === 'history' ? accent.hexPrimary : undefined }} />
-                      <span>History</span>
+                      <History className="w-4 h-4 shrink-0" style={{ color: activePage === 'history' ? accent.hexPrimary : undefined }} />
+                      <span className={sidebarCollapsed ? 'lg:hidden' : ''}>History</span>
                     </span>
-                    <span className="font-mono text-[10px] opacity-70">{sessions.length}</span>
+                    <span className={`font-mono text-[10px] opacity-70 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{sessions.length}</span>
                   </button>
-                  <button type="button" onClick={() => { navigateTo('help'); setSidebarOpen(false); }} className={navItemClass(activePage === 'help')}>
+                  <button
+                    type="button"
+                    title="Help & Mobile Setup"
+                    onClick={() => { navigateTo('help'); setSidebarOpen(false); }}
+                    className={`${navItemClass(activePage === 'help')} ${sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''}`}
+                  >
                     <span className="flex items-center gap-2.5">
-                      <HelpCircle className="w-4 h-4" style={{ color: activePage === 'help' ? accent.hexPrimary : undefined }} />
-                      <span>Help &amp; Mobile Setup</span>
+                      <HelpCircle className="w-4 h-4 shrink-0" style={{ color: activePage === 'help' ? accent.hexPrimary : undefined }} />
+                      <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Help &amp; Mobile Setup</span>
                     </span>
                   </button>
                 </div>
@@ -1508,8 +1640,8 @@ export function HandSignStudioApp() {
         </div>
 
         {/* Bottom Theme Swatch & Shortcut Link */}
-        <div className={`p-3.5 border-t ${activeTheme.borderHairline} space-y-3`}>
-          <div className="grid grid-cols-5 gap-1.5">
+        <div className={`${sidebarCollapsed ? 'lg:p-2 p-3.5' : 'p-3.5'} border-t ${activeTheme.borderHairline} space-y-3`}>
+          <div className={`grid grid-cols-5 gap-1.5 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
             {Object.values(STUDIO_THEMES).map((t) => (
               <button
                 key={t.id}
@@ -1528,10 +1660,12 @@ export function HandSignStudioApp() {
           </div>
           <button
             type="button"
+            title="Keyboard Shortcuts"
             onClick={() => setShortcutsModalOpen(true)}
             className={`w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] ${activeTheme.btnSecondary}`}
           >
-            <Keyboard className="w-3.5 h-3.5" /> Shortcuts
+            <Keyboard className="w-3.5 h-3.5" />
+            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Shortcuts</span>
           </button>
         </div>
       </aside>
@@ -1928,8 +2062,9 @@ export function HandSignStudioApp() {
         <div
           role="dialog"
           aria-label="Fullscreen Camera Studio"
-          className={`fixed inset-0 z-50 h-dvh-full w-full ${activeTheme.bgPage} pt-safe pb-safe px-2.5 sm:px-5 py-2 sm:py-3 flex flex-col gap-2.5 overflow-hidden hs-pop`}
+          className={`fixed inset-0 z-50 h-dvh-full w-full ${activeTheme.bgPage} pt-safe pb-safe px-2.5 sm:px-5 flex flex-col overflow-hidden hs-pop`}
         >
+          <div className="flex-1 min-h-0 w-full flex flex-col gap-2.5 py-2 sm:py-3">
           <div className="flex items-center justify-between gap-2 min-h-[40px] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <span
@@ -2019,7 +2154,16 @@ export function HandSignStudioApp() {
             <div className="flex items-center gap-3 min-w-0">
               <div
                 data-testid="fullscreen-sign-readout"
-                className="text-3xl sm:text-5xl font-bold tracking-tight truncate max-w-[55vw] sm:max-w-[320px]"
+                className={`text-3xl sm:text-5xl font-bold tracking-tight truncate max-w-[55vw] sm:max-w-[320px] ${
+                  cameraState === 'connected' && recognitionState === 'CONFIRMED'
+                    ? 'text-emerald-400'
+                    : cameraState === 'connected' &&
+                      (latestPrediction?.lifecycle_state === 'SIGNING' ||
+                        latestPrediction?.lifecycle_state === 'CANDIDATE' ||
+                        latestPrediction?.lifecycle_state === 'FINALIZING')
+                    ? 'text-zinc-400'
+                    : ''
+                }`}
               >
                 {cameraState === 'connected' &&
                 recognitionState !== 'NO_HAND' &&
@@ -2075,6 +2219,7 @@ export function HandSignStudioApp() {
                 </button>
               </div>
             </div>
+          </div>
           </div>
         </div>
       )}

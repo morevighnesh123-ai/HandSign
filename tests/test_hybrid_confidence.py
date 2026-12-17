@@ -387,3 +387,50 @@ def test_uploaded_image_and_hybrid_video_analysis_and_ui(app, tmp_path, monkeypa
         rw.close()
         rw.deleteLater()
         app.processEvents()
+
+
+def test_temporal_video_analysis_completes_on_lower_without_duplicates(tmp_path, monkeypatch):
+    # Sign A held ~2s (60 frames @ 30fps -> stay CANDIDATE, NOT emitted), lowered -> confirms A once;
+    # Sign B held cleanly -> EOF -> confirms B once with accurate segment bounds.
+    vid_path = tmp_path / "ab_sequence.mp4"
+    fps = 30
+    total_frames = 105
+    with av.open(str(vid_path), "w") as container:
+        stream = container.add_stream("mpeg4", rate=fps)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for i in range(total_frames):
+            frame = av.VideoFrame.from_ndarray(np.full((48, 64, 3), (i * 3) % 240, dtype=np.uint8), format="bgr24")
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+
+    # Route mock predictions by frame call index cleanly
+    state = {"idx": 0}
+    monkeypatch.setattr(hva, "load_alphabet_model", Mock(return_value=Mock(
+        predict=Mock(side_effect=lambda *_a, **_kw: (
+            Prediction("C", {"C": 0.90, "O": 0.10})
+            if state["idx"] < 55
+            else Prediction("L", {"L": 0.90, "V": 0.10})
+        )),
+    )))
+    h_high = (shaped_hand(straight=(1,), x=0.5, y=0.35),)
+    h_low = (shaped_hand(straight=(1,), x=0.5, y=0.82),)
+
+    class _SeqTracker:
+        def observe(self, _bgr, _ts):
+            i = state["idx"]
+            state["idx"] += 1
+            if i < 50:
+                return MagicMock(hands=h_high, face=_face(), upper_body=None, face_held=False, pose_held=False)
+            if i < 60:
+                return MagicMock(hands=h_low, face=_face(), upper_body=None, face_held=False, pose_held=False)
+            if i < 65:
+                return MagicMock(hands=(), face=_face(), upper_body=None, face_held=False, pose_held=False)
+            return MagicMock(hands=h_high, face=_face(), upper_body=None, face_held=False, pose_held=False)
+
+    res = hva.analyze_hybrid_video(vid_path, route="alphabet", tracker=_SeqTracker())
+    assert res.complete
+    assert res.confirmed_sequence == ("C", "L")
+    confirmed_events = [ev for ev in res.events if ev.state is RecognitionState.CONFIRMED]
+    assert len(confirmed_events) == 2
+    ev_c, ev_l = confirmed_events
+    assert ev_c.start_ms < ev_c.end_ms <= ev_l.start_ms < ev_l.end_ms

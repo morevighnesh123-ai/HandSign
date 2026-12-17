@@ -109,6 +109,14 @@ export function DashboardScreen({
 
   const models = capabilities?.models;
   const displayLabel = latestPrediction?.label || latestPrediction?.candidate;
+  const lifecycle = latestPrediction?.lifecycle_state || '';
+  const isConfirmedCompleted = camConnected && recognitionState === 'CONFIRMED' && Boolean(displayLabel);
+  const isLivePending =
+    camConnected &&
+    recognitionState !== 'CONFIRMED' &&
+    recognitionState !== 'UNKNOWN' &&
+    recognitionState !== 'NO_HAND' &&
+    (lifecycle === 'SIGNING' || lifecycle === 'CANDIDATE' || lifecycle === 'FINALIZING');
   const confPct = latestPrediction?.confidence != null ? Math.round(latestPrediction.confidence * 100) : null;
 
   return (
@@ -168,21 +176,42 @@ export function DashboardScreen({
                 </span>
                 <ConfidenceBadge
                   state={camConnected ? recognitionState : 'DISCONNECTED'}
+                  lifecycleState={latestPrediction?.lifecycle_state}
                   themeMode={theme.mode}
                   compact
                 />
               </div>
 
-              <div className={`p-4 rounded-xl border ${theme.bgInset} flex items-center gap-4 min-h-[92px]`}>
+              <div
+                className={`p-4 rounded-xl border ${theme.bgInset} ${
+                  isConfirmedCompleted ? 'border-emerald-500/45' : ''
+                } flex items-center gap-4 min-h-[92px]`}
+              >
                 <div className={`p-2.5 rounded-lg border shrink-0 ${theme.bgCard}`}>
-                  <DotMatrixGlyphSVG char={displayLabel || ''} accentHex={accent.hexPrimary} size={38} />
+                  <DotMatrixGlyphSVG
+                    char={displayLabel || ''}
+                    accentHex={isConfirmedCompleted ? '#10B981' : isLivePending ? '#9CA3AF' : accent.hexPrimary}
+                    size={38}
+                  />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-2xl sm:text-3xl font-bold truncate">
+                  <div
+                    className={`text-2xl sm:text-3xl font-bold truncate ${
+                      isConfirmedCompleted
+                        ? 'text-emerald-400'
+                        : isLivePending
+                        ? 'text-zinc-400'
+                        : ''
+                    }`}
+                  >
                     {displayLabel || 'Awaiting Sign'}
                   </div>
-                  <div className={`text-[11px] mt-0.5 truncate ${theme.textMuted}`}>
-                    {latestPrediction?.reason || 'Start webcam or switch to Live Studio'}
+                  <div className={`text-[11px] mt-0.5 truncate ${isConfirmedCompleted ? 'text-emerald-400' : theme.textMuted}`}>
+                    {isConfirmedCompleted
+                      ? 'Completed & confirmed'
+                      : isLivePending
+                      ? 'Live candidate — lower hand to confirm'
+                      : latestPrediction?.reason || 'Start webcam or switch to Live Studio'}
                   </div>
                 </div>
               </div>
@@ -242,38 +271,40 @@ export function DashboardScreen({
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-2`}>
           <div className="flex items-center justify-between text-xs">
-            <span className={theme.textMuted}>Alphabet + Dynamic</span>
+            <span className={theme.textMuted}>Alphabet &amp; Motion</span>
             <Cpu className={`w-4 h-4 ${accentText}`} />
           </div>
           <div className="text-lg font-bold">
-            {models?.alphabet.available ? 'static_alphabet_v2' : 'Unavailable'}
+            {models?.alphabet.available ? '26 Letters (A–Z)' : 'Unavailable'}
           </div>
           <div className={`text-[11px] ${theme.textMuted}`}>
-            {models?.dynamic_jz.available ? 'Dynamic J & Z v1 Active' : 'Dynamic J/Z missing'}
+            {models?.dynamic_jz.available ? 'Static A–Z + Motion J & Z Active' : 'Motion J & Z missing'}
           </div>
         </div>
 
         <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-2`}>
           <div className="flex items-center justify-between text-xs">
-            <span className={theme.textMuted}>Numbers Model</span>
+            <span className={theme.textMuted}>Numbers</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
           <div className="text-lg font-bold">
             {models?.numbers.available ? `${models.numbers.classes.length} Digits (0–9)` : 'Fallback'}
           </div>
-          <div className={`text-[11px] truncate ${theme.textMuted}`}>{models?.numbers.detail || 'Loading...'}</div>
+          <div className={`text-[11px] truncate ${theme.textMuted}`}>
+            {models?.numbers.available ? 'Live Webcam & Media Ready' : 'Unavailable'}
+          </div>
         </div>
 
         <div className={`rounded-2xl border ${theme.bgCard} ${padCard} space-y-2`}>
           <div className="flex items-center justify-between text-xs">
-            <span className={theme.textMuted}>Word Mode Hybrid</span>
+            <span className={theme.textMuted}>Word Vocabulary</span>
             <ShieldCheck className="w-4 h-4 text-sky-400" />
           </div>
           <div className="text-lg font-bold">
             {models?.word.available ? `${models.word.classes.length} ISL Words` : 'Unavailable'}
           </div>
           <div className={`text-[11px] truncate ${theme.textMuted}`}>
-            {capabilities?.trackers.hybrid_ready ? 'Hands + Face + Pose ready' : 'Check trackers'}
+            {capabilities?.trackers.hybrid_ready ? 'Hand, Face & Body Tracking Active' : 'Check trackers'}
           </div>
         </div>
 

@@ -85,14 +85,14 @@ def _displacement(reference: tuple[Palm, ...], current: tuple[Palm, ...]) -> flo
 class RestBoundary:
     """Detect a return to the observed initial rest position after a hand excursion."""
 
-    def __init__(self, *, track_height: bool = False, require_settled: bool = False) -> None:
+    def __init__(self, *, track_height: bool = False, require_settled: bool = False, body_aware: bool = False) -> None:
         self._reference: tuple[Palm, ...] = ()
         self._anchored = False
         self._anchor_since = 0
         self._away_since: int | None = None
         self._departed = False
         self._returned_since: int | None = None
-        self.height = LoweringBoundary(require_settled=require_settled) if track_height else None
+        self.height = LoweringBoundary(require_settled=require_settled, body_aware=body_aware) if track_height else None
         self.boundary = "returned_to_rest"
 
     def pause(self) -> None:
@@ -135,8 +135,9 @@ class RestBoundary:
 class LoweringBoundary:
     """Track the highest visible palm even as the other hand enters or leaves."""
 
-    def __init__(self, *, require_settled: bool = False) -> None:
+    def __init__(self, *, require_settled: bool = False, body_aware: bool = False) -> None:
         self._require_settled = require_settled
+        self._body_aware = body_aware
         self._start: Palm | None = None
         self._highest_y: float | None = None
         self._max_hands = 0
@@ -158,17 +159,19 @@ class LoweringBoundary:
         self._highest_y = y if self._highest_y is None else min(self._highest_y, y)
         self._max_hands = max(self._max_hands, len(palms))
         anchor, unit = self._start
-        self.lowered = y - self._highest_y >= 2 * unit
+        self.lowered = y - self._highest_y >= (1.6 if self._body_aware else 2.0) * unit
         lift = (anchor[1] - y) / unit
-        if lift >= 4:
+        min_lift = 1.8 if self._body_aware else 4.0
+        min_lift_ms = 90 if self._body_aware else 120
+        if lift >= min_lift:
             if self._lifted_since is None:
                 self._lifted_since = time_ms
-            self._lifted |= time_ms - self._lifted_since >= 120
+            self._lifted |= time_ms - self._lifted_since >= min_lift_ms
         else:
             self._lifted_since = None
         # A disappearing active hand can leave just the resting support hand in view.
         # Require the full observed hand count during the return dwell.
-        if not self._lifted or lift > 1 or len(palms) != self._max_hands:
+        if not self._lifted or lift > (1.2 if self._body_aware else 1.0) or len(palms) != self._max_hands:
             self._returned_since = None
             self._return_anchor = None
             return False
@@ -179,7 +182,7 @@ class LoweringBoundary:
                 return False
         elif self._returned_since is None:
             self._returned_since = time_ms
-        return time_ms - self._returned_since >= 240
+        return time_ms - self._returned_since >= (160 if self._body_aware else 240)
 
 
 class EndPoseHold:

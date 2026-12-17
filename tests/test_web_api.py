@@ -170,15 +170,29 @@ def test_live_websocket_alphabet_numbers_word_and_error_handling(tmp_path: Path)
             assert pred_blank["recognition_state"] == "NO_HAND"
             assert pred_blank["detected_hands"] == 0
 
-            # Real sign hold via WebSocket: frame 1 stabilizes as CANDIDATE/TENTATIVE, sustained frames
-            # confirm ONCE, and continued holding transitions to LOCKED without duplicate accepted_event.
+            # Real sign hold via WebSocket: holding C stays live GREY CANDIDATE (TENTATIVE, no Sentence Builder emit);
+            # lowering/leaving downward finalizes C ONCE as CONFIRMED without duplicates.
             if sample_img.is_file():
-                b64_c = "data:image/jpeg;base64," + base64.b64encode(sample_img.read_bytes()).decode("ascii")
+                raw_bgr = cv2.imread(str(sample_img))
+                assert raw_bgr is not None
+                hand_patch = cv2.resize(raw_bgr, (320, 320))
+                raised_canvas = np.zeros((640, 480, 3), dtype=np.uint8)
+                raised_canvas[30:350, 80:400] = hand_patch
+                ok_up, enc_up = cv2.imencode(".jpg", raised_canvas)
+                assert ok_up
+                b64_up = "data:image/jpeg;base64," + base64.b64encode(enc_up.tobytes()).decode("ascii")
+
+                lowered_canvas = np.zeros((640, 480, 3), dtype=np.uint8)
+                lowered_canvas[300:620, 80:400] = hand_patch
+                ok_low, enc_low = cv2.imencode(".jpg", lowered_canvas)
+                assert ok_low
+                b64_low = "data:image/jpeg;base64," + base64.b64encode(enc_low.tobytes()).decode("ascii")
+
                 states: list[str] = []
                 lifecycles: list[str] = []
                 accepted_labels: list[str] = []
-                for idx in range(7):
-                    ws.send(json.dumps({"type": "frame", "image": b64_c}))
+                for _ in range(7):
+                    ws.send(json.dumps({"type": "frame", "image": b64_up}))
                     pred_c = json.loads(ws.recv(timeout=10))
                     assert pred_c["type"] == "prediction"
                     assert pred_c["candidate"] == "C"
@@ -186,14 +200,24 @@ def test_live_websocket_alphabet_numbers_word_and_error_handling(tmp_path: Path)
                     assert len(pred_c["landmarks"]["hands"]) >= 1
                     states.append(pred_c["recognition_state"])
                     lifecycles.append(str(pred_c.get("lifecycle_state")))
+                    assert pred_c["label"] is None
                     if pred_c.get("accepted_event"):
                         accepted_labels.append(pred_c["accepted_event"]["label"])
-                    time.sleep(0.065)
-                assert states[0] == "TENTATIVE"
-                assert lifecycles[0] == "CANDIDATE"
-                assert "CONFIRMED" in states
-                assert "LOCKED" in lifecycles
+                    time.sleep(0.055)
+                assert all(s in ("TENTATIVE", "UNCERTAIN") for s in states)
+                assert "CANDIDATE" in lifecycles
+                assert accepted_labels == []
+
+                # Now simulate hand lowered toward bottom & exiting cleanly -> finalizes C ONCE!
+                for frame_b64 in (b64_low, b64_low, b64_low, b64_blank, b64_blank, b64_blank):
+                    ws.send(json.dumps({"type": "frame", "image": frame_b64}))
+                    pred_fin = json.loads(ws.recv(timeout=10))
+                    if pred_fin.get("accepted_event"):
+                        accepted_labels.append(pred_fin["accepted_event"]["label"])
+                        states.append(pred_fin["recognition_state"])
+                    time.sleep(0.055)
                 assert accepted_labels == ["C"]
+                assert "CONFIRMED" in states
 
             # Switch to Numbers mode and hide landmarks without disabling recognition.
             ws.send(json.dumps({"type": "config", "mode": "numbers", "show_landmarks": False}))
@@ -329,3 +353,18 @@ def test_image_and_video_analysis_endpoints_and_tts(tmp_path: Path) -> None:
             assert "mediapipe_ms" in pred["stage_ms"]
             assert "inference_ms" in pred["stage_ms"]
             assert pred["temporal_status"]["continuous_active"] is True
+
+            # Burst send 8 HSF2 frames back-to-back without awaiting -> server coalesces stale pending slots
+            for seq_num in range(100, 108):
+                hdr = struct.pack("<4sId", b"HSF2", seq_num, sent_ms + seq_num)
+                sock.send(hdr + enc.tobytes())
+            seen_seqs: list[int] = []
+            max_dropped = 0
+            while not seen_seqs or seen_seqs[-1] < 107:
+                pkt = json.loads(sock.recv(timeout=10))
+                if pkt.get("type") == "prediction" and pkt.get("frame_seq") is not None:
+                    seen_seqs.append(int(pkt["frame_seq"]))
+                    max_dropped = max(max_dropped, int(pkt.get("server_dropped_frames") or 0))
+            assert seen_seqs[-1] == 107
+            assert len(seen_seqs) <= 8
+            assert max_dropped >= 1 or len(seen_seqs) < 8

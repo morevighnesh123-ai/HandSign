@@ -20,10 +20,11 @@ from hand_tracking.visualization import draw_holistic_overlay
 from recognition import live_recognition as live
 from recognition.word_body_features import (
     BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES,
-    HAND_ACTIVE_V2_FEATURES, HAND_FEATURE_NAMES, HAND_PAIR_V2_FEATURES, BodyAwareFeatures, extract_body_aware_features,
+    HAND_ACTIVE_V2_FEATURES, HAND_ACTIVE_V3_FEATURES, HAND_FEATURE_NAMES, HAND_PAIR_V2_FEATURES,
+    BodyAwareFeatures, extract_body_aware_features,
 )
 from recognition.word_body_model import (
-    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_WORD_MODEL,
+    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_V5_MODEL, DEFAULT_BODY_WORD_MODEL,
     HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES, BodyAwareWordModel, ChannelExpert, default_body_word_model,
 )
 from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel, WordSegmenter
@@ -716,15 +717,17 @@ def test_body_aware_word_model_scales_and_rejects_modality_conflict(tmp_path, mo
     decision = model.predict_features(conflict_feat)
     assert decision.label is None and decision.reason == "word_modality_disagreement"
 
-    # default_body_word_model prefers v3 -> v2 -> v1 rollback chain.
+    # default_body_word_model prefers v5 -> v3 -> v2 -> v1 rollback chain.
     v1_dir = tmp_path / "v1"
     v2_dir = tmp_path / "v2"
     v3_dir = tmp_path / "v3"
+    v5_dir = tmp_path / "v5"
     v1_dir.mkdir()
     (v1_dir / "model.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_WORD_MODEL", v1_dir)
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V2_MODEL", v2_dir)
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V3_MODEL", v3_dir)
+    monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V5_MODEL", v5_dir)
     assert default_body_word_model() == v1_dir
     v2_dir.mkdir()
     (v2_dir / "model.json").write_text("{}", encoding="utf-8")
@@ -732,6 +735,9 @@ def test_body_aware_word_model_scales_and_rejects_modality_conflict(tmp_path, mo
     v3_dir.mkdir()
     (v3_dir / "model.json").write_text("{}", encoding="utf-8")
     assert default_body_word_model() == v3_dir
+    v5_dir.mkdir()
+    (v5_dir / "model.json").write_text("{}", encoding="utf-8")
+    assert default_body_word_model() == v5_dir
 
 
 def test_published_body_v2_artifact_metrics_and_rollback_models():
@@ -836,3 +842,25 @@ def test_kinematic_gate_blocks_spatial_hallucinations_like_food():
     decision = model.predict_features(noisy_feat)
     assert decision.label is None
     assert decision.reason in ("word_modality_disagreement", "word_unknown", "word_control_match", "word_ambiguous")
+
+
+def test_body_v5_pointing_features_and_promoted_word_model():
+    seq = _make_sign_sequence("THANK YOU")
+    feat = extract_body_aware_features(seq, aspect=0.75)
+    assert feat is not None and feat.named_features is not None
+    for col in HAND_ACTIVE_V3_FEATURES:
+        assert col in feat.named_features
+        assert np.isfinite(feat.named_features[col])
+
+    if not (DEFAULT_BODY_V5_MODEL / "model.json").is_file():
+        pytest.skip("Fitted body-aware v5 Word Mode artifact is optional.")
+    assert default_body_word_model() == DEFAULT_BODY_V5_MODEL
+    v5_model = WordModel.load(DEFAULT_BODY_V5_MODEL)
+    assert isinstance(v5_model, BodyAwareWordModel)
+    assert len(v5_model.labels) == 17
+    assert {"HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME", "ME / I", "YOU", "LOVE"} <= set(v5_model.labels)
+    assert "YESTERDAY" not in v5_model.labels
+    assert tuple(v5_model.hand_active_expert.feature_names) == tuple(HAND_ACTIVE_V3_FEATURES)
+    decision = v5_model.predict_features(feat)
+    assert decision.candidate in v5_model.labels
+    assert decision.confidence is not None and 0.0 <= decision.confidence <= 1.0

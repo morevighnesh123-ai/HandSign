@@ -3,8 +3,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { ConfidenceBadge } from '../components/ConfidenceBadge';
+import { projectNormalizedPoint } from '../components/RealLandmarkCanvas';
 import { LiveTranslateScreen } from '../screens/LiveTranslateScreen';
-import { ALPHABET_DATA, NUMBERS_DATA } from '../data/signCatalog';
+import { ALPHABET_DATA, NUMBERS_DATA, WORD_GESTURE_CATALOG } from '../data/signCatalog';
 import { ACCENT_INKS, STUDIO_THEMES } from '../theme/studioTokens';
 import type { LivePredictionMessage, StudioSettings } from '../types/handsign';
 
@@ -120,15 +121,16 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     fireEvent.click(screen.getByRole('button', { name: /^More$/i }));
     fireEvent.click(screen.getByRole('button', { name: /System Overview/i }));
     await waitFor(() => {
-      expect(screen.getByText('static_alphabet_v2')).toBeInTheDocument();
+      expect(screen.getByText('26 Letters (A–Z)')).toBeInTheDocument();
     });
-    expect(screen.getByText('Dynamic J & Z v1 Active')).toBeInTheDocument();
+    expect(screen.getByText('Static A–Z + Motion J & Z Active')).toBeInTheDocument();
     expect(screen.getByText(/No saved sessions yet/i)).toBeInTheDocument();
 
-    // Navigate to Alphabets and verify dynamic J and Z tags exist
+    // Navigate to Alphabets and verify clean ISL Motion & 2-Hand badges
     fireEvent.click(screen.getByRole('button', { name: /Alphabets/i }));
     expect(screen.getByText(/ISL Alphabet Reference \(A–Z\)/i)).toBeInTheDocument();
-    expect(screen.getAllByText('Dynamic v1').length).toBe(2);
+    expect(screen.getByText('Motion Sign · 2-Hand')).toBeInTheDocument();
+    expect(screen.getByText('Motion Sign · 1-Hand')).toBeInTheDocument();
 
     // Navigate to Numbers and confirm all 10 digits render
     fireEvent.click(screen.getByRole('button', { name: /Numbers/i }));
@@ -136,10 +138,12 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(screen.getByText('0 · Zero')).toBeInTheDocument();
     expect(screen.getByText('9 · Nine')).toBeInTheDocument();
 
-    // Navigate to Word Vocabulary and confirm real model words + honest reference section
+    // Navigate to Word Vocabulary and confirm clean 17-word catalog including ME / I, YOU, LOVE
     fireEvent.click(screen.getByRole('button', { name: /Word Vocabulary/i }));
     expect(screen.getByText('THANK YOU')).toBeInTheDocument();
-    expect(screen.getByText(/Reference Phrases Excluded From Current Word Model/i)).toBeInTheDocument();
+    expect(screen.getByText('ME / I')).toBeInTheDocument();
+    expect(screen.getByText('LOVE')).toBeInTheDocument();
+    expect(screen.queryByText(/Reference Phrases Excluded From Current Word Model/i)).not.toBeInTheDocument();
   });
 
   it('supports Sentence Builder editing, punctuation, undo, and empty speech guard', async () => {
@@ -283,7 +287,7 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     fireEvent.click(screen.getByRole('button', { name: /^More$/i }));
     fireEvent.click(screen.getByRole('button', { name: /System Overview/i }));
     await waitFor(() => {
-      expect(screen.getByText('static_alphabet_v2')).toBeInTheDocument();
+      expect(screen.getByText('26 Letters (A–Z)')).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getAllByRole('button', { name: /Settings/i })[0]);
@@ -470,11 +474,17 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(lightBadge.container.innerHTML).toContain('text-rose-800');
 
     const firstRender = render(<App />);
-    // Switch aspect ratio in live camera toolbar & verify persistence
-    fireEvent.click(screen.getByRole('button', { name: '16:9' }));
-    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true');
+    // Switch aspect ratio via dropdown & verify persistence
+    const aspectSelect = screen.getByLabelText(/Camera aspect ratio/i) as HTMLSelectElement;
+    fireEvent.change(aspectSelect, { target: { value: '16:9' } });
+    expect(aspectSelect.value).toBe('16:9');
     const savedRaw = window.localStorage.getItem('handsign_studio_settings_v1');
     expect(savedRaw).toContain('"aspectRatio":"16:9"');
+
+    // Toggle desktop collapsible sidebar & verify persistence
+    fireEvent.click(screen.getByRole('button', { name: /Collapse sidebar/i }));
+    expect(screen.getByRole('button', { name: /Expand sidebar/i })).toBeInTheDocument();
+    expect(window.localStorage.getItem('handsign_sidebar_collapsed')).toBe('1');
 
     // Switch to Archival Paper light theme and verify High-Contrast Fullscreen Studio inherits it with large readout
     fireEvent.click(screen.getByRole('button', { name: 'Theme menu' }));
@@ -490,8 +500,46 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
 
     firstRender.unmount();
 
-    // Verify aspectRatio and theme survive reload cleanly
+    // Verify aspectRatio, theme, and sidebar state survive reload cleanly
     render(<App />);
-    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true');
+    expect((screen.getByLabelText(/Camera aspect ratio/i) as HTMLSelectElement).value).toBe('16:9');
+    expect(screen.getByRole('button', { name: /Expand sidebar/i })).toBeInTheDocument();
+  });
+
+  it('projects normalized landmarks identically under contain, cover portrait crop, and mirror transforms', () => {
+    // 4:3 source (640x480) rendered inside a tall portrait Android fullscreen container (360x720) with cover fit:
+    // scale = max(360/640, 720/480) = 1.5 -> draw = 960x720 -> offsetX = -300, offsetY = 0
+    const [cx, cy] = projectNormalizedPoint([0.5, 0.5], 640, 480, 360, 720, 'cover', false);
+    expect(cx).toBeCloseTo(180, 4);
+    expect(cy).toBeCloseTo(360, 4);
+
+    // Edge normalized x=0.25 -> -300 + 0.25*960 = -60 (cropped symmetrically off-canvas as video crops left edge)
+    const [px] = projectNormalizedPoint([0.25, 0.5], 640, 480, 360, 720, 'cover', false);
+    expect(px).toBeCloseTo(-60, 4);
+
+    // Contain fit inside same container -> scale = 360/640 = 0.5625 -> draw = 360x270 -> offsetY = 225
+    const [kx, ky] = projectNormalizedPoint([0.25, 0.0], 640, 480, 360, 720, 'contain', true);
+    expect(kx).toBeCloseTo(270, 4); // mirrored: 1 - 0.25 = 0.75 * 360
+    expect(ky).toBeCloseTo(225, 4);
+  });
+
+  it('aligns ISL Alphabet, Numbers 0-9, and 17-word catalog metadata to trained models', () => {
+    const letterI = ALPHABET_DATA.find((x) => x.letter === 'I');
+    expect(letterI?.twoHands).toBe(false);
+    expect(letterI?.fingers).toEqual([0, 1, 0, 0, 0]);
+    expect(ALPHABET_DATA.find((x) => x.letter === 'A')?.twoHands).toBe(true);
+    expect(ALPHABET_DATA.find((x) => x.letter === 'J')?.type).toBe('dynamic');
+    expect(ALPHABET_DATA.find((x) => x.letter === 'J')?.twoHands).toBe(true);
+    expect(ALPHABET_DATA.find((x) => x.letter === 'Z')?.type).toBe('dynamic');
+
+    expect(NUMBERS_DATA.find((n) => n.num === '3')?.fingers).toEqual([0, 1, 1, 1, 0]);
+    expect(NUMBERS_DATA.find((n) => n.num === '6')?.fingers).toEqual([0, 0, 0, 0, 1]);
+    expect(NUMBERS_DATA.find((n) => n.num === '9')?.fingers).toEqual([1, 0, 0, 0, 0]);
+
+    const words = WORD_GESTURE_CATALOG.map((w) => w.name);
+    expect(words).toContain('ME / I');
+    expect(words).toContain('YOU');
+    expect(words).toContain('LOVE');
+    expect(words).not.toContain('YESTERDAY');
   });
 });

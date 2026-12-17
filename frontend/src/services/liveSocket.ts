@@ -21,7 +21,9 @@ export class LiveRecognitionSocket {
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
-  private inFlight = false;
+  private pendingSeqs: Array<{ seq: number; sentAt: number }> = [];
+  private autoSeq = 0;
+  private maxInFlight = 2;
   private lastConfig: Record<string, unknown> = {};
   private backendUrl?: string;
   private callbacks: LiveSocketCallbacks;
@@ -63,7 +65,8 @@ export class LiveRecognitionSocket {
       }
       this.ws = null;
     }
-    this.inFlight = false;
+    this.pendingSeqs = [];
+    this.autoSeq = 0;
     this.callbacks.onStatusChange(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
     const mode = encodeURIComponent(String(this.lastConfig.mode || 'alphabet'));
@@ -90,28 +93,32 @@ export class LiveRecognitionSocket {
         try {
           const msg = JSON.parse(String(event.data));
           if (msg.type === 'prediction') {
-            this.inFlight = false;
+            if (typeof msg.frame_seq === 'number' && Number.isFinite(msg.frame_seq)) {
+              this.pendingSeqs = this.pendingSeqs.filter((item) => item.seq > msg.frame_seq);
+            } else {
+              this.pendingSeqs.shift();
+            }
             this.callbacks.onPrediction(msg as LivePredictionMessage);
             this.callbacks.onSlotFree?.();
           } else if (msg.type === 'ready') {
             this.callbacks.onReady?.(msg);
           } else if (msg.type === 'error') {
-            this.inFlight = false;
+            this.pendingSeqs.shift();
             this.callbacks.onError?.(msg.error || 'Recognition stream error.');
             this.callbacks.onSlotFree?.();
           }
         } catch {
-          this.inFlight = false;
+          this.pendingSeqs = [];
         }
       };
 
       ws.onerror = () => {
-        this.inFlight = false;
+        this.pendingSeqs = [];
         this.callbacks.onStatusChange('error', 'WebSocket transport error reaching backend.');
       };
 
       ws.onclose = () => {
-        this.inFlight = false;
+        this.pendingSeqs = [];
         this.clearHeartbeat();
         if (this.closedByUser) {
           this.callbacks.onStatusChange('disconnected');
@@ -141,23 +148,66 @@ export class LiveRecognitionSocket {
   }
 
   public canSendFrame(): boolean {
-    return this.isConnected() && !this.inFlight;
+    if (!this.isConnected() || !this.ws) return false;
+    if (this.ws.bufferedAmount > 128 * 1024) return false;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.pendingSeqs = this.pendingSeqs.filter((item) => now - item.sentAt <= 320);
+    return this.pendingSeqs.length < this.maxInFlight;
+  }
+
+  private allocateSeq(requested?: number): number {
+    this.autoSeq = requested !== undefined ? Math.max(this.autoSeq, requested) : this.autoSeq + 1;
+    return requested ?? this.autoSeq;
   }
 
   public sendFrame(dataUrl: string, meta?: { seq?: number; sentMs?: number }): boolean {
     if (!this.canSendFrame()) return false;
-    this.inFlight = true;
-    return this.sendJson({
+    const nextSeq = this.allocateSeq(meta?.seq);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.pendingSeqs.push({ seq: nextSeq, sentAt: now });
+    const ok = this.sendJson({
       type: 'frame',
       image: dataUrl,
-      ...(meta?.seq !== undefined ? { frame_seq: meta.seq } : {}),
+      frame_seq: nextSeq,
       ...(meta?.sentMs !== undefined ? { client_sent_ms: meta.sentMs } : {}),
     });
+    if (!ok) {
+      this.pendingSeqs = this.pendingSeqs.filter((item) => item.seq !== nextSeq);
+    }
+    return ok;
+  }
+
+  public sendBinaryJpegBuffer(jpegBuf: ArrayBuffer, meta?: { seq?: number; sentMs?: number }): boolean {
+    if (!this.canSendFrame() || !this.ws) return false;
+    const nextSeq = this.allocateSeq(meta?.seq);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.pendingSeqs.push({ seq: nextSeq, sentAt: now });
+    try {
+      const header = new ArrayBuffer(16);
+      const view = new DataView(header);
+      // Magic "HSF2" + uint32 frame_seq + float64 client_sent_ms
+      view.setUint8(0, 0x48);
+      view.setUint8(1, 0x53);
+      view.setUint8(2, 0x46);
+      view.setUint8(3, 0x32);
+      view.setUint32(4, nextSeq, true);
+      view.setFloat64(8, meta?.sentMs ?? Date.now(), true);
+      const combined = new Uint8Array(16 + jpegBuf.byteLength);
+      combined.set(new Uint8Array(header), 0);
+      combined.set(new Uint8Array(jpegBuf), 16);
+      this.ws.send(combined.buffer);
+      return true;
+    } catch {
+      this.pendingSeqs = this.pendingSeqs.filter((item) => item.seq !== nextSeq);
+      return false;
+    }
   }
 
   public async sendBinaryFrame(blob: Blob, meta?: { seq?: number; sentMs?: number }): Promise<boolean> {
     if (!this.canSendFrame() || !this.ws) return false;
-    this.inFlight = true;
+    const nextSeq = this.allocateSeq(meta?.seq);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.pendingSeqs.push({ seq: nextSeq, sentAt: now });
     try {
       const jpegBuf =
         typeof blob.arrayBuffer === 'function'
@@ -169,7 +219,7 @@ export class LiveRecognitionSocket {
               reader.readAsArrayBuffer(blob);
             });
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        this.inFlight = false;
+        this.pendingSeqs = this.pendingSeqs.filter((item) => item.seq !== nextSeq);
         return false;
       }
       const header = new ArrayBuffer(16);
@@ -179,15 +229,15 @@ export class LiveRecognitionSocket {
       view.setUint8(1, 0x53);
       view.setUint8(2, 0x46);
       view.setUint8(3, 0x32);
-      view.setUint32(4, meta?.seq ?? 0, true);
-      view.setFloat64(8, meta?.sentMs ?? performance.now(), true);
+      view.setUint32(4, nextSeq, true);
+      view.setFloat64(8, meta?.sentMs ?? Date.now(), true);
       const combined = new Uint8Array(16 + jpegBuf.byteLength);
       combined.set(new Uint8Array(header), 0);
       combined.set(new Uint8Array(jpegBuf), 16);
       this.ws.send(combined.buffer);
       return true;
     } catch {
-      this.inFlight = false;
+      this.pendingSeqs = this.pendingSeqs.filter((item) => item.seq !== nextSeq);
       return false;
     }
   }
@@ -233,7 +283,7 @@ export class LiveRecognitionSocket {
       }
       this.ws = null;
     }
-    this.inFlight = false;
+    this.pendingSeqs = [];
     this.callbacks.onStatusChange('disconnected');
   }
 
@@ -243,7 +293,6 @@ export class LiveRecognitionSocket {
       this.ws.send(JSON.stringify(payload));
       return true;
     } catch {
-      this.inFlight = false;
       return false;
     }
   }

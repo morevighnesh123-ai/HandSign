@@ -7,6 +7,7 @@ import base64
 import json
 from pathlib import Path
 import struct
+from threading import RLock
 import time
 from typing import Any
 
@@ -184,6 +185,48 @@ def create_app(
         )
         host_cam_task: asyncio.Task[None] | None = None
         host_cam_stop = asyncio.Event()
+        ws_closed = False
+        send_lock = asyncio.Lock()
+        session_lock = RLock()
+        pending_frame: tuple[str, Any, int | None, float | None] | None = None
+        pending_event = asyncio.Event()
+        server_dropped_frames = 0
+
+        async def _send_safe(payload: dict[str, Any]) -> None:
+            if ws_closed:
+                return
+            async with send_lock:
+                if not ws_closed:
+                    await websocket.send_json(payload)
+
+        def _process_encoded_frame(kind: str, payload: Any) -> dict[str, Any] | None:
+            t_dec = time.perf_counter()
+            if kind == "bin":
+                raw_bytes = payload
+            else:
+                try:
+                    raw_bytes = _decode_base64_frame(payload)
+                except (ValueError, TypeError):
+                    return None
+            bgr = decode_jpeg_or_image_bytes(raw_bytes)
+            dec_ms = (time.perf_counter() - t_dec) * 1000.0
+            if bgr is None:
+                return None
+            with session_lock:
+                return session.process_bgr_frame(bgr, decode_ms=dec_ms)
+
+        def _configure_locked(*, mode=None, show_landmarks=None, enable_hybrid_tracking=None) -> str:
+            with session_lock:
+                session.set_config(
+                    mode=mode,
+                    show_landmarks=show_landmarks,
+                    enable_hybrid_tracking=enable_hybrid_tracking,
+                )
+                return session._mode
+
+        def _reset_locked() -> None:
+            with session_lock:
+                session.reset_buffers()
 
         async def _stop_host_stream() -> None:
             nonlocal host_cam_task
@@ -201,24 +244,24 @@ def create_app(
             try:
                 await asyncio.to_thread(webcam.start)
             except (CameraError, ValueError) as exc:
-                await websocket.send_json({"type": "error", "error": str(exc)})
+                await _send_safe({"type": "error", "error": str(exc)})
                 return
             interval = 1.0 / max(5, min(30, target_fps))
             seq = 0
             try:
-                while not host_cam_stop.is_set():
+                while not host_cam_stop.is_set() and not ws_closed:
                     t0 = time.perf_counter()
                     frame = await asyncio.to_thread(webcam.read)
                     if frame is None:
                         await asyncio.sleep(0.03)
                         continue
                     seq += 1
-                    telemetry = await asyncio.to_thread(session.process_bgr_frame, frame)
+                    telemetry = await asyncio.to_thread(lambda f=frame: _process_host_frame(f))
                     ok, enc = await asyncio.to_thread(
                         cv2.imencode, ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70]
                     )
                     preview_b64 = ("data:image/jpeg;base64," + base64.b64encode(enc.tobytes()).decode("ascii")) if ok else None
-                    await websocket.send_json({"type": "prediction", "preview": preview_b64, "frame_seq": seq, **telemetry})
+                    await _send_safe({"type": "prediction", "preview": preview_b64, "frame_seq": seq, **telemetry})
                     elapsed = time.perf_counter() - t0
                     await asyncio.sleep(max(0.0, interval - elapsed))
             except (WebSocketDisconnect, RuntimeError):
@@ -226,8 +269,42 @@ def create_app(
             finally:
                 await asyncio.to_thread(webcam.stop)
 
+        def _process_host_frame(frame: Any) -> dict[str, Any]:
+            with session_lock:
+                return session.process_bgr_frame(frame)
+
+        async def _process_latest_loop() -> None:
+            nonlocal pending_frame
+            try:
+                while not ws_closed:
+                    await pending_event.wait()
+                    pending_event.clear()
+                    while not ws_closed:
+                        item = pending_frame
+                        pending_frame = None
+                        if item is None:
+                            break
+                        kind, payload, frame_seq, client_sent_ms = item
+                        dropped_snapshot = server_dropped_frames
+                        telemetry = await asyncio.to_thread(_process_encoded_frame, kind, payload)
+                        if ws_closed:
+                            break
+                        if telemetry is None:
+                            await _send_safe({"type": "error", "error": "Could not decode uploaded video frame."})
+                            continue
+                        if frame_seq is not None:
+                            telemetry["frame_seq"] = frame_seq
+                        if client_sent_ms is not None:
+                            telemetry["client_sent_ms"] = client_sent_ms
+                        telemetry["server_dropped_frames"] = dropped_snapshot
+                        await _send_safe({"type": "prediction", **telemetry})
+            except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
+                pass
+
+        processor_task = asyncio.create_task(_process_latest_loop())
+
         try:
-            await websocket.send_json(
+            await _send_safe(
                 {
                     "type": "ready",
                     "mode": initial_mode,
@@ -248,24 +325,10 @@ def create_app(
                 bin_data = raw_msg.get("bytes")
                 if bin_data is not None:
                     jpg_bytes, frame_seq, client_sent_ms = _parse_binary_frame(bin_data)
-
-                    def _decode_and_process(raw_jpg: bytes) -> dict[str, Any] | None:
-                        t_dec = time.perf_counter()
-                        bgr = decode_jpeg_or_image_bytes(raw_jpg)
-                        dec_ms = (time.perf_counter() - t_dec) * 1000.0
-                        if bgr is None:
-                            return None
-                        return session.process_bgr_frame(bgr, decode_ms=dec_ms)
-
-                    telemetry = await asyncio.to_thread(_decode_and_process, jpg_bytes)
-                    if telemetry is None:
-                        await websocket.send_json({"type": "error", "error": "Could not decode uploaded video frame."})
-                        continue
-                    if frame_seq is not None:
-                        telemetry["frame_seq"] = frame_seq
-                    if client_sent_ms is not None:
-                        telemetry["client_sent_ms"] = client_sent_ms
-                    await websocket.send_json({"type": "prediction", **telemetry})
+                    if pending_frame is not None:
+                        server_dropped_frames += 1
+                    pending_frame = ("bin", jpg_bytes, frame_seq, client_sent_ms)
+                    pending_event.set()
                     continue
 
                 text_data = raw_msg.get("text")
@@ -278,12 +341,15 @@ def create_app(
 
                 kind = msg.get("type")
                 if kind == "ping":
-                    await websocket.send_json({"type": "pong", "ts": msg.get("ts")})
+                    await _send_safe({"type": "pong", "ts": msg.get("ts")})
                 elif kind == "reset":
-                    await asyncio.to_thread(session.reset_buffers)
-                    await websocket.send_json({"type": "reset_ack"})
+                    pending_frame = None
+                    await asyncio.to_thread(_reset_locked)
+                    await _send_safe({"type": "reset_ack"})
                 elif kind == "config":
-                    session.set_config(
+                    pending_frame = None
+                    active_mode = await asyncio.to_thread(
+                        _configure_locked,
                         mode=msg.get("mode"),
                         show_landmarks=msg.get("show_landmarks"),
                         enable_hybrid_tracking=msg.get("enable_hybrid_tracking"),
@@ -296,32 +362,27 @@ def create_app(
                         host_cam_task = asyncio.create_task(_run_host_camera(cam_idx, fps))
                     elif source == "browser":
                         await _stop_host_stream()
-                    await websocket.send_json({"type": "config_ack", "mode": session._mode})
+                    await _send_safe({"type": "config_ack", "mode": active_mode})
                 elif kind == "stop_host_camera":
                     await _stop_host_stream()
                 elif kind == "frame":
                     raw_img = msg.get("image")
                     if not isinstance(raw_img, str):
                         continue
-                    t_dec = time.perf_counter()
-                    try:
-                        img_bytes = _decode_base64_frame(raw_img)
-                        bgr = decode_jpeg_or_image_bytes(img_bytes)
-                    except (ValueError, TypeError):
-                        bgr = None
-                    decode_ms = (time.perf_counter() - t_dec) * 1000.0
-                    if bgr is None:
-                        await websocket.send_json({"type": "error", "error": "Could not decode uploaded video frame."})
-                        continue
-                    telemetry = await asyncio.to_thread(session.process_bgr_frame, bgr, decode_ms=decode_ms)
-                    if msg.get("frame_seq") is not None:
-                        telemetry["frame_seq"] = msg.get("frame_seq")
-                    if msg.get("client_sent_ms") is not None:
-                        telemetry["client_sent_ms"] = msg.get("client_sent_ms")
-                    await websocket.send_json({"type": "prediction", **telemetry})
+                    if pending_frame is not None:
+                        server_dropped_frames += 1
+                    pending_frame = ("b64", raw_img, msg.get("frame_seq"), msg.get("client_sent_ms"))
+                    pending_event.set()
         except WebSocketDisconnect:
             pass
         finally:
+            ws_closed = True
+            pending_event.set()
+            processor_task.cancel()
+            try:
+                await processor_task
+            except asyncio.CancelledError:
+                pass
             await _stop_host_stream()
             await asyncio.to_thread(session.close)
 

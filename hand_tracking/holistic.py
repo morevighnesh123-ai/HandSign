@@ -1,5 +1,6 @@
 """Synchronized hand, face, and upper-body landmark tracking with brief-gap recovery."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -147,9 +148,12 @@ class HolisticTracker:
         verify_hashes: bool = True,
         stagger_pose: bool = True,
         static_images: bool = False,
+        concurrent: bool = True,
     ) -> None:
         self._stack = ExitStack()
         self._static_images = static_images
+        self._concurrent = bool(concurrent and not static_images)
+        self._pool: ThreadPoolExecutor | None = None
         self.hand_detector = self._stack.enter_context(HandDetector(
             hand_model,
             min_detection_confidence=min_detection_confidence,
@@ -181,6 +185,11 @@ class HolisticTracker:
         else:
             self.warnings.append(f"Pose model unavailable or digest mismatch at {pose_model}.")
 
+        if self._concurrent and (self.face_tracker is not None or self.body_tracker is not None):
+            self._pool = self._stack.enter_context(
+                ThreadPoolExecutor(max_workers=2, thread_name_prefix="hs-holistic"),
+            )
+
         self._stabilizer = AnchorStabilizer(max_hold_ms=0 if static_images else MAX_ANCHOR_HOLD_MS)
         self._pose_offset_ms = (pose_interval_ms // 2) if stagger_pose else 0
         self._first_ts: int | None = None
@@ -191,35 +200,64 @@ class HolisticTracker:
         if self._first_ts is None and valid:
             self._first_ts = timestamp_ms
 
-        t0 = perf_counter()
-        hands = self.hand_detector.detect(frame, timestamp_ms=timestamp_ms) if valid else ()
-        hand_ms = (perf_counter() - t0) * 1000
+        face_tracker = self.face_tracker
+        body_tracker = self.body_tracker
+        face_due = bool(
+            valid and face_tracker is not None and (
+                getattr(face_tracker, "_static_images", False)
+                or frame.shape != getattr(face_tracker, "_shape", None)
+                or not (0 <= timestamp_ms - getattr(face_tracker, "_sample_ms", -1000) < getattr(face_tracker, "_interval_ms", 100))
+            )
+        )
+        pose_due = bool(
+            valid and body_tracker is not None and (
+                getattr(body_tracker, "_static_images", False)
+                or frame.shape != getattr(body_tracker, "_shape", None)
+                or not (0 <= timestamp_ms - getattr(body_tracker, "_sample_ms", -1000) < getattr(body_tracker, "_interval_ms", 120))
+            )
+        )
+        stagger_skip = bool(
+            pose_due and body_tracker is not None and body_tracker.calls == 0
+            and (face_due or (face_tracker is not None and face_tracker._sample_ms == timestamp_ms))
+            and self._first_ts is not None and timestamp_ms - self._first_ts < self._pose_offset_ms
+        )
 
-        t1 = perf_counter()
-        raw_face = None
-        raw_face_status = "unavailable"
-        if self.face_tracker is not None:
-            raw_face = self.face_tracker.observe_landmarks(frame, timestamp_ms) if valid else None
-            raw_face_status = self.face_tracker.status if valid else "invalid_frame"
-        face_ms = (perf_counter() - t1) * 1000
+        def _run_face() -> tuple[FaceLandmarks | None, str, float]:
+            t_start = perf_counter()
+            if face_tracker is None:
+                return None, "unavailable", 0.0
+            if not valid:
+                return None, "invalid_frame", (perf_counter() - t_start) * 1000
+            obs = face_tracker.observe_landmarks(frame, timestamp_ms)
+            return obs, face_tracker.status, (perf_counter() - t_start) * 1000
 
-        # Stagger initial pose inference slightly when face inference also ran on this frame,
-        # smoothing CPU spikes on live webcams while still running on the first few frames.
-        t2 = perf_counter()
-        raw_body = None
-        raw_body_status = "unavailable"
-        if self.body_tracker is not None:
-            if valid:
-                ran_face = self.face_tracker is not None and self.face_tracker._sample_ms == timestamp_ms
-                if (self.body_tracker.calls == 0 and ran_face
-                        and self._first_ts is not None and timestamp_ms - self._first_ts < self._pose_offset_ms):
-                    raw_body_status = self.body_tracker.status
-                else:
-                    raw_body = self.body_tracker.observe(frame, timestamp_ms)
-                    raw_body_status = self.body_tracker.status
+        def _run_pose() -> tuple[UpperBodyLandmarks | None, str, float]:
+            t_start = perf_counter()
+            if body_tracker is None:
+                return None, "unavailable", 0.0
+            if not valid:
+                return None, "invalid_frame", (perf_counter() - t_start) * 1000
+            if stagger_skip:
+                return None, body_tracker.status, (perf_counter() - t_start) * 1000
+            obs = body_tracker.observe(frame, timestamp_ms)
+            return obs, body_tracker.status, (perf_counter() - t_start) * 1000
+
+        face_fut = self._pool.submit(_run_face) if (self._pool is not None and face_due) else None
+        pose_fut = self._pool.submit(_run_pose) if (self._pool is not None and pose_due and not stagger_skip) else None
+
+        try:
+            t0 = perf_counter()
+            hands = self.hand_detector.detect(frame, timestamp_ms=timestamp_ms) if valid else ()
+            hand_ms = (perf_counter() - t0) * 1000
+        finally:
+            if face_fut is not None:
+                raw_face, raw_face_status, face_ms = face_fut.result()
             else:
-                raw_body_status = "invalid_frame"
-        pose_ms = (perf_counter() - t2) * 1000
+                raw_face, raw_face_status, face_ms = _run_face()
+            if pose_fut is not None:
+                raw_body, raw_body_status, pose_ms = pose_fut.result()
+            else:
+                raw_body, raw_body_status, pose_ms = _run_pose()
 
         face, face_status, face_held = self._stabilizer.stabilize_face(
             raw_face, raw_face_status, timestamp_ms, shape, valid=valid,

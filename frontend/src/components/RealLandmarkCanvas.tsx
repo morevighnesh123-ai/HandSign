@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { LandmarkPayload } from '../types/handsign';
 
 const HAND_EDGES: [number, number][] = [
@@ -24,13 +24,42 @@ export interface RealLandmarkCanvasProps {
   landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
 }
 
+/** Project a normalized [0..1] landmark coordinate onto the rendered CSS canvas under contain or cover fit. */
+export function projectNormalizedPoint(
+  pt: readonly [number, number],
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  fitMode: 'contain' | 'cover',
+  mirrored: boolean,
+): [number, number] {
+  const nx = mirrored ? 1 - pt[0] : pt[0];
+  const ny = pt[1];
+  const safeSrcW = Math.max(1, srcW);
+  const safeSrcH = Math.max(1, srcH);
+  const safeDstW = Math.max(1, dstW);
+  const safeDstH = Math.max(1, dstH);
+  const scale = fitMode === 'cover'
+    ? Math.max(safeDstW / safeSrcW, safeDstH / safeSrcH)
+    : Math.min(safeDstW / safeSrcW, safeDstH / safeSrcH);
+  const drawW = safeSrcW * scale;
+  const drawH = safeSrcH * scale;
+  const offsetX = (safeDstW - drawW) * 0.5;
+  const offsetY = (safeDstH - drawH) * 0.5;
+  return [offsetX + nx * drawW, offsetY + ny * drawH];
+}
+
 function drawLandmarksToCanvas(
   canvas: HTMLCanvasElement,
   landmarks: LandmarkPayload | null,
   visible: boolean,
   showLinks: boolean,
   mirrored: boolean,
-  accentHex: string
+  accentHex: string,
+  srcW: number,
+  srcH: number,
+  fitMode: 'contain' | 'cover',
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -41,11 +70,7 @@ function drawLandmarksToCanvas(
 
   if (!visible || !landmarks) return;
 
-  const px = (pt: [number, number]) => {
-    const x = mirrored ? (1 - pt[0]) * width : pt[0] * width;
-    const y = pt[1] * height;
-    return [x, y] as const;
-  };
+  const px = (pt: [number, number]) => projectNormalizedPoint(pt, srcW, srcH, width, height, fitMode, mirrored);
 
   // 1. Upper body torso & shoulders
   const body = landmarks.upper_body;
@@ -199,36 +224,79 @@ export const RealLandmarkCanvas: React.FC<RealLandmarkCanvasProps> = ({
   landmarkSubRef,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const w = Math.max(160, Math.round(frameWidth || 640));
-  const h = Math.max(120, Math.round(frameHeight || 480));
+  const srcW = Math.max(160, Math.round(frameWidth || 640));
+  const srcH = Math.max(120, Math.round(frameHeight || 480));
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: srcW, h: srcH });
+  const latestPayloadRef = useRef<LandmarkPayload | null>(landmarks);
+  latestPayloadRef.current = landmarks;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const syncRect = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width >= 32 && rect.height >= 32) {
+        const nextW = Math.round(rect.width);
+        const nextH = Math.round(rect.height);
+        setBoxSize((prev) => (prev.w === nextW && prev.h === nextH ? prev : { w: nextW, h: nextH }));
+      }
+    };
+    syncRect();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncRect);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [srcW, srcH, fitMode]);
+
+  const canvasW = boxSize.w >= 32 ? boxSize.w : srcW;
+  const canvasH = boxSize.h >= 32 ? boxSize.h : srcH;
 
   useEffect(() => {
     if (canvasRef.current) {
-      drawLandmarksToCanvas(canvasRef.current, landmarks, visible, showLinks, mirrored, accentHex);
+      drawLandmarksToCanvas(
+        canvasRef.current,
+        landmarks,
+        visible,
+        showLinks,
+        mirrored,
+        accentHex,
+        srcW,
+        srcH,
+        fitMode,
+      );
     }
-  }, [landmarks, visible, showLinks, mirrored, accentHex, w, h]);
+  }, [landmarks, visible, showLinks, mirrored, accentHex, srcW, srcH, canvasW, canvasH, fitMode]);
 
   useEffect(() => {
     if (!landmarkSubRef) return;
     landmarkSubRef.current = (payload: LandmarkPayload | null) => {
+      latestPayloadRef.current = payload;
       if (canvasRef.current) {
-        drawLandmarksToCanvas(canvasRef.current, payload, visible, showLinks, mirrored, accentHex);
+        drawLandmarksToCanvas(
+          canvasRef.current,
+          payload,
+          visible,
+          showLinks,
+          mirrored,
+          accentHex,
+          srcW,
+          srcH,
+          fitMode,
+        );
       }
     };
     return () => {
       if (landmarkSubRef.current) landmarkSubRef.current = null;
     };
-  }, [landmarkSubRef, visible, showLinks, mirrored, accentHex]);
+  }, [landmarkSubRef, visible, showLinks, mirrored, accentHex, srcW, srcH, canvasW, canvasH, fitMode]);
 
   return (
     <canvas
       ref={canvasRef}
-      width={w}
-      height={h}
+      width={canvasW}
+      height={canvasH}
       aria-hidden="true"
-      className={`absolute inset-0 w-full h-full pointer-events-none ${
-        fitMode === 'cover' ? 'object-cover' : 'object-contain'
-      }`}
+      className="absolute inset-0 w-full h-full pointer-events-none"
     />
   );
 };
