@@ -41,6 +41,7 @@ export interface CameraViewfinderProps {
   latestPrediction: LivePredictionMessage | null;
   pipelineMetrics?: RuntimePipelineMetrics;
   landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
+  subscribeLandmarks?: (listener: (payload: LandmarkPayload | null) => void) => () => void;
   recognitionState: RecognitionState;
   onStart: () => void;
   onStop: () => void;
@@ -77,6 +78,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
   latestPrediction,
   pipelineMetrics,
   landmarkSubRef,
+  subscribeLandmarks,
   recognitionState,
   onStart,
   onStop,
@@ -263,6 +265,7 @@ export const CameraViewfinder: React.FC<CameraViewfinderProps> = ({
               frameHeight={sourceHeight}
               fitMode={effectiveFitMode}
               landmarkSubRef={landmarkSubRef}
+              subscribeLandmarks={subscribeLandmarks}
             />
           )}
         </div>

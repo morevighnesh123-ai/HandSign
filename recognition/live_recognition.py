@@ -172,10 +172,10 @@ def _preview_image(frame: NDArray[np.uint8]) -> NDArray[np.uint8]:
 class _LiveMotion:
     """Resolve motion and overlapping static events on the same webcam clock."""
 
-    def __init__(self, model: DynamicModel, diagnostics: bool) -> None:
+    def __init__(self, model: DynamicModel, diagnostics: bool, *, rest_ms: int = 220) -> None:
         self.model = model
         self.diagnostics = diagnostics
-        self.segmenter = MotionSegmenter()
+        self.segmenter = MotionSegmenter(rest_ms=rest_ms)
         self.note = _MOTION_NOTES["waiting_for_motion"]
         self.distance: float | None = None
         self.last_decision: object | None = None
@@ -186,6 +186,18 @@ class _LiveMotion:
 
     def is_feedback_active(self, time_ms: int) -> bool:
         return self.last_decision is not None and time_ms <= self._feedback_until
+
+    def preview_candidate(self) -> str | None:
+        """Return J or Z when an in-progress dynamic stroke already resembles one cleanly."""
+        if not self.segmenter.in_progress:
+            return None
+        motion = self.segmenter.preview_motion()
+        if motion is None:
+            return None
+        dec = self.model.predict(motion)
+        if dec.candidate and dec.distance is not None and dec.distance <= self.model.max_distance * 1.35:
+            return dec.candidate
+        return None
 
     def temporal_snapshot(self) -> dict[str, object]:
         rows = self.segmenter._rows

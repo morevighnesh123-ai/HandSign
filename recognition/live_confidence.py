@@ -67,7 +67,9 @@ def static_pose_confidence(
         floor = ALPHABET_SCORE_FLOORS.get(vote.label, ALPHABET_MIN_MODEL_SCORE)
         if vocabulary is LiveVocabulary.LETTERS:
             floor = LETTERS_ONLY_SCORE_FLOORS.get(vote.label, floor)
-        confirm_override = floor
+            confirm_override = min(floor, DEFAULT_STATIC_ALPHABET_PROFILE.confirm_confidence)
+        else:
+            confirm_override = floor
 
     hard_rej = decision.rejection
     # Treat `low_model_score` and marginal `ambiguous_model_vote` inside classify_confidence_state

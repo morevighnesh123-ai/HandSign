@@ -15,7 +15,7 @@ from dataset.manifest import file_digest
 from hand_tracking.body import POSE_MODEL, POSE_SHA256
 from hand_tracking.face import FACE_MODEL, FACE_MODEL_SHA256
 from api.tts_bridge import HostTTSManager
-from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL, DynamicModel, LETTERS as DYNAMIC_LETTERS
+from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL, DynamicModel, LETTERS as DYNAMIC_LETTERS, default_dynamic_model_path
 from recognition.live_confidence import DIGITS_0_9, load_numbers_v1_model
 from recognition.live_recognition import (
     LEGACY_ALPHABET_MODEL_PATH,
@@ -111,28 +111,29 @@ def _check_alphabet_model() -> ModelArtifactStatus:
 
 
 def _check_dynamic_model() -> ModelArtifactStatus:
-    model_file = DEFAULT_DYNAMIC_MODEL / "model.json"
+    dyn_dir = default_dynamic_model_path()
+    model_file = dyn_dir / "model.json"
     if model_file.is_file():
         try:
-            loaded = DynamicModel.load(DEFAULT_DYNAMIC_MODEL)
+            loaded = DynamicModel.load(dyn_dir)
             return ModelArtifactStatus(
                 name="dynamic_jz",
-                path=str(DEFAULT_DYNAMIC_MODEL),
+                path=str(dyn_dir),
                 available=True,
-                detail=f"Loaded {DEFAULT_DYNAMIC_MODEL.name}",
+                detail=f"Loaded {dyn_dir.name}",
                 classes=tuple(sorted({tpl.label for tpl in loaded.templates})),
             )
         except (OSError, ValueError, TypeError, KeyError) as exc:
             return ModelArtifactStatus(
                 name="dynamic_jz",
-                path=str(DEFAULT_DYNAMIC_MODEL),
+                path=str(dyn_dir),
                 available=False,
-                detail=f"Error loading {DEFAULT_DYNAMIC_MODEL.name}: {exc}",
+                detail=f"Error loading {dyn_dir.name}: {exc}",
                 classes=(),
             )
     return ModelArtifactStatus(
         name="dynamic_jz",
-        path=str(DEFAULT_DYNAMIC_MODEL),
+        path=str(dyn_dir),
         available=False,
         detail="No dynamic J/Z model found",
         classes=(),

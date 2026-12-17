@@ -74,10 +74,10 @@ class CalibrationProfile:
 # Validation-calibrated conservative profiles for each HandSign recognition route.
 DEFAULT_STATIC_ALPHABET_PROFILE = CalibrationProfile(
     name="static_alphabet",
-    confirm_confidence=0.65,
-    tentative_confidence=0.45,
+    confirm_confidence=0.56,
+    tentative_confidence=0.40,
     confirm_margin=0.12,
-    tentative_margin=0.10,
+    tentative_margin=0.08,
 )
 DEFAULT_NUMBER_PROFILE = CalibrationProfile(
     name="numbers",

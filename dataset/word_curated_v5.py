@@ -1,4 +1,4 @@
-"""Assemble the curated v5 public Word Mode dataset with ME/I, YOU, LOVE and multi-signer greetings."""
+"""Assemble the curated v5 public Word Mode dataset with I, YOU, LOVE and multi-signer greetings."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ CURATED_V5_WHITELIST = (
     "FOOD",
     "DRINK",
     "NIGHT",
-    "ME / I",
+    "I",
     "YOU",
     "LOVE",
 )
@@ -115,9 +115,9 @@ def collect_v5_videos(cache: Path = PUBLIC_MEDIA, *, parent: Path = EXPANDED_V2_
             continue
         add_video(item)
 
-    # 2. INCLUDE50G CC-BY-4.0 verified Pronouns (ME / I, YOU) partitioned by verified signer outfit burst
+    # 2. INCLUDE50G CC-BY-4.0 verified Pronouns (I, YOU) partitioned by verified signer outfit burst
     inc50_map = {
-        "Pronouns/40. I": ("i_me", "ME / I"),
+        "Pronouns/40. I": ("i_me", "I"),
         "Pronouns/41. you": ("you", "YOU"),
     }
     inc50_root = cache / "include50g_extra"
@@ -141,11 +141,11 @@ def collect_v5_videos(cache: Path = PUBLIC_MEDIA, *, parent: Path = EXPANDED_V2_
                     sha256=file_digest(path),
                 ))
 
-    # 3. Omkar curated candidates (ME / I, YOU, LOVE, HEART control)
+    # 3. Omkar curated candidates (I, YOU, LOVE, HEART control)
     omk_cand = cache / "omkar_candidates"
     if omk_cand.is_dir():
         cand_specs = (
-            ("I_ME_MINE_MY", "ME / I"),
+            ("I_ME_MINE_MY", "I"),
             ("YOU", "YOU"),
             ("LIKE_LOVE", "LOVE"),
             ("HEART", "OTHER"),
@@ -156,7 +156,7 @@ def collect_v5_videos(cache: Path = PUBLIC_MEDIA, *, parent: Path = EXPANDED_V2_
                 continue
             for path in sorted(sub.glob("*.mp4")):
                 member = f"{fld}/{path.name}"
-                if lbl == "ME / I":
+                if lbl == "I":
                     sp, grp = ("validation", "omkar-churidar-me") if path.name == "i.mp4" else ("training", f"omkar-boy-{path.stem}")
                 elif lbl == "YOU":
                     sp, grp = ("validation", "omkar-churidar-you") if path.name == "you.mp4" else ("training", f"omkar-boy-{path.stem}")

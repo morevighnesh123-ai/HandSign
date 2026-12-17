@@ -30,7 +30,7 @@ from recognition.confidence_state import (
     classify_confidence_state,
     distance_to_confidence,
 )
-from recognition.dynamic_jz import DEFAULT_MODEL as DYNAMIC_MODEL_PATH, DynamicModel, MotionSegmenter
+from recognition.dynamic_jz import DEFAULT_MODEL as DYNAMIC_MODEL_PATH, DynamicModel, MotionSegmenter, default_dynamic_model_path
 from recognition.hybrid_features import TemporalHybridTracker, extract_hybrid_observation
 from recognition.image_analysis import NUMBERS_MODEL_PATH, default_alphabet_image_model
 from recognition.live_models import (
@@ -113,7 +113,8 @@ class HybridVideoAnalysis:
 def _load_video_route_models(route: VideoAnalysisRoute):
     if route is VideoAnalysisRoute.ALPHABET:
         alpha = load_alphabet_model(default_alphabet_image_model())
-        dyn = DynamicModel.load(DYNAMIC_MODEL_PATH) if (DYNAMIC_MODEL_PATH / "model.json").is_file() else None
+        dyn_path = default_dynamic_model_path()
+        dyn = DynamicModel.load(dyn_path) if (dyn_path / "model.json").is_file() else None
         return {"alphabet": alpha, "dynamic": dyn}
     if route is VideoAnalysisRoute.NUMBERS:
         if (NUMBERS_MODEL_PATH / "model.json").is_file():
@@ -194,7 +195,7 @@ def analyze_hybrid_video(
         StaticStateMachineOptions(complete_on_lower=True),
         hand_counts={str(d): (1,) for d in range(10)} if resolved_route is VideoAnalysisRoute.NUMBERS else LIVE_EVIDENCE_HAND_COUNTS,
     ) if resolved_route in (VideoAnalysisRoute.ALPHABET, VideoAnalysisRoute.NUMBERS) else None
-    motion_seg = MotionSegmenter() if resolved_route is VideoAnalysisRoute.ALPHABET and models.get("dynamic") else None
+    motion_seg = MotionSegmenter(rest_ms=220) if resolved_route is VideoAnalysisRoute.ALPHABET and models.get("dynamic") else None
     word_seg = WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=True) if resolved_route is VideoAnalysisRoute.WORD else None
     holistic_window: list[tuple[int, tuple, object, object, bool]] = []
     last_aspect = 0.75
@@ -340,9 +341,10 @@ def analyze_hybrid_video(
                             rej = ("requires_motion" if vote.label in DYNAMIC_LETTERS
                                    else rejection_reason(ff, vote)[0] if vote.label in OVERLAPPING_LETTERS
                                    else ("ambiguous_model_vote" if vote_margin(vote) < MIN_VOTE_MARGIN else None))
-                            floor = LETTERS_ONLY_SCORE_FLOORS.get(
+                            raw_floor = LETTERS_ONLY_SCORE_FLOORS.get(
                                 vote.label, ALPHABET_SCORE_FLOORS.get(vote.label, ALPHABET_MIN_MODEL_SCORE),
                             )
+                            floor = min(raw_floor, DEFAULT_STATIC_ALPHABET_PROFILE.confirm_confidence)
                             raw_dec = classify_confidence_state(
                                 vote.probabilities, profile=DEFAULT_STATIC_ALPHABET_PROFILE,
                                 confirm_override=floor, hard_rejection=rej,

@@ -858,7 +858,7 @@ def test_body_v5_pointing_features_and_promoted_word_model():
     v5_model = WordModel.load(DEFAULT_BODY_V5_MODEL)
     assert isinstance(v5_model, BodyAwareWordModel)
     assert len(v5_model.labels) == 17
-    assert {"HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME", "ME / I", "YOU", "LOVE"} <= set(v5_model.labels)
+    assert {"HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME", "I", "YOU", "LOVE"} <= set(v5_model.labels)
     assert "YESTERDAY" not in v5_model.labels
     assert tuple(v5_model.hand_active_expert.feature_names) == tuple(HAND_ACTIVE_V3_FEATURES)
     decision = v5_model.predict_features(feat)

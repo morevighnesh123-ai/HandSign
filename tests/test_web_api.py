@@ -368,3 +368,35 @@ def test_image_and_video_analysis_endpoints_and_tts(tmp_path: Path) -> None:
             assert seen_seqs[-1] == 107
             assert len(seen_seqs) <= 8
             assert max_dropped >= 1 or len(seen_seqs) < 8
+
+
+def test_live_engine_emits_scoreless_dynamic_jz_event_without_typeerror() -> None:
+    from unittest.mock import MagicMock
+    from api.live_engine import LiveRecognitionSession, LoadedModelsCache
+    from recognition.dynamic_jz import MotionDecision
+    from recognition.sign_events import SignEvent
+
+    cache = LoadedModelsCache()
+    cache.ensure_loaded()
+    session = LiveRecognitionSession(cache, mode="alphabet")
+    fake_det = MagicMock()
+    fake_det.detect.return_value = ()
+    session._detector = fake_det
+    session._configure_mode("alphabet")
+
+    jz_event = SignEvent("J", 100, 620, 520, 14, 520, None, 1)
+    session._dynamic = MagicMock()
+    session._dynamic.model.max_distance = 0.5275
+    session._dynamic.segmenter.in_progress = False
+    session._dynamic.is_feedback_active.return_value = True
+    session._dynamic.last_decision = MotionDecision("J", "J", 0.34, "Z", 0.92, "recognized")
+    session._dynamic.note = "J/Z accepted J"
+    session._dynamic.distance = 0.34
+    session._dynamic.temporal_snapshot.return_value = None
+    session._dynamic.update.return_value = (jz_event, (jz_event,))
+
+    out = session.process_bgr_frame(np.zeros((120, 160, 3), dtype=np.uint8))
+    assert out["accepted_event"] is not None
+    assert out["accepted_event"]["label"] == "J"
+    assert isinstance(out["accepted_event"]["score"], float)
+    assert out["recognition_state"] == "CONFIRMED"

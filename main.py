@@ -133,7 +133,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.camera_only or args.debug_features:
             parser.error("--live-recognition is a separate mode from --camera-only and --debug-features.")
         try:
-            from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL
+            from recognition.dynamic_jz import default_dynamic_model_path
             from recognition.live_recognition import LiveCameraSettings, LiveMode
             from recognition.word_body_model import default_body_word_model
             from recognition.word_recognition import DEFAULT_WORD_MODEL
@@ -158,8 +158,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             body_default if (body_default / "model.json").is_file()
             else DEFAULT_WORD_MODEL
         )
+        dyn_default = default_dynamic_model_path()
         default_dynamic_model = (
-            DEFAULT_DYNAMIC_MODEL if (DEFAULT_DYNAMIC_MODEL / "model.json").is_file()
+            dyn_default if (dyn_default / "model.json").is_file()
             else None
         )
         return show_desktop(start_live=True, settings=LiveCameraSettings(

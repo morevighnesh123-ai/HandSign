@@ -15,6 +15,17 @@ from hand_tracking.landmarks import TrackedHand
 LETTERS = ("J", "Z")
 PROMPTS = (*LETTERS, "OTHER")
 DEFAULT_MODEL = model_path("trained", "dynamic_jz_v1")
+_ORIGINAL_DEFAULT_MODEL = DEFAULT_MODEL
+DEFAULT_V2_MODEL = model_path("trained", "dynamic_jz_v2")
+
+
+def default_dynamic_model_path() -> Path:
+    """Return the active dynamic J/Z model directory, preferring v2 when locally fitted."""
+    if DEFAULT_MODEL != _ORIGINAL_DEFAULT_MODEL:
+        return DEFAULT_MODEL
+    if (DEFAULT_V2_MODEL / "model.json").is_file():
+        return DEFAULT_V2_MODEL
+    return DEFAULT_MODEL
 REST_MS = 300
 MAX_GAP_MS = 180
 MIN_MOTION_MS = 260
@@ -83,8 +94,9 @@ def _signature(rows: list[_Observation]) -> Motion | None:
 class MotionSegmenter:
     """Follow one moving track, ending a candidate only after a visible pause."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, rest_ms: int = REST_MS) -> None:
         self.status = "waiting_for_motion"
+        self._rest_ms = max(120, int(rest_ms))
         self._timestamp_ms = -1
         self._aspect = None
         self._history: dict[int, deque[_Observation]] = {}
@@ -96,6 +108,12 @@ class MotionSegmenter:
     @property
     def in_progress(self) -> bool:
         return self._track is not None
+
+    def preview_motion(self) -> Motion | None:
+        """Build a preview trajectory while a stroke is in progress without closing it."""
+        if not self._rows or len(self._rows) < 6:
+            return None
+        return _signature(self._rows)
 
     def _clear(self, status: str) -> None:
         self._track = None
@@ -127,7 +145,9 @@ class MotionSegmenter:
             earlier = frames[0]
             elapsed = timestamp_ms - earlier.timestamp_ms
             if elapsed >= _WINDOW_MS:
-                delta = float(np.sqrt(np.mean((sample.points - earlier.points) ** 2)))
+                rms_delta = float(np.sqrt(np.mean((sample.points - earlier.points) ** 2)))
+                tip_delta = float(np.max(np.linalg.norm(sample.points[1:] - earlier.points[1:], axis=1)))
+                delta = max(rms_delta, 0.42 * tip_delta)
                 speeds[key] = 1_000 * delta / (elapsed * ((sample.scale + earlier.scale) / 2))
 
         if self._track is None:
@@ -135,7 +155,7 @@ class MotionSegmenter:
             moving = fastest is not None and speeds[fastest] >= _MIN_SPEED
             if self._rest_until >= timestamp_ms:
                 if moving:
-                    self._rest_until = timestamp_ms + REST_MS
+                    self._rest_until = timestamp_ms + self._rest_ms
                 self.status = "pause_before_next"
             elif moving:
                 self._track = fastest
@@ -149,7 +169,7 @@ class MotionSegmenter:
         sample = positions.get(self._track)
         if timestamp_ms - self._rows[-1].timestamp_ms > MAX_GAP_MS:
             self._clear("tracking_lost")
-            self._rest_until = timestamp_ms + REST_MS
+            self._rest_until = timestamp_ms + self._rest_ms
             return None
         if sample is None:
             self.status = "tracking_gap"
@@ -157,7 +177,7 @@ class MotionSegmenter:
         self._rows.append(sample)
         if timestamp_ms - self._rows[0].timestamp_ms > MAX_MOTION_MS:
             self._clear("motion_too_long")
-            self._rest_until = timestamp_ms + REST_MS
+            self._rest_until = timestamp_ms + self._rest_ms
             return None
 
         speed = speeds.get(self._track)
@@ -165,7 +185,7 @@ class MotionSegmenter:
             self._last_movement = timestamp_ms
             self.status = "moving"
             return None
-        if timestamp_ms - self._last_movement < REST_MS:
+        if timestamp_ms - self._last_movement < self._rest_ms:
             self.status = "settling"
             return None
 

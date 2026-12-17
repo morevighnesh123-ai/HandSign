@@ -138,10 +138,10 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(screen.getByText('0 · Zero')).toBeInTheDocument();
     expect(screen.getByText('9 · Nine')).toBeInTheDocument();
 
-    // Navigate to Word Vocabulary and confirm clean 17-word catalog including ME / I, YOU, LOVE
+    // Navigate to Word Vocabulary and confirm clean 17-word catalog including I, YOU, LOVE
     fireEvent.click(screen.getByRole('button', { name: /Word Vocabulary/i }));
     expect(screen.getByText('THANK YOU')).toBeInTheDocument();
-    expect(screen.getByText('ME / I')).toBeInTheDocument();
+    expect(screen.getByText('I')).toBeInTheDocument();
     expect(screen.getByText('LOVE')).toBeInTheDocument();
     expect(screen.queryByText(/Reference Phrases Excluded From Current Word Model/i)).not.toBeInTheDocument();
   });
@@ -537,9 +537,28 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(NUMBERS_DATA.find((n) => n.num === '9')?.fingers).toEqual([1, 0, 0, 0, 0]);
 
     const words = WORD_GESTURE_CATALOG.map((w) => w.name);
-    expect(words).toContain('ME / I');
+    expect(words).toContain('I');
     expect(words).toContain('YOU');
     expect(words).toContain('LOVE');
     expect(words).not.toContain('YESTERDAY');
+  });
+
+  it('delivers live landmarks to subscribed canvases without freezing when a secondary canvas unmounts', async () => {
+    const { RealLandmarkCanvas } = await import('../components/RealLandmarkCanvas');
+    const listeners = new Set<(payload: import('../types/handsign').LandmarkPayload | null) => void>();
+    const subscribe = (fn: (payload: import('../types/handsign').LandmarkPayload | null) => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    };
+
+    render(<RealLandmarkCanvas landmarks={null} visible subscribeLandmarks={subscribe} />);
+    const secondary = render(<RealLandmarkCanvas landmarks={null} visible subscribeLandmarks={subscribe} />);
+    expect(listeners.size).toBe(2);
+
+    // Unmounting secondary canvas (closing fullscreen) must leave the primary canvas listener active.
+    secondary.unmount();
+    expect(listeners.size).toBe(1);
   });
 });

@@ -68,6 +68,7 @@ export function PracticeScreen({
     showLandmarks: boolean;
     showLinks: boolean;
     landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
+    subscribeLandmarks?: (listener: (payload: LandmarkPayload | null) => void) => () => void;
     pipelineMetrics?: RuntimePipelineMetrics;
     onStart: () => void;
     onStop: () => void;

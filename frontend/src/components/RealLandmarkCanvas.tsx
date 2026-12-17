@@ -22,6 +22,7 @@ export interface RealLandmarkCanvasProps {
   frameHeight?: number;
   fitMode?: 'contain' | 'cover';
   landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
+  subscribeLandmarks?: (listener: (payload: LandmarkPayload | null) => void) => () => void;
 }
 
 /** Project a normalized [0..1] landmark coordinate onto the rendered CSS canvas under contain or cover fit. */
@@ -222,13 +223,19 @@ export const RealLandmarkCanvas: React.FC<RealLandmarkCanvasProps> = ({
   frameHeight = 480,
   fitMode = 'contain',
   landmarkSubRef,
+  subscribeLandmarks,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const srcW = Math.max(160, Math.round(frameWidth || 640));
   const srcH = Math.max(120, Math.round(frameHeight || 480));
   const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: srcW, h: srcH });
   const latestPayloadRef = useRef<LandmarkPayload | null>(landmarks);
-  latestPayloadRef.current = landmarks;
+
+  useEffect(() => {
+    if (landmarks === null || (!subscribeLandmarks && !landmarkSubRef)) {
+      latestPayloadRef.current = landmarks;
+    }
+  }, [landmarks, subscribeLandmarks, landmarkSubRef]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -255,7 +262,7 @@ export const RealLandmarkCanvas: React.FC<RealLandmarkCanvasProps> = ({
     if (canvasRef.current) {
       drawLandmarksToCanvas(
         canvasRef.current,
-        landmarks,
+        latestPayloadRef.current ?? landmarks,
         visible,
         showLinks,
         mirrored,
@@ -268,8 +275,7 @@ export const RealLandmarkCanvas: React.FC<RealLandmarkCanvasProps> = ({
   }, [landmarks, visible, showLinks, mirrored, accentHex, srcW, srcH, canvasW, canvasH, fitMode]);
 
   useEffect(() => {
-    if (!landmarkSubRef) return;
-    landmarkSubRef.current = (payload: LandmarkPayload | null) => {
+    const drawNow = (payload: LandmarkPayload | null) => {
       latestPayloadRef.current = payload;
       if (canvasRef.current) {
         drawLandmarksToCanvas(
@@ -285,10 +291,22 @@ export const RealLandmarkCanvas: React.FC<RealLandmarkCanvasProps> = ({
         );
       }
     };
+    const cleanups: Array<() => void> = [];
+    if (subscribeLandmarks) {
+      cleanups.push(subscribeLandmarks(drawNow));
+    }
+    if (landmarkSubRef && !subscribeLandmarks) {
+      landmarkSubRef.current = drawNow;
+      cleanups.push(() => {
+        if (landmarkSubRef.current === drawNow) {
+          landmarkSubRef.current = null;
+        }
+      });
+    }
     return () => {
-      if (landmarkSubRef.current) landmarkSubRef.current = null;
+      cleanups.forEach((fn) => fn());
     };
-  }, [landmarkSubRef, visible, showLinks, mirrored, accentHex, srcW, srcH, canvasW, canvasH, fitMode]);
+  }, [subscribeLandmarks, landmarkSubRef, visible, showLinks, mirrored, accentHex, srcW, srcH, canvasW, canvasH, fitMode]);
 
   return (
     <canvas

@@ -339,3 +339,27 @@ def test_live_motion_clears_stale_prediction_after_feedback_window():
     cur_after, _ = motion_rec.update(t_last + 3000, (), 0.75, None, None)
     assert cur_after is None
     assert motion_rec.is_feedback_active(t_last + 3000) is False
+
+
+def test_single_finger_motion_and_default_v2_dynamic_model_support_both_hand_counts():
+    from recognition.dynamic_jz import DEFAULT_V2_MODEL, default_dynamic_model_path
+
+    # Single-finger tracing (wrist stationary, index tip moving >= 0.42 tip speed) still triggers segmentation.
+    seg = MotionSegmenter(rest_ms=220)
+    frames_idx = []
+    for i in range(25):
+        ts = i * 40
+        p = min(1.0, max(0.0, (i - 2) / 10.0))
+        pts = list(make_hand(x=0.5, y=0.5).observation.landmarks)
+        pts[8] = type(pts[8])(8, pts[8].x + 0.24 * p, pts[8].y + 0.24 * p, pts[8].z)
+        from hand_tracking.landmarks import HandObservation, TrackedHand
+
+        frames_idx.append((ts, (TrackedHand(1, HandObservation(tuple(pts), "Right", 0.95)),)))
+    found = [seg.update(ts, hs, aspect=0.75) for ts, hs in frames_idx]
+    assert any(m is not None for m in found)
+
+    if not (DEFAULT_V2_MODEL / "model.json").is_file():
+        pytest.skip("Fitted dynamic_jz_v2 artifact is optional.")
+    assert default_dynamic_model_path() == DEFAULT_V2_MODEL
+    v2 = DynamicModel.load(DEFAULT_V2_MODEL)
+    assert {(t.label, t.hand_count) for t in v2.templates} >= {("J", 1), ("J", 2), ("Z", 1), ("Z", 2)}

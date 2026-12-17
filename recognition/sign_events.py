@@ -337,18 +337,18 @@ class StaticStateMachineOptions:
 
     complete_on_lower: bool = True
     confirm_min_frames: int = 3
-    confirm_min_ms: int = 140
-    tentative_promote_min_frames: int = 5
-    tentative_promote_min_ms: int = 240
-    tentative_promote_min_avg_confidence: float = 0.52
+    confirm_min_ms: int = 120
+    tentative_promote_min_frames: int = 3
+    tentative_promote_min_ms: int = 140
+    tentative_promote_min_avg_confidence: float = 0.44
     min_dominant_ratio: float = 0.65
     brief_gap_tolerance_ms: int = 360
     abandon_gap_ms: int = 920
     neutral_lower_ms: int = 120
-    lower_torso_y: float = 0.84
-    lower_drop_torso_y: float = 0.28
-    lower_drop_palms: float = 1.60
-    lower_frame_y: float = 0.68
+    lower_torso_y: float = 0.80
+    lower_drop_torso_y: float = 0.24
+    lower_drop_palms: float = 1.35
+    lower_frame_y: float = 0.62
     unlock_release_ms: int = 220
     unlock_pose_shift_palms: float = 0.36
     switch_label_min_frames: int = 3
@@ -949,10 +949,10 @@ class StaticSignEventStateMachine:
                     or (
                         self._had_raised_peak
                         and (
-                            last_raw_y >= opts.lower_frame_y
-                            or (last_torso_y is not None and last_torso_y >= 0.72)
-                            or drop_palms >= 1.0
-                            or self._last_down_vel >= 1.2
+                            last_raw_y >= min(opts.lower_frame_y, 0.56)
+                            or (last_torso_y is not None and last_torso_y >= 0.60)
+                            or drop_palms >= 0.60
+                            or self._last_down_vel >= 0.80
                         )
                     )
                 )
@@ -963,6 +963,16 @@ class StaticSignEventStateMachine:
                 )
                 if exited_downward and (lower_elapsed >= opts.neutral_lower_ms or absent_ms >= 60):
                     return self._finalize_segment(timestamp_ms, raw_decision, reason_prefix="lowered_exit")
+                if absent_ms > opts.brief_gap_tolerance_ms and absent_ms >= 420:
+                    core_check = self._core_summary()
+                    if (
+                        core_check is not None
+                        and core_check[1] >= max(opts.confirm_min_frames, 4)
+                        and core_check[2] >= max(opts.confirm_min_ms, 180)
+                        and core_check[6] >= 0.65
+                        and (core_check[4] >= 1 or core_check[3] >= max(opts.tentative_promote_min_avg_confidence, 0.48))
+                    ):
+                        return self._finalize_segment(timestamp_ms, raw_decision, reason_prefix="withdrawn_completed")
                 if not exited_downward and absent_ms <= opts.brief_gap_tolerance_ms:
                     live_cand = self._current_core_candidate()
                     if live_cand is not None:
@@ -1242,10 +1252,15 @@ class StaticSignEventStateMachine:
             ), None, StaticEventLifecycleState.WAITING, None
 
         winner, win_count, span_ms, avg_conf, direct_cnt, hands_mode, dominance, start_ms, sample_dec = summary
+        core_valid_count = sum(1 for r in self._core_rows(override_rows) if r[1] is not None)
+        valid_dominance = win_count / max(1, core_valid_count)
+        dominance_ok = dominance >= opts.min_dominant_ratio or (
+            valid_dominance >= 0.72 and dominance >= max(0.50, opts.min_dominant_ratio - 0.12)
+        )
         strong_enough = (
             win_count >= opts.confirm_min_frames
             and span_ms >= opts.confirm_min_ms
-            and dominance >= opts.min_dominant_ratio
+            and dominance_ok
             and (direct_cnt >= 1 or (win_count >= opts.tentative_promote_min_frames and avg_conf >= opts.tentative_promote_min_avg_confidence))
         )
         if not strong_enough:

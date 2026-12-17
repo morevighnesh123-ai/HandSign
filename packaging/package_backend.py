@@ -26,6 +26,7 @@ REQUIRED_ASSETS = (
 RUNTIME_MODEL_DIRS = (
     "static_alphabet_v2",
     "static_alphabet_v1",
+    "dynamic_jz_v2",
     "dynamic_jz_v1",
     "static_numbers_v1",
     "static_signs",

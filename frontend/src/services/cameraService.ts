@@ -227,6 +227,7 @@ export function createAsyncJpegEncoder(): AsyncJpegEncoder | null {
   let worker: Worker | null = null;
   let blobUrl: string | null = null;
   let nextId = 0;
+  let consecutiveTimeouts = 0;
   const pending = new Map<number, (buf: ArrayBuffer | null) => void>();
   let failed = false;
 
@@ -238,6 +239,7 @@ export function createAsyncJpegEncoder(): AsyncJpegEncoder | null {
       const cb = pending.get(ev.data.id);
       if (cb) {
         pending.delete(ev.data.id);
+        consecutiveTimeouts = 0;
         cb(ev.data.buf);
       }
     };
@@ -264,7 +266,19 @@ export function createAsyncJpegEncoder(): AsyncJpegEncoder | null {
         });
         const id = ++nextId;
         return await new Promise<ArrayBuffer | null>((resolve) => {
-          pending.set(id, resolve);
+          const watchdog = window.setTimeout(() => {
+            if (pending.delete(id)) {
+              consecutiveTimeouts += 1;
+              if (consecutiveTimeouts >= 2) {
+                failed = true;
+              }
+              resolve(null);
+            }
+          }, 700);
+          pending.set(id, (buf) => {
+            window.clearTimeout(watchdog);
+            resolve(buf);
+          });
           worker!.postMessage({ id, bitmap, width: dims.width, height: dims.height, quality }, [bitmap]);
         });
       } catch {

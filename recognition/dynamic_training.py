@@ -11,7 +11,7 @@ from dataset.dynamic_webcam import DEFAULT_RAW, partition_takes, segments
 from dataset.manifest import file_digest
 from dataset.word_import import DEFAULT_WORD_DATASET, load_sequence
 from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
-from recognition.dynamic_jz import DEFAULT_MODEL, LETTERS, MAX_TEMPLATE_DISTANCE, DynamicModel, Motion, MotionDecision, MotionSegmenter, Template
+from recognition.dynamic_jz import DEFAULT_MODEL, DEFAULT_V2_MODEL, LETTERS, MAX_TEMPLATE_DISTANCE, REST_MS, DynamicModel, Motion, MotionDecision, MotionSegmenter, Template
 from utils.artifacts import staged_output
 
 DEFAULT_WORD_EXPANDED = Path("dataset/processed/words_online_expanded_v1")
@@ -55,13 +55,20 @@ def _choose_limit(trials, labels=LETTERS, upper: float = MAX_TEMPLATE_DISTANCE) 
     return -max(eligible)[2]
 
 
-def _extract_islan_segments(sample: dict, landmarks_path: Path, *, mirror: bool = False, fraction: float = 1.0) -> tuple[Motion, ...]:
+def _extract_islan_segments(
+    sample: dict,
+    landmarks_path: Path,
+    *,
+    mirror: bool = False,
+    fraction: float = 1.0,
+    rest_ms: int = REST_MS,
+) -> tuple[Motion, ...]:
     rows = [json.loads(line) for line in landmarks_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     rows = rows[:max(2, int(len(rows) * fraction))]
     width, height = rows[0]["frame_size"]
     rotate_cw = sample["label"] == "J" and sample["signer_id"] in _UPRIGHT_ROTATE_90_CW_J
     aspect = (width / height) if rotate_cw else (height / width)
-    segmenter = MotionSegmenter()
+    segmenter = MotionSegmenter(rest_ms=rest_ms)
     found: list[Motion] = []
     last_ts = -1
     for row in rows:
@@ -92,11 +99,11 @@ def _extract_islan_segments(sample: dict, landmarks_path: Path, *, mirror: bool 
     return tuple(found)
 
 
-def _segment_word_sequence(entry, dataset: Path) -> tuple[Motion, ...]:
+def _segment_word_sequence(entry, dataset: Path, *, rest_ms: int = REST_MS) -> tuple[Motion, ...]:
     seq = load_sequence(dataset, entry)
     if seq.error or seq.width <= 0:
         return ()
-    segmenter = MotionSegmenter()
+    segmenter = MotionSegmenter(rest_ms=rest_ms)
     found: list[Motion] = []
     last_ts = -1
     aspect = seq.height / seq.width
@@ -116,8 +123,11 @@ def train_public_dynamic(
     islan_dir: Path = DEFAULT_ISLAN_DYNAMIC,
     word_dataset: Path = DEFAULT_WORD_EXPANDED,
     word_parent: Path = DEFAULT_WORD_DATASET,
-    output: Path = DEFAULT_MODEL,
+    output: Path = DEFAULT_V2_MODEL,
     validation_only: bool = False,
+    dual_hand_counts: bool = True,
+    rest_ms: int = 220,
+    max_cutoff: float | None = 0.56,
 ) -> dict:
     """Fit signer-disjoint ISLAN J/Z templates with non-alphabet ISL negative motion controls."""
     if not validation_only and (output.exists() or output.is_symlink()):
@@ -139,34 +149,41 @@ def train_public_dynamic(
         if s["signer_id"] not in _PUBLIC_SPLITS["training"] or not s.get("landmarks"):
             continue
         lm_path = islan_dir / "technical" / s["landmarks"]
-        segs = _extract_islan_segments(s, lm_path, mirror=False)
+        segs = _extract_islan_segments(s, lm_path, mirror=False, rest_ms=rest_ms)
         if not segs:
             discarded.append({"sample_id": s["sample_id"], "label": s["label"], "signer_id": s["signer_id"]})
             continue
         best = max(segs, key=lambda m: m.frames)
         templates.append(Template(s["label"], best.hand_count, best.trajectory))
+        if dual_hand_counts:
+            templates.append(Template(s["label"], 1 if best.hand_count == 2 else 2, best.trajectory))
         sources.append({
             "sample_id": s["sample_id"], "label": s["label"], "signer_id": s["signer_id"],
             "license": s.get("license", "CC-BY-4.0"), "sha256": s["sha256"],
         })
-        mirrored = _extract_islan_segments(s, lm_path, mirror=True)
+        mirrored = _extract_islan_segments(s, lm_path, mirror=True, rest_ms=rest_ms)
         if mirrored:
             best_m = max(mirrored, key=lambda m: m.frames)
             templates.append(Template(s["label"], best_m.hand_count, best_m.trajectory))
+            if dual_hand_counts:
+                templates.append(Template(s["label"], 1 if best_m.hand_count == 2 else 2, best_m.trajectory))
 
     for entry, _ in word_parts["training"]:
-        segs = _segment_word_sequence(entry, word_dataset)
+        segs = _segment_word_sequence(entry, word_dataset, rest_ms=rest_ms)
         if segs:
             best_o = max(segs, key=lambda m: m.frames)
             other_templates.append(Template("OTHER", best_o.hand_count, best_o.trajectory))
+            if dual_hand_counts:
+                other_templates.append(Template("OTHER", 1 if best_o.hand_count == 2 else 2, best_o.trajectory))
 
     counts = Counter(t.label for t in templates)
     if any(counts[lbl] < 3 for lbl in LETTERS):
         raise ValueError(f"Insufficient dynamic J/Z templates in {islan_dir}: {dict(counts)}.")
 
     other_margin = 0.06
+    upper = min(MAX_TEMPLATE_DISTANCE, float(max_cutoff)) if max_cutoff is not None else MAX_TEMPLATE_DISTANCE
     candidate = DynamicModel(
-        tuple(templates), MAX_TEMPLATE_DISTANCE,
+        tuple(templates), upper,
         other_templates=tuple(other_templates), other_margin=other_margin,
     )
 
@@ -177,19 +194,19 @@ def train_public_dynamic(
             if s["signer_id"] not in split_signers or not s.get("landmarks"):
                 continue
             lm_path = islan_dir / "technical" / s["landmarks"]
-            segs = _extract_islan_segments(s, lm_path, mirror=False)
+            segs = _extract_islan_segments(s, lm_path, mirror=False, rest_ms=rest_ms)
             recs.append((s["sample_id"], s["label"], segs))
-            partial = _extract_islan_segments(s, lm_path, mirror=False, fraction=0.55)
+            partial = _extract_islan_segments(s, lm_path, mirror=False, fraction=0.55, rest_ms=rest_ms)
             recs.append((f"{s['sample_id']}_prefix55", "OTHER", partial))
         for entry, _ in word_parts[split]:
-            segs = _segment_word_sequence(entry, word_dataset)
+            segs = _segment_word_sequence(entry, word_dataset, rest_ms=rest_ms)
             if segs:
                 recs.append((entry.id, "OTHER", (max(segs, key=lambda m: m.frames),)))
         return recs
 
     val_recs = build_eval_records("validation")
     val_trials = [(tid, lbl, tuple(candidate.predict(m) for m in segs)) for tid, lbl, segs in val_recs]
-    cutoff = _choose_limit(val_trials, upper=MAX_TEMPLATE_DISTANCE)
+    cutoff = _choose_limit(val_trials, upper=upper)
     model = DynamicModel(
         candidate.templates, cutoff,
         other_templates=candidate.other_templates, other_margin=other_margin,
@@ -205,7 +222,7 @@ def train_public_dynamic(
     for s in samples:
         if not s.get("landmarks"):
             continue
-        segs = _extract_islan_segments(s, islan_dir / "technical" / s["landmarks"])
+        segs = _extract_islan_segments(s, islan_dir / "technical" / s["landmarks"], rest_ms=rest_ms)
         decs = tuple(model.predict(m) for m in segs)
         pred, evs = _predict_trial(decs, cutoff)
         all_islan_eval.append({
@@ -215,13 +232,15 @@ def train_public_dynamic(
         })
 
     report = {
-        "method": "nearest motion template with upright alignment and ISL OTHER control veto",
+        "method": "nearest motion template with upright alignment, dual 1H/2H tracing, and ISL OTHER control veto",
         "sources": {
             "targets": "ISLAN v1 (CC-BY-4.0, Elakkiya & Rajalakshmi, DOI 10.17632/rc349j45m5.1)",
             "other_controls": "INCLUDE (CC-BY-4.0), Amrita SLR (CC-BY-4.0), Emergency ISL (CC-BY-4.0), PES (MIT)",
         },
         "distance_limit": cutoff,
         "other_margin": other_margin,
+        "rest_ms": rest_ms,
+        "dual_hand_counts": dual_hand_counts,
         "training_templates": dict(counts),
         "other_control_templates": len(other_templates),
         "discarded_training_takes": discarded,
@@ -232,9 +251,9 @@ def train_public_dynamic(
         "testing": test_metrics,
         "all_islan_clips": all_islan_eval,
         "known_limitations": [
-            "Training uses 3 ISLAN signers (mirrored for handedness), validation uses 1 signer (Signer_3), and testing uses 2 held-out signers (Signer_4 J, Signer_5 Z).",
-            "ISLAN Signer_4 z4 was excluded upstream for missing/static hands and Signer_5 J5 did not complete a 300ms trailing pause within clip bounds.",
-            "In ISLAN, J uses two hands (static L-base + tracing finger) while Z uses one hand (air-drawn trace).",
+            "Training uses 3 ISLAN signers (mirrored for handedness), validation uses 1 signer (Signer_3), and testing uses 2 held-out signers (Signer_4 J, Signer_5 J & Z).",
+            "ISLAN Signer_4 z4 was excluded upstream for missing/static hands.",
+            "Dual-hand-count mapping enables both 2-hand ISLAN J and 1-hand air-traced J/Z while preserving non-alphabet OTHER motion controls.",
         ],
     }
     with staged_output(output) as stage:

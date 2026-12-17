@@ -130,6 +130,8 @@ function commitShouldTriggerImmediately(
   if (prev.candidate !== next.candidate) return true;
   if (prev.mode !== next.mode) return true;
   if (prev.detected_hands !== next.detected_hands) return true;
+  if (Boolean(prev.landmarks) !== Boolean(next.landmarks)) return true;
+  if ((prev.landmarks?.hands.length ?? 0) !== (next.landmarks?.hands.length ?? 0)) return true;
   if (prev.word_diagnostics?.segment_state !== next.word_diagnostics?.segment_state) return true;
   if (prev.temporal_status?.ready !== next.temporal_status?.ready) return true;
   if (Boolean(next.preview) && next.preview !== prev.preview) return true;
@@ -340,6 +342,19 @@ export function HandSignStudioApp() {
   const framePumpTimerRef = useRef<number | null>(null);
   const framePumpCleanupRef = useRef<(() => void) | null>(null);
   const landmarkSubRef = useRef<((payload: LandmarkPayload | null) => void) | null>(null);
+  const landmarkListenersRef = useRef<Set<(payload: LandmarkPayload | null) => void>>(new Set());
+  const subscribeLandmarks = useCallback((listener: (payload: LandmarkPayload | null) => void) => {
+    landmarkListenersRef.current.add(listener);
+    return () => {
+      landmarkListenersRef.current.delete(listener);
+    };
+  }, []);
+  const publishLandmarks = useCallback((payload: LandmarkPayload | null) => {
+    landmarkSubRef.current?.(payload);
+    landmarkListenersRef.current.forEach((listener) => listener(payload));
+  }, []);
+  const lastPredictionPerfRef = useRef<number>(0);
+  const staleLandmarksClearedRef = useRef<boolean>(false);
   const latestPredictionRef = useRef<LivePredictionMessage | null>(null);
   const pipelineMetricsRef = useRef<RuntimePipelineMetrics>(DEFAULT_PIPELINE_METRICS);
   const lastUiCommitMsRef = useRef<number>(0);
@@ -670,7 +685,9 @@ export function HandSignStudioApp() {
     }
     if (videoRef.current) videoRef.current.srcObject = null;
     if (fullscreenVideoRef.current) fullscreenVideoRef.current.srcObject = null;
-    landmarkSubRef.current?.(null);
+    lastPredictionPerfRef.current = 0;
+    staleLandmarksClearedRef.current = true;
+    publishLandmarks(null);
     latestPredictionRef.current = null;
     pipelineMetricsRef.current = DEFAULT_PIPELINE_METRICS;
     pumpStatsRef.current = {
@@ -701,8 +718,14 @@ export function HandSignStudioApp() {
   useEffect(() => {
     if (settings.cameraSource !== 'browser' || cameraState !== 'connected' || !mediaStreamRef.current) return;
     const el = isCameraFullscreen ? fullscreenVideoRef.current : videoRef.current;
-    if (el && el.srcObject !== mediaStreamRef.current) {
-      el.srcObject = mediaStreamRef.current;
+    if (el) {
+      if (el.srcObject !== mediaStreamRef.current) {
+        el.srcObject = mediaStreamRef.current;
+      }
+      if (typeof el.play === 'function') {
+        void el.play().catch(() => {});
+      }
+      publishLandmarks(latestPredictionRef.current?.landmarks || null);
     }
   }, [isCameraFullscreen, cameraState, settings.cameraSource, activePage]);
 
@@ -780,8 +803,10 @@ export function HandSignStudioApp() {
         },
         onPrediction: (pred) => {
           const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-          // Always draw landmarks imperatively at native frame cadence without triggering React churn.
-          landmarkSubRef.current?.(pred.landmarks || null);
+          lastPredictionPerfRef.current = nowPerf;
+          staleLandmarksClearedRef.current = false;
+          // Always draw landmarks imperatively at native frame cadence across all active viewfinders.
+          publishLandmarks(pred.landmarks || null);
 
           const procFps = updateRollingFps(pumpStatsRef.current.processedFrameTimes, nowPerf);
           const wsRtt =
@@ -888,8 +913,12 @@ export function HandSignStudioApp() {
               cameraFps: updateRollingFps(stats.cameraFrameTimes, nowPerf),
               resolution: `${activeEl.videoWidth}x${activeEl.videoHeight}`,
             };
-          } else if (stats.lastSentPerfMs > 0 && !hasUnsentFrame) {
-            // Only skip if this exact video timestamp has already been dispatched.
+          } else if (
+            stats.lastSentPerfMs > 0 &&
+            !hasUnsentFrame &&
+            nowPerf - stats.lastSentPerfMs < 110
+          ) {
+            // Skip duplicate timestamps inside normal frame cadence while recovering if WebView freezes currentTime.
             return;
           }
 
@@ -1002,6 +1031,11 @@ export function HandSignStudioApp() {
             vfcId = null;
           }
           lastObservedVideoEl = activeEl;
+          pumpStatsRef.current.lastSeenVideoTime = -1;
+          pumpStatsRef.current.lastSentVideoTime = -1;
+          if (typeof activeEl.play === 'function') {
+            void activeEl.play().catch(() => {});
+          }
           if (typeof activeEl.requestVideoFrameCallback === 'function') {
             const onVfc = () => {
               if (pumpDisposed) return;
@@ -1025,6 +1059,16 @@ export function HandSignStudioApp() {
         bindVideoFrameCallback();
         rafId = window.requestAnimationFrame(onRafTick);
         framePumpTimerRef.current = window.setInterval(() => {
+          const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (
+            cameraStateRef.current === 'connected' &&
+            lastPredictionPerfRef.current > 0 &&
+            !staleLandmarksClearedRef.current &&
+            nowPerf - lastPredictionPerfRef.current > 1200
+          ) {
+            staleLandmarksClearedRef.current = true;
+            publishLandmarks(null);
+          }
           bindVideoFrameCallback();
           pumpLatestFrame();
         }, 120);
@@ -1378,6 +1422,7 @@ export function HandSignStudioApp() {
     showLandmarks: settings.showLandmarks,
     showLinks: settings.showHandBodyLinks,
     landmarkSubRef,
+    subscribeLandmarks,
     pipelineMetrics,
     onStart: () => startCamera(),
     onStop: stopCamera,
@@ -1975,6 +2020,7 @@ export function HandSignStudioApp() {
                 showLandmarks: settings.showLandmarks,
                 showLinks: settings.showHandBodyLinks,
                 landmarkSubRef,
+                subscribeLandmarks,
                 pipelineMetrics,
                 onStart: () => startCamera(),
                 onStop: stopCamera,
@@ -2136,6 +2182,7 @@ export function HandSignStudioApp() {
               latestPrediction={latestPrediction}
               pipelineMetrics={pipelineMetrics}
               landmarkSubRef={landmarkSubRef}
+              subscribeLandmarks={subscribeLandmarks}
               recognitionState={recognitionState}
               onStart={() => startCamera()}
               onStop={stopCamera}

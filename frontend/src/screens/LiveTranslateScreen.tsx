@@ -68,6 +68,7 @@ export function LiveTranslateScreen({
     showLandmarks: boolean;
     showLinks: boolean;
     landmarkSubRef?: React.MutableRefObject<((payload: LandmarkPayload | null) => void) | null>;
+    subscribeLandmarks?: (listener: (payload: LandmarkPayload | null) => void) => () => void;
     onStart: () => void;
     onStop: () => void;
     onToggleSource: () => void;

@@ -33,7 +33,7 @@ from recognition.confidence_state import (
     RecognitionState,
     TemporalConfidenceAccumulator,
 )
-from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL, DynamicModel, LETTERS as MOTION_LETTERS
+from recognition.dynamic_jz import DEFAULT_MODEL as DEFAULT_DYNAMIC_MODEL, DynamicModel, LETTERS as MOTION_LETTERS, default_dynamic_model_path
 from recognition.hybrid_features import TemporalHybridTracker
 from recognition.live_confidence import (
     dynamic_motion_confidence,
@@ -107,9 +107,10 @@ class LoadedModelsCache:
             except (OSError, ValueError) as exc:
                 warnings.append(f"Numbers v1 model unavailable: {exc}")
 
-            if (DEFAULT_DYNAMIC_MODEL / "model.json").is_file():
+            dyn_path = default_dynamic_model_path()
+            if (dyn_path / "model.json").is_file():
                 try:
-                    self.dynamic_model = DynamicModel.load(DEFAULT_DYNAMIC_MODEL)
+                    self.dynamic_model = DynamicModel.load(dyn_path)
                 except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                     warnings.append(f"Dynamic J/Z model unavailable: {exc}")
 
@@ -492,7 +493,12 @@ class LiveRecognitionSession:
                     "category": "Gestures",
                     "start_ms": int(accepted.start_ms),
                     "end_ms": int(accepted.end_ms),
-                    "score": round(float(accepted.average_model_score), 4),
+                    "score": round(
+                        float(accepted.average_model_score)
+                        if accepted.average_model_score is not None
+                        else (conf_dec.confidence if conf_dec and conf_dec.confidence is not None else 0.0),
+                        4,
+                    ),
                 }
 
         finished = perf_counter()
@@ -654,18 +660,23 @@ class LiveRecognitionSession:
             if current is not None and current.label in MOTION_LETTERS:
                 motion_distance = self._dynamic.distance
             if dyn_in_progress and accepted is None:
-                lifecycle_val = StaticEventLifecycleState.CANDIDATE.value if (self._dynamic.last_decision and self._dynamic.last_decision.candidate) else StaticEventLifecycleState.SIGNING.value
+                dyn_preview = self._dynamic.preview_candidate()
+                lifecycle_val = (
+                    StaticEventLifecycleState.CANDIDATE.value
+                    if (dyn_preview or (self._dynamic.last_decision and self._dynamic.last_decision.candidate))
+                    else StaticEventLifecycleState.SIGNING.value
+                )
                 conf_dec = ConfidenceDecision(
                     state=RecognitionState.TENTATIVE,
                     label=None,
-                    candidate=(self._dynamic.last_decision.candidate if self._dynamic.last_decision else None) or "J/Z",
+                    candidate=dyn_preview or (self._dynamic.last_decision.candidate if self._dynamic.last_decision else None) or "J/Z",
                     confidence=conf_dec.confidence if conf_dec else None,
                     raw_score=None,
                     runner_up=None,
                     runner_up_confidence=None,
                     margin=0.0,
                     reason="dynamic_signing_in_progress",
-                    promotion_progress=0.45,
+                    promotion_progress=0.55 if dyn_preview else 0.40,
                 )
             elif self._dynamic.is_feedback_active(timestamp_ms) and self._dynamic.last_decision is not None:
                 dyn_dec = self._dynamic.last_decision
@@ -689,8 +700,27 @@ class LiveRecognitionSession:
                     "category": "Numbers" if self._mode == "numbers" else "Alphabet",
                     "start_ms": int(accepted.start_ms),
                     "end_ms": int(accepted.end_ms),
-                    "score": round(float(accepted.average_model_score), 4),
+                    "score": round(
+                        float(accepted.average_model_score)
+                        if accepted.average_model_score is not None
+                        else (conf_dec.confidence if conf_dec and conf_dec.confidence is not None else 0.0),
+                        4,
+                    ),
                 }
+            if conf_dec is None or conf_dec.state is not RecognitionState.CONFIRMED:
+                lifecycle_val = StaticEventLifecycleState.CONFIRMED.value
+                conf_dec = ConfidenceDecision(
+                    state=RecognitionState.CONFIRMED,
+                    label=accepted.label,
+                    candidate=accepted.label,
+                    confidence=accepted.average_model_score if accepted.average_model_score is not None else (conf_dec.confidence if conf_dec else None),
+                    raw_score=conf_dec.raw_score if conf_dec else None,
+                    runner_up=conf_dec.runner_up if conf_dec else None,
+                    runner_up_confidence=conf_dec.runner_up_confidence if conf_dec else None,
+                    margin=conf_dec.margin if conf_dec else 0.0,
+                    reason="confirmed",
+                    promotion_progress=1.0,
+                )
 
         finished = perf_counter()
         total_ms = round((finished - started) * 1000.0 + decode_ms, 2)

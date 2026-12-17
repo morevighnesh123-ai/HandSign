@@ -369,3 +369,35 @@ def test_complete_on_lower_stays_grey_candidate_while_raised_and_confirms_once_w
         )
         assert ev_u2 is None
         assert dec_u.state is not RecognitionState.CONFIRMED
+
+
+def test_alphabet_tentative_confidence_and_closeup_exit_print_once():
+    from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
+
+    def _hand(palm_y: float):
+        pts = tuple(Landmark(i, 0.50 + ((i % 5) - 2) * 0.02, palm_y, 0.0) for i in range(21))
+        return (TrackedHand(1, HandObservation(pts, "Right", 0.95)),)
+
+    sm = StaticSignEventStateMachine(
+        StaticStateMachineOptions(),
+        hand_counts={"E": (1,)},
+    )
+    t = 0
+    # Hold a realistic 48% TENTATIVE prediction with clear margin for 4 frames in tight crop (y=0.50), then drop out at y=0.58.
+    for y in (0.50, 0.50, 0.51, 0.58):
+        t += 60
+        dec, ev, _, _ = sm.update(
+            t, _conf_dec(RecognitionState.TENTATIVE, "E", score=0.48, margin=0.22),
+            detected_hands=1, hands=_hand(y), aspect=0.75,
+        )
+        assert ev is None and dec.candidate == "E"
+    emitted = []
+    for _ in range(4):
+        t += 60
+        _, ev_exit, _, _ = sm.update(
+            t, _conf_dec(RecognitionState.UNKNOWN, None),
+            detected_hands=0, hands=(), aspect=0.75,
+        )
+        if ev_exit is not None:
+            emitted.append(ev_exit.label)
+    assert emitted == ["E"]
