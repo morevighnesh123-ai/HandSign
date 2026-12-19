@@ -85,14 +85,30 @@ def _displacement(reference: tuple[Palm, ...], current: tuple[Palm, ...]) -> flo
 class RestBoundary:
     """Detect a return to the observed initial rest position after a hand excursion."""
 
-    def __init__(self, *, track_height: bool = False, require_settled: bool = False, body_aware: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        track_height: bool = False,
+        require_settled: bool = False,
+        body_aware: bool = False,
+        complete_on_all_lowered: bool = False,
+    ) -> None:
         self._reference: tuple[Palm, ...] = ()
         self._anchored = False
         self._anchor_since = 0
         self._away_since: int | None = None
         self._departed = False
         self._returned_since: int | None = None
-        self.height = LoweringBoundary(require_settled=require_settled, body_aware=body_aware) if track_height else None
+        self._complete_on_all_lowered = complete_on_all_lowered
+        self.height = (
+            LoweringBoundary(
+                require_settled=require_settled,
+                body_aware=body_aware,
+                complete_on_all_lowered=complete_on_all_lowered,
+            )
+            if track_height
+            else None
+        )
         self.boundary = "returned_to_rest"
 
     def pause(self) -> None:
@@ -102,14 +118,28 @@ class RestBoundary:
         if self.height is not None:
             self.height.pause()
 
-    def update(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float) -> bool:
+    def update(
+        self,
+        time_ms: int,
+        hands: tuple[TrackedHand, ...],
+        aspect: float,
+        *,
+        allow_completion: bool = True,
+    ) -> bool:
         palms = tuple(_palm(hand, aspect) for hand in hands)
         if not palms or any(scale < MIN_PALM_SCALE for _, scale in palms):
             self.pause()
             return False
-        if self.height is not None and self.height.update(time_ms, palms):
-            self.boundary = "lowered_to_rest"
-            return True
+        if self.height is not None:
+            height_done = self.height.update(time_ms, palms, aspect=aspect)
+            if height_done and allow_completion:
+                self.boundary = "lowered_to_rest"
+                return True
+        if self._complete_on_all_lowered:
+            # Continuous live sessions complete strictly when hands lower or clear out of view,
+            # preventing premature chest-height "returned_to_rest" cuts mid-gesture.
+            self._returned_since = None
+            return False
         distance = _displacement(self._reference, palms)
         if not self._anchored:
             if distance is None or distance > 0.70:
@@ -135,9 +165,16 @@ class RestBoundary:
 class LoweringBoundary:
     """Track the highest visible palm even as the other hand enters or leaves."""
 
-    def __init__(self, *, require_settled: bool = False, body_aware: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        require_settled: bool = False,
+        body_aware: bool = False,
+        complete_on_all_lowered: bool = False,
+    ) -> None:
         self._require_settled = require_settled
         self._body_aware = body_aware
+        self._complete_on_all_lowered = complete_on_all_lowered
         self._start: Palm | None = None
         self._highest_y: float | None = None
         self._max_hands = 0
@@ -151,7 +188,7 @@ class LoweringBoundary:
         self._lifted_since = self._returned_since = None
         self._return_anchor = None
 
-    def update(self, time_ms: int, palms: tuple[Palm, ...]) -> bool:
+    def update(self, time_ms: int, palms: tuple[Palm, ...], *, aspect: float = 0.75) -> bool:
         center, scale = min(palms, key=lambda palm: palm[0][1])
         if self._start is None:
             self._start = center, scale
@@ -160,6 +197,31 @@ class LoweringBoundary:
         self._max_hands = max(self._max_hands, len(palms))
         anchor, unit = self._start
         self.lowered = y - self._highest_y >= (1.6 if self._body_aware else 2.0) * unit
+        if self._complete_on_all_lowered:
+            # In continuous live mode, require every currently visible hand to drop clearly below peak
+            # AND into lower frame rest, without requiring the original peak hand count to remain visible
+            # (so lowering 2->1->0 hands still completes reliably).
+            norm_y = y / max(0.2, aspect)
+            anchor_norm_y = float(anchor[1]) / max(0.2, aspect)
+            lift = (anchor[1] - y) / unit
+            started_in_signing = anchor_norm_y <= 0.62
+            if lift >= 1.3 or started_in_signing:
+                if self._lifted_since is None:
+                    self._lifted_since = time_ms
+                self._lifted |= (time_ms - self._lifted_since >= 90) or started_in_signing
+            else:
+                self._lifted_since = None
+            all_lowered = self.lowered and norm_y >= 0.66 and (y - anchor[1]) / unit >= -0.9
+            if not self._lifted or not all_lowered:
+                self._returned_since = None
+                self._return_anchor = None
+                return False
+            if self._return_anchor is None or float(np.linalg.norm(center - self._return_anchor[0])) / unit > 0.35:
+                self._return_anchor = (center, unit)
+                self._returned_since = time_ms
+                return False
+            return time_ms - self._returned_since >= 160
+
         lift = (anchor[1] - y) / unit
         min_lift = 1.8 if self._body_aware else 4.0
         min_lift_ms = 90 if self._body_aware else 120

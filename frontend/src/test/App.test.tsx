@@ -523,7 +523,7 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(ky).toBeCloseTo(225, 4);
   });
 
-  it('aligns ISL Alphabet, Numbers 0-9, and 17-word catalog metadata to trained models', () => {
+  it('aligns ISL Alphabet, Numbers 0-9, and 18-word catalog metadata to trained models', () => {
     const letterI = ALPHABET_DATA.find((x) => x.letter === 'I');
     expect(letterI?.twoHands).toBe(false);
     expect(letterI?.fingers).toEqual([0, 1, 0, 0, 0]);
@@ -540,7 +540,7 @@ describe('HandSign Studio Frontend Integration & Responsiveness', () => {
     expect(words).toContain('I');
     expect(words).toContain('YOU');
     expect(words).toContain('LOVE');
-    expect(words).not.toContain('YESTERDAY');
+    expect(words).toContain('YESTERDAY');
   });
 
   it('delivers live landmarks to subscribed canvases without freezing when a secondary canvas unmounts', async () => {

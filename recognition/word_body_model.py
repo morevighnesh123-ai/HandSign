@@ -21,10 +21,13 @@ DEFAULT_BODY_WORD_MODEL = model_path("trained", "word_signs_body_v1")
 DEFAULT_BODY_V2_MODEL = model_path("trained", "word_signs_body_v2")
 DEFAULT_BODY_V3_MODEL = model_path("trained", "word_signs_body_v3")
 DEFAULT_BODY_V5_MODEL = model_path("trained", "word_signs_body_v5")
+DEFAULT_BODY_V6_MODEL = model_path("trained", "word_signs_body_v6")
 
 
 def default_body_word_model() -> Path:
     """Return the preferred fitted body-aware Word Mode directory for live launch."""
+    if (DEFAULT_BODY_V6_MODEL / "model.json").is_file():
+        return DEFAULT_BODY_V6_MODEL
     if (DEFAULT_BODY_V5_MODEL / "model.json").is_file():
         return DEFAULT_BODY_V5_MODEL
     if (DEFAULT_BODY_V3_MODEL / "model.json").is_file():
@@ -300,18 +303,34 @@ class BodyAwareWordModel:
         top_hw_prob = channel_probs["hands"].get(top_hw, 0.0)
         top_f_word = max(self.labels, key=lambda c: channel_probs["face"].get(c, 0.0)) if "face" in channel_probs else None
         top_b_word = max(self.labels, key=lambda c: channel_probs["body"].get(c, 0.0)) if "body" in channel_probs else None
+        hands_ood = channel_ood.get("hands", {}).get(best, float("inf"))
+        face_best = channel_probs.get("face", {}).get(best, 0.0)
+        body_best = channel_probs.get("body", {}).get(best, 0.0)
         spatial_ok = (
             self.spatial_corroborated
             and "face" in channel_probs
             and "body" in channel_probs
-            and top_f_word == best
-            and top_b_word == best
-            and channel_probs["face"].get(best, 0.0) >= 0.45
-            and channel_probs["body"].get(best, 0.0) >= 0.45
-            and channel_ood.get("hands", {}).get(best, float("inf")) <= 1.25
-            and channel_probs["hands"].get("OTHER", 0.0) < 0.55
+            and (
+                (
+                    top_f_word == best
+                    and top_b_word == best
+                    and face_best >= 0.45
+                    and body_best >= 0.45
+                )
+                or (
+                    max(face_best, body_best) >= 0.62
+                    and (face_best + body_best) >= 0.85
+                    and best_prob >= 0.65
+                    and channel_probs["hands"].get("OTHER", 0.0) < 0.45
+                )
+            )
+            and hands_ood <= 1.25
+            and channel_probs["hands"].get("OTHER", 0.0) < 0.72
             and kinematic_best >= 0.02
-            and not (top_hw == "OTHER" and top_hw_prob >= 0.45)
+            and (
+                not (top_hw == "OTHER" and top_hw_prob >= 0.45)
+                or (hands_ood <= 0.85 and best_prob >= 0.72 and face_best >= 0.60 and body_best >= 0.60)
+            )
         )
         disagreement = False
         if "hand_pair" in channel_probs:

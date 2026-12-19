@@ -126,6 +126,7 @@ function commitShouldTriggerImmediately(
   if (!prev) return true;
   if (next.accepted_event !== null) return true;
   if (prev.recognition_state !== next.recognition_state) return true;
+  if (prev.lifecycle_state !== next.lifecycle_state) return true;
   if (prev.label !== next.label) return true;
   if (prev.candidate !== next.candidate) return true;
   if (prev.mode !== next.mode) return true;
@@ -837,7 +838,7 @@ export function HandSignStudioApp() {
           };
 
           if (pred.accepted_event) {
-            const sig = `${pred.accepted_event.label}:${pred.accepted_event.start_ms}`;
+            const sig = `${pred.accepted_event.label}:${pred.accepted_event.start_ms}:${pred.accepted_event.end_ms}`;
             if (lastAcceptedEventSigRef.current !== sig) {
               lastAcceptedEventSigRef.current = sig;
               appendConfirmedToken(

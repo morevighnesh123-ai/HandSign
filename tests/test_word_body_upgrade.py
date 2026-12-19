@@ -19,15 +19,16 @@ from hand_tracking.landmarks import HandObservation, Landmark, TrackedHand
 from hand_tracking.visualization import draw_holistic_overlay
 from recognition import live_recognition as live
 from recognition.word_body_features import (
-    BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES,
-    HAND_ACTIVE_V2_FEATURES, HAND_ACTIVE_V3_FEATURES, HAND_FEATURE_NAMES, HAND_PAIR_V2_FEATURES,
-    BodyAwareFeatures, extract_body_aware_features,
+    BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES, FACE_V3_FEATURES,
+    HAND_ACTIVE_V2_FEATURES, HAND_ACTIVE_V3_FEATURES, HAND_ACTIVE_V4_FEATURES, HAND_FEATURE_NAMES,
+    HAND_PAIR_V2_FEATURES, BodyAwareFeatures, extract_body_aware_features,
 )
 from recognition.word_body_model import (
-    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_V5_MODEL, DEFAULT_BODY_WORD_MODEL,
-    HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES, BodyAwareWordModel, ChannelExpert, default_body_word_model,
+    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_V3_MODEL, DEFAULT_BODY_V5_MODEL,
+    DEFAULT_BODY_V6_MODEL, DEFAULT_BODY_WORD_MODEL, HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES,
+    BodyAwareWordModel, BodyWordDecision, ChannelExpert, default_body_word_model,
 )
-from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel, WordSegmenter
+from recognition.word_recognition import DEFAULT_WORD_MODEL, WordModel, WordSegmenter, trim_active_word_bounds
 
 
 def _make_hand(
@@ -717,17 +718,19 @@ def test_body_aware_word_model_scales_and_rejects_modality_conflict(tmp_path, mo
     decision = model.predict_features(conflict_feat)
     assert decision.label is None and decision.reason == "word_modality_disagreement"
 
-    # default_body_word_model prefers v5 -> v3 -> v2 -> v1 rollback chain.
+    # default_body_word_model prefers v6 -> v5 -> v3 -> v2 -> v1 rollback chain.
     v1_dir = tmp_path / "v1"
     v2_dir = tmp_path / "v2"
     v3_dir = tmp_path / "v3"
     v5_dir = tmp_path / "v5"
+    v6_dir = tmp_path / "v6"
     v1_dir.mkdir()
     (v1_dir / "model.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_WORD_MODEL", v1_dir)
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V2_MODEL", v2_dir)
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V3_MODEL", v3_dir)
     monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V5_MODEL", v5_dir)
+    monkeypatch.setattr("recognition.word_body_model.DEFAULT_BODY_V6_MODEL", v6_dir)
     assert default_body_word_model() == v1_dir
     v2_dir.mkdir()
     (v2_dir / "model.json").write_text("{}", encoding="utf-8")
@@ -738,6 +741,9 @@ def test_body_aware_word_model_scales_and_rejects_modality_conflict(tmp_path, mo
     v5_dir.mkdir()
     (v5_dir / "model.json").write_text("{}", encoding="utf-8")
     assert default_body_word_model() == v5_dir
+    v6_dir.mkdir()
+    (v6_dir / "model.json").write_text("{}", encoding="utf-8")
+    assert default_body_word_model() == v6_dir
 
 
 def test_published_body_v2_artifact_metrics_and_rollback_models():
@@ -854,7 +860,6 @@ def test_body_v5_pointing_features_and_promoted_word_model():
 
     if not (DEFAULT_BODY_V5_MODEL / "model.json").is_file():
         pytest.skip("Fitted body-aware v5 Word Mode artifact is optional.")
-    assert default_body_word_model() == DEFAULT_BODY_V5_MODEL
     v5_model = WordModel.load(DEFAULT_BODY_V5_MODEL)
     assert isinstance(v5_model, BodyAwareWordModel)
     assert len(v5_model.labels) == 17
@@ -864,3 +869,190 @@ def test_body_v5_pointing_features_and_promoted_word_model():
     decision = v5_model.predict_features(feat)
     assert decision.candidate in v5_model.labels
     assert decision.confidence is not None and 0.0 <= decision.confidence <= 1.0
+
+
+def test_body_v6_model_restores_yesterday_and_supports_all_18_words():
+    seq = _make_sign_sequence("THANK YOU")
+    feat = extract_body_aware_features(seq, aspect=0.75)
+    assert feat is not None and feat.named_features is not None
+    for col in (*HAND_ACTIVE_V4_FEATURES, *FACE_V3_FEATURES):
+        assert col in feat.named_features
+        assert np.isfinite(feat.named_features[col])
+
+    if not (DEFAULT_BODY_V6_MODEL / "model.json").is_file():
+        pytest.skip("Fitted body-aware v6 Word Mode artifact is optional.")
+    assert default_body_word_model() == DEFAULT_BODY_V6_MODEL
+    v6_model = WordModel.load(DEFAULT_BODY_V6_MODEL)
+    assert isinstance(v6_model, BodyAwareWordModel)
+    assert len(v6_model.labels) == 18
+    assert {"HELLO", "THANK YOU", "HELP", "SORRY", "GOOD MORNING", "WELCOME", "YESTERDAY", "NIGHT", "I", "YOU", "LOVE"} <= set(v6_model.labels)
+    assert tuple(v6_model.hand_active_expert.feature_names) == tuple(HAND_ACTIVE_V4_FEATURES)
+    assert v6_model.face_expert is not None
+    assert tuple(v6_model.face_expert.feature_names) == tuple(FACE_V3_FEATURES)
+    assert isinstance(WordModel.load(DEFAULT_BODY_V5_MODEL), BodyAwareWordModel)
+    assert isinstance(WordModel.load(DEFAULT_BODY_V3_MODEL), BodyAwareWordModel)
+
+    eval_path = DEFAULT_BODY_V6_MODEL / "evaluation.json"
+    if eval_path.is_file():
+        report = json.loads(eval_path.read_text(encoding="utf-8"))
+        assert report["dataset_stats"]["vocabulary_size"] == 18
+        assert "YESTERDAY" in report["target_words"]
+        assert report["testing_isolated"]["target_accuracy"] >= 0.78
+        assert report["testing_live_replay"]["target_accuracy"] >= 0.75
+
+
+def test_continuous_lower_completion_waits_for_both_hands_and_occlusion_then_rearms_on_lift():
+    aspect = 0.75
+    face = _make_face()
+    body = _make_body(aspect=aspect, with_hips=True)
+    # Shoulder y = 0.48, span = 0.28 -> chest ty=0.50 (~py=0.62), rest ty>=1.15 (~py>=0.80).
+    model = MagicMock(spec=BodyAwareWordModel)
+    model.min_duration_ms = 320
+    model.min_excursion_palm = 0.25
+    model.word_margin = 0.06
+    model.other_margin = 0.06
+    model.min_confidence = {"YESTERDAY": 0.50, "GOOD MORNING": 0.50}
+    model.default_min_confidence = 0.52
+    model.max_ood = {"YESTERDAY": 2.1, "GOOD MORNING": 2.1}
+    model.default_max_ood = 2.1
+
+    live._LOG  # verify live module ready
+    words = live._LiveWords(model, diagnostics=False, end_hold=False, continuous=True)
+    emitted: list[str] = []
+    candidate_seen = False
+
+    def feed(t_ms: int, hands: tuple[TrackedHand, ...], word_lbl: str, conf: float = 0.82):
+        nonlocal candidate_seen
+        model.predict_features.return_value = BodyWordDecision(
+            word_lbl, word_lbl, round(1.0 - conf, 4), "HELLO", 0.75, "recognized",
+            "hands+face+body", confidence=conf, ood_distance=0.45,
+        )
+        _, ev, status, _ = words.update(
+            t_ms, hands, aspect, valid=True, face_landmarks=face, upper_body=body,
+        )
+        if ev is None and words.lifecycle_state == "CANDIDATE" and words.last_predicted_word == word_lbl:
+            candidate_seen = True
+        if ev is not None:
+            emitted.append(ev.label)
+        return ev, status
+
+    t = 0
+    # Gesture 1: YESTERDAY/GOOD MORNING multi-phase stroke with mid-air pause AND brief chin occlusion.
+    for step in range(8):
+        x_act = 0.44 + 0.08 * (step / 7.0)
+        y_act = 0.58 - 0.14 * np.sin(np.pi * step / 7.0)
+        feed(t, (_make_hand((x_act, y_act), track_id=1), _make_hand((0.62, 0.90), handedness="Left", track_id=2)), "YESTERDAY")
+        t += 40
+    # Mid-air pause (must NOT fire held_after_motion early!).
+    for _ in range(10):
+        feed(t, (_make_hand((0.52, 0.46), track_id=1), _make_hand((0.62, 0.90), handedness="Left", track_id=2)), "YESTERDAY")
+        t += 40
+    assert emitted == []
+    # Brief 160ms face occlusion of raised hand leaving only waist idle hand (must NOT chop mid-sign!).
+    for _ in range(4):
+        feed(t, (_make_hand((0.62, 0.90), handedness="Left", track_id=2),), "YESTERDAY")
+        t += 40
+    assert emitted == []
+    # Resume raised second phase, then lower BOTH hands cleanly through mid-torso to settled waist rest.
+    for step in range(6):
+        feed(t, (_make_hand((0.46 + 0.02 * step, 0.44), track_id=1), _make_hand((0.56, 0.52), handedness="Left", track_id=2)), "YESTERDAY")
+        t += 40
+    for step in range(15):
+        y_drop = min(0.96, 0.56 + 0.042 * step)
+        feed(t, (_make_hand((0.54, y_drop), track_id=1), _make_hand((0.60, min(0.97, y_drop + 0.02)), handedness="Left", track_id=2)), "YESTERDAY")
+        t += 40
+    assert emitted == ["YESTERDAY"]
+    assert candidate_seen
+
+    # Hands stay lowered at waist/lap for 440ms -> segmenter must stay waiting (not start ghost stroke!).
+    for _ in range(11):
+        ev, _ = feed(t, (_make_hand((0.54, 0.96), track_id=1), _make_hand((0.60, 0.97), handedness="Left", track_id=2)), "YESTERDAY")
+        assert ev is None
+        assert words._segmenter.status == "word_wait_lift"
+        assert words._segmenter._awaiting_lift
+        t += 40
+
+    # Lift hands back up for GOOD MORNING, perform full gesture, then lower both hands -> emits once.
+    for step in range(12):
+        y_gm = 0.52 - 0.08 * np.sin(np.pi * step / 11.0)
+        feed(t, (_make_hand((0.45 + 0.015 * step, y_gm), track_id=1, openness=1.1 + 0.08 * step), _make_hand((0.58, y_gm), handedness="Left", track_id=2)), "GOOD MORNING")
+        t += 40
+    for step in range(15):
+        y_drop = min(0.96, 0.56 + 0.044 * step)
+        feed(t, (_make_hand((0.54, y_drop), track_id=1), _make_hand((0.59, y_drop), handedness="Left", track_id=2)), "GOOD MORNING")
+        t += 40
+    assert emitted == ["YESTERDAY", "GOOD MORNING"]
+
+
+def test_calibrated_recognized_candidate_promotes_to_confirmed_on_lowering():
+    from recognition.confidence_state import RecognitionState
+    from recognition.live_confidence import word_confidence_decision
+
+    aspect = 0.75
+    face = _make_face()
+    body = _make_body(aspect=aspect, with_hips=True)
+    model = MagicMock(spec=BodyAwareWordModel)
+    model.min_duration_ms = 320
+    model.min_excursion_palm = 0.25
+    model.word_margin = 0.06
+    model.other_margin = 0.06
+    model.min_confidence = {"GOOD MORNING": 0.50}
+    model.default_min_confidence = 0.50
+    model.max_ood = {"GOOD MORNING": 2.05}
+    model.default_max_ood = 2.05
+
+    # Recognized candidate slightly below 0.55 global floor & 0.12 global margin, but above model's calibrated 0.50/0.06:
+    dec = BodyWordDecision(
+        "GOOD MORNING", "GOOD MORNING", 0.48, "THANK YOU", 0.56, "recognized",
+        "hands+face+body", confidence=0.52, ood_distance=0.65,
+    )
+    conf_dec = word_confidence_decision(dec, model)
+    assert conf_dec.state is RecognitionState.CONFIRMED
+    assert conf_dec.label == "GOOD MORNING"
+
+    model.predict_features.return_value = dec
+    words = live._LiveWords(model, diagnostics=False, end_hold=False, continuous=True)
+    emitted = []
+    t = 0
+    for step in range(12):
+        _, ev, _, _ = words.update(
+            t, (_make_hand((0.40 + 0.018 * step, 0.45), track_id=1),),
+            aspect, valid=True, face_landmarks=face, upper_body=body,
+        )
+        assert ev is None
+        t += 40
+    for step in range(15):
+        _, ev, _, _ = words.update(
+            t, (_make_hand((0.55, min(0.96, 0.56 + 0.044 * step)), track_id=1),),
+            aspect, valid=True, face_landmarks=face, upper_body=body,
+        )
+        if ev is not None:
+            emitted.append(ev.label)
+        t += 40
+    assert emitted == ["GOOD MORNING"]
+
+
+def test_trim_active_word_bounds_removes_waist_hang_and_return_to_lap_tail():
+    aspect = 0.75
+    face = _make_face()
+    body = _make_body(aspect=aspect, with_hips=True)
+    rows = []
+    t = 0
+    # 720ms idle waist rest
+    for _ in range(18):
+        rows.append((t, (_make_hand((0.54, 0.96), track_id=1),), face, body, True))
+        t += 40
+    active_start = t
+    # 800ms raised signing above chest
+    for step in range(20):
+        rows.append((t, (_make_hand((0.44 + 0.01 * step, 0.44), track_id=1),), face, body, True))
+        t += 40
+    active_end = t
+    # 920ms downward return + idle waist rest
+    for step in range(23):
+        rows.append((t, (_make_hand((0.54, min(0.96, 0.56 + 0.045 * step)), track_id=1),), face, body, True))
+        t += 40
+    s_trim, e_trim = trim_active_word_bounds(rows, aspect, 0, rows[-1][0], min_duration_ms=420)
+    assert s_trim >= active_start - 160
+    assert e_trim <= active_end + 240
+    assert e_trim - s_trim >= 420

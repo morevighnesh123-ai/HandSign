@@ -120,6 +120,14 @@ HAND_ACTIVE_V3_FEATURES = (
     "index_fwd_z_p15",
     "pinky_ext_med",
 )
+HAND_ACTIVE_V4_FEATURES = (
+    *HAND_ACTIVE_V3_FEATURES,
+    "open_rise_delta",
+    "spread_rise_delta",
+    "index_fwd_z_delta",
+    "thumb_ext_t2_minus_t0",
+    "open_peak_phase",
+)
 HAND_PAIR_V2_FEATURES = (
     *HAND_FEATURE_NAMES[18:],
     "sep_outward_delta",
@@ -144,6 +152,13 @@ FACE_V2_FEATURES = (
     "dwell_above_eyes",
     "dwell_below_chin",
     "face_away_half_delta",
+)
+FACE_V3_FEATURES = (
+    *FACE_V2_FEATURES,
+    "tip_x_abs_nose_p50",
+    "chin_approach_rise",
+    "dwell_face_upper",
+    "face_side_dwell",
 )
 BODY_V2_FEATURES = (
     "palm_torso_y_p10",
@@ -536,6 +551,11 @@ def extract_body_aware_features(
     named_extra["index_fwd_z_med"] = float(np.median(a_fwd_z))
     named_extra["index_fwd_z_p15"] = float(np.quantile(a_fwd_z, 0.15))
     named_extra["pinky_ext_med"] = float(np.median(a_pinky))
+    named_extra["open_rise_delta"] = float(np.median(a_open[a_thirds[2]]) - np.median(a_open[a_thirds[0]]))
+    named_extra["spread_rise_delta"] = float(np.median(a_spread[a_thirds[2]]) - np.median(a_spread[a_thirds[0]]))
+    named_extra["index_fwd_z_delta"] = float(np.median(a_fwd_z[a_thirds[2]]) - np.median(a_fwd_z[a_thirds[0]]))
+    named_extra["thumb_ext_t2_minus_t0"] = float(np.median(a_thumb[a_thirds[2]]) - np.median(a_thumb[a_thirds[0]]))
+    named_extra["open_peak_phase"] = float(np.argmax(a_open) / max(1, len(a_open) - 1))
 
     # --- Channel 2: Face-aware spatial & temporal features ---
     face_rows = []
@@ -620,6 +640,7 @@ def extract_body_aware_features(
                 "tip_y_rel_nose_span": float(rely_q90 - rely_q10),
                 "tip_x_abs_nose_p50": float(np.median(rel_x_c)),
                 "dwell_face_upper": float(np.mean(arr[:, 3] <= 1.25)),
+                "face_side_dwell": float(np.mean((arr[:, 4] >= 0.45) & (arr[:, 4] <= 2.20) & (arr[:, 5] >= -0.45) & (arr[:, 5] <= 1.20))),
                 "face_away_half_delta": float(np.mean(d_chin_c[half:]) - np.mean(d_chin_c[:half])),
             })
 

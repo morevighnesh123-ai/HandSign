@@ -53,6 +53,7 @@ from recognition.word_body_features import (
 from recognition.word_body_model import BodyAwareWordModel, BodyWordDecision
 from recognition.word_recognition import (
     BODY_AWARE_WORD_PROFILE, DEFAULT_WORD_MODEL, LEGACY_WORD_PROFILE, WordClip, WordModel, WordSegmenter,
+    trim_active_word_bounds,
 )
 from video_processing.frames import is_valid_frame
 from video_processing.processor import FrameRate
@@ -274,7 +275,12 @@ class _LiveWords:
         self.is_body_aware = isinstance(model, BodyAwareWordModel)
         profile = (BODY_AWARE_WORD_PROFILE if self.is_body_aware else
                    model.profile if model is not None else LEGACY_WORD_PROFILE)
-        self._segmenter = WordSegmenter(profile=profile, end_hold=True if self.is_body_aware else end_hold)
+        complete_on_lower = bool(self.continuous and self.is_body_aware)
+        self._segmenter = WordSegmenter(
+            profile=profile,
+            end_hold=False if complete_on_lower else (True if self.is_body_aware else end_hold),
+            complete_on_all_lowered=complete_on_lower,
+        )
         self.scored_clip: WordClip | None = None
         self._word: SignEvent | None = None
         self._distance: float | None = None
@@ -309,7 +315,8 @@ class _LiveWords:
         self._window_duration_ms: int = 0
         self._last_eval_until_ms: int = -1
         self._last_eval_status: str = "word_ready"
-        self._stroke_votes: deque[tuple[int, str | None, float]] = deque(maxlen=24)
+        self._stroke_votes: deque[tuple[int, str | None, float]] = deque(maxlen=32)
+        self._episode_windows: deque[tuple[int, int, BodyWordDecision, BodyAwareFeatures]] = deque(maxlen=32)
         self.lifecycle_state: str = "WAITING"
         self._confirmed_hold_until_ms: int = -1
         self._confirmed_hold_dec: ConfidenceDecision | None = None
@@ -344,6 +351,7 @@ class _LiveWords:
         self._settled_since_ms = None
         if time_ms is None:
             self._stroke_votes.clear()
+            self._episode_windows.clear()
 
     def _update_continuous_kinematics(self, time_ms: int, hands: tuple[TrackedHand, ...], aspect: float, valid: bool) -> None:
         if not valid or not hands:
@@ -395,15 +403,8 @@ class _LiveWords:
             if not self._motion_resumed_since_confirm and (time_ms - self._settled_since_ms) >= 180:
                 self._had_post_confirm_pause = True
 
-        # Hand count transitions during a fresh stroke start (e.g. 2-hand HELP trailing into 1-hand SORRY)
-        # indicate the previous sign's idle off-hand left and the new sign just started cleanly.
-        if (
-            self._prev_hand_count > 0
-            and len(hands) != self._prev_hand_count
-            and (self._stroke_excursion_palms() < 0.25 or not self._motion_resumed_since_confirm)
-        ):
-            self._stroke_start_ms = time_ms
-            self._stroke_bounds = None
+        # Preserve multi-phase 1<->2 hand transitions (e.g. GOOD MORNING, YESTERDAY, THANK YOU)
+        # while the segmenter is actively collecting until all hands lower.
         self._prev_hand_count = len(hands)
 
         if self._stroke_start_ms is None:
@@ -464,14 +465,15 @@ class _LiveWords:
         if decision.label is None:
             return None
         if self.continuous:
-            if (
+            same_burst = (
                 decision.label == self._last_confirmed_label
                 and self._last_confirmed_at_ms >= 0
                 and (
-                    time_ms - self._last_confirmed_at_ms < 1_550
-                    or (not self._motion_resumed_since_confirm and time_ms < self._cooldown_until_ms + 450)
+                    (time_ms - self._last_confirmed_at_ms < (450 if self._segmenter._complete_on_all_lowered else 1_550))
+                    or (not self._motion_resumed_since_confirm and time_ms < self._cooldown_until_ms + 350)
                 )
-            ):
+            )
+            if same_burst:
                 return None
             if time_ms < self._cooldown_until_ms and decision.label == self._last_confirmed_label:
                 return None
@@ -486,9 +488,10 @@ class _LiveWords:
             self._last_confirmed_at_ms = time_ms
             self._motion_resumed_since_confirm = False
             self._had_post_confirm_pause = False
-            self._cooldown_until_ms = time_ms + 750
+            self._cooldown_until_ms = time_ms + (350 if self._segmenter._complete_on_all_lowered else 750)
             self._stroke_votes.clear()
-            self._reset_continuous_stroke(time_ms)
+            self._episode_windows.clear()
+            self._reset_continuous_stroke(None)
         return event
 
     def _continuous_temporal_consistent(
@@ -500,12 +503,14 @@ class _LiveWords:
         decision: BodyWordDecision,
         features: BodyAwareFeatures | None,
         conf_dec: ConfidenceDecision,
+        *,
+        completed_on_lower: bool = False,
     ) -> tuple[bool, str | None]:
         """Require multi-window stability, sufficient excursion, and CONFIRMED margin before emitting."""
         if decision.label is None or features is None:
             return False, decision.reason
         excursion = float(features.hand_vector[HAND_FEATURE_NAMES.index("excursion_palm")])
-        if excursion < max(self.model.min_excursion_palm, 0.28):
+        if excursion < max(self.model.min_excursion_palm, 0.25):
             return False, "word_incomplete"
         if conf_dec.state is not RecognitionState.CONFIRMED or conf_dec.label != decision.label:
             return False, conf_dec.reason
@@ -513,11 +518,11 @@ class _LiveWords:
         prior = [
             (ts, cand, conf)
             for ts, cand, conf in self._stroke_votes
-            if used_start - 120 <= ts < end_ms and cand is not None
+            if used_start - 160 <= ts <= end_ms and cand is not None
         ]
         agreeing_prior = sum(1 for _, cand, conf in prior if cand == decision.label and conf >= 0.42)
         competing_prior = sum(1 for _, cand, conf in prior if cand != decision.label and conf >= 0.62)
-        if agreeing_prior >= 2 and competing_prior == 0:
+        if agreeing_prior >= 2 and (completed_on_lower or competing_prior == 0):
             return True, None
 
         # Verify stability on an interior sub-window so a 1-frame boundary jitter cannot trigger emission.
@@ -533,11 +538,107 @@ class _LiveWords:
             and sub_dec.candidate == decision.label
             and (sub_dec.confidence or 0.0) >= 0.44
         )
-        if competing_prior > agreeing_prior + 1 and not sub_agrees:
+        if not completed_on_lower and competing_prior > agreeing_prior + 1 and not sub_agrees:
             return False, "word_ambiguous"
-        if agreeing_prior == 0 and not sub_agrees and (decision.confidence or 0.0) < 0.78:
+        floor = float(self.model.min_confidence.get(decision.label, self.model.default_min_confidence))
+        if (
+            agreeing_prior == 0
+            and not sub_agrees
+            and (decision.confidence or 0.0) < (floor + 0.03 if completed_on_lower else 0.78)
+        ):
             return False, "word_insufficient_temporal_consistency"
         return True, None
+
+    def _select_best_episode_decision(
+        self,
+        window_list: list,
+        aspect: float,
+        clip_start: int,
+        clip_end: int,
+    ) -> tuple[BodyAwareFeatures | None, BodyWordDecision, ConfidenceDecision, int, int, bool, str | None]:
+        """Evaluate full and active-trimmed episode bounds (plus multi-gesture split only when concatenated)."""
+        min_dur = int(self.model.min_duration_ms)
+        act_start, act_end = trim_active_word_bounds(
+            window_list, aspect, clip_start, clip_end, min_duration_ms=min_dur,
+        )
+        act_dur = max(1, act_end - act_start)
+        raw_spans: list[tuple[int, int]] = [(act_start, act_end)]
+        if abs(act_start - clip_start) >= 120 or abs(clip_end - act_end) >= 120:
+            raw_spans.append((clip_start, clip_end))
+
+        completed_boundary = self._segmenter.boundary in ("lowered_to_rest", "lowered_then_clear", "hands_released")
+        evaluated: list[tuple[tuple[float, ...], BodyAwareFeatures | None, BodyWordDecision, ConfidenceDecision, int, int, bool, str | None]] = []
+
+        def eval_span(s: int, e: int) -> tuple[tuple[float, ...], BodyAwareFeatures | None, BodyWordDecision, ConfidenceDecision, int, int, bool, str | None]:
+            feat, dec = self._evaluate_body_window(window_list, aspect, s, e)
+            cd = word_confidence_decision(dec, self.model)
+            ok = False
+            reason = dec.reason
+            if dec.label is not None and feat is not None and cd.state is RecognitionState.CONFIRMED:
+                ok, c_reason = self._continuous_temporal_consistent(
+                    window_list, aspect, s, e, dec, feat, cd, completed_on_lower=completed_boundary,
+                )
+                reason = None if ok else c_reason
+            cov = min(1.0, (e - s) / act_dur)
+            conf_val = float(dec.confidence or 0.0)
+            ood_val = float(dec.ood_distance or 0.0)
+            if ok and dec.label is not None:
+                rank_key = (
+                    2.0,
+                    conf_val + 0.14 * cov + 0.15 * max(0.0, cd.margin) - 0.03 * ood_val,
+                    cov,
+                )
+            elif cd.state is RecognitionState.TENTATIVE and dec.candidate is not None:
+                rank_key = (1.0, conf_val + 0.08 * cov, max(0.0, cd.margin), cov)
+            else:
+                rank_key = (0.0, conf_val if dec.reason != "word_incomplete" else -1.0, cov, -ood_val)
+            return rank_key, feat, dec, cd, s, e, ok, reason
+
+        for s, e in raw_spans:
+            if e - s >= min_dur:
+                evaluated.append(eval_span(s, e))
+        if not evaluated:
+            evaluated.append(eval_span(clip_start, clip_end))
+
+        control_blocked = any(item[2].reason == "word_control_match" for item in evaluated)
+        any_confirmed = any(item[6] and item[2].label is not None for item in evaluated)
+        # If the post-sign lowering tail diluted a complete dynamic word, check consensus-backed
+        # recognized live windows observed while the hand(s) were up in this same episode.
+        if not any_confirmed and not control_blocked:
+            rec_windows = [
+                (s, e, dec)
+                for s, e, dec, _feat in self._episode_windows
+                if clip_start <= s < e <= clip_end and (e - s) >= min_dur and dec.label is not None
+            ]
+            label_counts: dict[str, int] = {}
+            for _, _, dec in rec_windows:
+                if dec.label is not None:
+                    label_counts[dec.label] = label_counts.get(dec.label, 0) + 1
+            best_by_lbl: list[tuple[int, int, BodyWordDecision]] = []
+            for lbl, cnt in label_counts.items():
+                if cnt < 2:
+                    continue
+                top_w = max(
+                    (w for w in rec_windows if w[2].label == lbl),
+                    key=lambda w: float(w[2].confidence or 0.0) + 0.05 * ((w[1] - w[0]) / max(1, act_dur)),
+                )
+                best_by_lbl.append(top_w)
+            for s, e, _dec in sorted(best_by_lbl, key=lambda w: float(w[2].confidence or 0.0), reverse=True)[:2]:
+                if not any(abs(s - item[4]) < 100 and abs(e - item[5]) < 100 for item in evaluated):
+                    evaluated.append(eval_span(s, e))
+
+        # Only check recent stroke trim when a user kept hands raised >2.2s performing chained signs
+        # without lowering between them AND neither full nor active-core span matched cleanly or control-blocked.
+        any_confirmed = any(item[6] and item[2].label is not None for item in evaluated)
+        if not any_confirmed and not control_blocked and act_dur >= 2_200:
+            stroke_s = self._stroke_start_ms if self._stroke_start_ms is not None else self._last_active_stroke_start_ms
+            if stroke_s is not None and clip_start + 220 <= stroke_s <= act_end - min_dur:
+                if not any(abs(stroke_s - item[4]) < 120 and abs(act_end - item[5]) < 120 for item in evaluated):
+                    evaluated.append(eval_span(stroke_s, act_end))
+
+        best_item = max(evaluated, key=lambda item: item[0])
+        _, feat, dec, cd, s, e, ok, reason = best_item
+        return feat, dec, cd, s, e, ok, reason
 
     def update(
         self,
@@ -571,7 +672,8 @@ class _LiveWords:
                     keep_recent_ms=1800 if self._segmenter.reset_reason == "long_window" else 0,
                     now_ms=time_ms,
                 )
-            elif not self._segmenter._armed:
+                self._episode_windows.clear()
+            elif not self._segmenter._armed and not self._segmenter._awaiting_lift:
                 self._segmenter.rearm_continuous()
 
         accepted = None
@@ -581,48 +683,43 @@ class _LiveWords:
             self.last_segment_bounds = (clip.start_ms, clip.end_ms)
             if self.is_body_aware:
                 window_list = list(self._holistic_window)
-                features, decision = self._evaluate_body_window(window_list, aspect, clip.start_ms, clip.end_ms)
-                used_start = clip.start_ms
-                trim_start = self._stroke_start_ms if self._stroke_start_ms is not None else self._last_active_stroke_start_ms
-                if (
-                    self.continuous
-                    and decision.label is None
-                    and trim_start is not None
-                    and trim_start > clip.start_ms + 220
-                    and (clip.end_ms - trim_start) >= self.model.min_duration_ms
-                ):
-                    trim_feat, trim_dec = self._evaluate_body_window(window_list, aspect, trim_start, clip.end_ms)
-                    if trim_dec.label is not None or (
-                        (trim_dec.confidence or 0.0) > (decision.confidence or 0.0)
-                        and trim_dec.reason not in ("word_incomplete",)
-                    ):
-                        features, decision = trim_feat, trim_dec
-                        used_start = trim_start
-                        self.last_segment_bounds = (used_start, clip.end_ms)
-
-                self.last_decision = decision
-                self.last_confidence_decision = word_confidence_decision(decision, self.model)
-                consistent_ok = True
-                consistency_reason: str | None = None
-                if self.continuous and decision.label is not None:
-                    consistent_ok, consistency_reason = self._continuous_temporal_consistent(
-                        window_list, aspect, used_start, clip.end_ms,
-                        decision, features, self.last_confidence_decision,
-                    )
-                    if not consistent_ok:
-                        if self.last_confidence_decision.state is RecognitionState.CONFIRMED:
-                            self.last_confidence_decision = ConfidenceDecision(
-                                state=RecognitionState.TENTATIVE,
-                                label=None,
-                                candidate=decision.candidate,
-                                confidence=self.last_confidence_decision.confidence,
-                                raw_score=self.last_confidence_decision.raw_score,
-                                runner_up=decision.runner_up,
-                                runner_up_confidence=self.last_confidence_decision.runner_up_confidence,
-                                margin=self.last_confidence_decision.margin,
-                                reason=consistency_reason or "awaiting_temporal_consistency",
-                                promotion_progress=0.75,
-                            )
+                if self.continuous:
+                    (
+                        features, decision, conf_dec, used_start, used_end, consistent_ok, consistency_reason,
+                    ) = self._select_best_episode_decision(window_list, aspect, clip.start_ms, clip.end_ms)
+                    self.last_segment_bounds = (used_start, used_end)
+                    self.last_decision = decision
+                    self.last_confidence_decision = conf_dec
+                    if not consistent_ok and self.last_confidence_decision.state is RecognitionState.CONFIRMED:
+                        self.last_confidence_decision = ConfidenceDecision(
+                            state=RecognitionState.TENTATIVE,
+                            label=None,
+                            candidate=decision.candidate,
+                            confidence=self.last_confidence_decision.confidence,
+                            raw_score=self.last_confidence_decision.raw_score,
+                            runner_up=decision.runner_up,
+                            runner_up_confidence=self.last_confidence_decision.runner_up_confidence,
+                            margin=self.last_confidence_decision.margin,
+                            reason=consistency_reason or "awaiting_temporal_consistency",
+                            promotion_progress=0.75,
+                        )
+                else:
+                    used_start, used_end = clip.start_ms, clip.end_ms
+                    features, decision = self._evaluate_body_window(window_list, aspect, used_start, used_end)
+                    if decision.label is None:
+                        act_s, act_e = trim_active_word_bounds(
+                            window_list, aspect, clip.start_ms, clip.end_ms, min_duration_ms=self.model.min_duration_ms,
+                        )
+                        if (act_s, act_e) != (used_start, used_end):
+                            t_feat, t_dec = self._evaluate_body_window(window_list, aspect, act_s, act_e)
+                            if t_dec.label is not None or ((t_dec.confidence or 0.0) > (decision.confidence or 0.0) and t_dec.reason != "word_incomplete"):
+                                features, decision = t_feat, t_dec
+                                used_start, used_end = act_s, act_e
+                                self.last_segment_bounds = (used_start, used_end)
+                    self.last_decision = decision
+                    self.last_confidence_decision = word_confidence_decision(decision, self.model)
+                    consistent_ok = decision.label is not None
+                    consistency_reason = None if consistent_ok else decision.reason
 
                 self.last_confidence = decision.confidence
                 self.last_predicted_word = decision.label or decision.candidate
@@ -641,7 +738,7 @@ class _LiveWords:
                     _LOG.info("live_word %s", json.dumps({
                         "time_ms": time_ms,
                         "start_ms": used_start,
-                        "end_ms": clip.end_ms,
+                        "end_ms": used_end,
                         "boundary": self._segmenter.boundary,
                         "hands": clip.hands,
                         "active_hands": features.active_hand_count if features is not None else 0,
@@ -664,7 +761,7 @@ class _LiveWords:
                 if decision.label is not None and consistent_ok:
                     accepted = self._accept_body_event(
                         decision, features,
-                        start_ms=used_start, end_ms=clip.end_ms,
+                        start_ms=used_start, end_ms=used_end,
                         frame_count=clip.frames, hands_count=clip.hands, time_ms=time_ms,
                     )
                     if accepted is not None:
@@ -675,17 +772,24 @@ class _LiveWords:
                         if self._segmenter.boundary == "held_after_motion":
                             self._segmenter.confirm_end_hold()
                         if self.continuous:
-                            self._segmenter.rearm_continuous()
+                            self._segmenter.rearm_continuous(
+                                require_lift=(self._segmenter.boundary == "lowered_to_rest"),
+                            )
                     else:
                         self.lifecycle_state = "REARMING"
+                        if self.continuous:
+                            self._reset_continuous_stroke(None)
+                            self._segmenter.rearm_continuous(
+                                require_lift=(self._segmenter.boundary == "lowered_to_rest"),
+                            )
                 else:
                     self.lifecycle_state = "REARMING"
                     if self.continuous:
                         self._reset_continuous_stroke(None)
-                        if not self._segmenter._armed and valid and hands:
-                            # Keep collecting fresh frames after an unconfirmed boundary when hands stay visible.
-                            if self._segmenter.boundary in ("held_after_motion", "lowered_to_rest", "returned_to_rest"):
-                                self._segmenter.rearm_continuous()
+                        if not self._segmenter._armed:
+                            self._segmenter.rearm_continuous(
+                                require_lift=(self._segmenter.boundary == "lowered_to_rest"),
+                            )
                 self._word = accepted
                 if accepted is not None:
                     if self.continuous:
@@ -730,11 +834,16 @@ class _LiveWords:
             if self.continuous and valid and hands:
                 self._reset_continuous_stroke(time_ms)
                 self._segmenter.rearm_continuous()
-        elif status not in ("word_ready", "word_wait_release"):
+        elif status not in ("word_ready", "word_wait_release", "word_wait_lift"):
             self._until = -1
 
-        # Clear completed GREEN display hold as soon as user starts actively signing a new gesture.
-        if hands and self._stroke_excursion_palms() >= 0.28 and self._motion_resumed_since_confirm:
+        # Clear completed GREEN display hold as soon as user starts actively lifting/signing a new gesture.
+        if (
+            not self._segmenter._awaiting_lift
+            and hands
+            and self._stroke_excursion_palms() >= 0.28
+            and self._motion_resumed_since_confirm
+        ):
             self._confirmed_hold_until_ms = -1
             self._confirmed_hold_dec = None
             self._confirmed_hold_event = None
@@ -748,20 +857,26 @@ class _LiveWords:
             and clip is None
             and valid
             and hands
+            and not self._segmenter._awaiting_lift
             and time_ms >= self._cooldown_until_ms
             and self._stroke_start_ms is not None
             and self._window_duration_ms >= self.model.min_duration_ms
             and self._window_frames >= 6
-            and (time_ms - self._last_eval_ms) >= 160
+            and (time_ms - self._last_eval_ms) >= 150
         ):
             self._last_eval_ms = time_ms
             window_list = list(self._holistic_window)
             seg_start = self._segmenter._rows[0][0] if self._segmenter._rows else self._stroke_start_ms
-            eval_start = max(seg_start, self._stroke_start_ms)
+            raw_start = seg_start if self._segmenter._rows else self._stroke_start_ms
+            eval_start, _ = trim_active_word_bounds(
+                window_list, aspect, raw_start, time_ms, min_duration_ms=self.model.min_duration_ms,
+            )
             if time_ms - eval_start >= self.model.min_duration_ms:
                 feat_c, dec_c = self._evaluate_body_window(window_list, aspect, eval_start, time_ms)
                 if feat_c is not None:
                     self._stroke_votes.append((time_ms, dec_c.candidate, float(dec_c.confidence or 0.0)))
+                    if dec_c.candidate is not None and (dec_c.confidence or 0.0) >= 0.42:
+                        self._episode_windows.append((eval_start, time_ms, dec_c, feat_c))
                     self.last_decision = dec_c
                     self.last_confidence = dec_c.confidence
                     self.last_predicted_word = dec_c.label or dec_c.candidate

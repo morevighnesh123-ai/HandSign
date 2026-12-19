@@ -7,6 +7,7 @@ from pathlib import Path
 from config.paths import model_path
 from recognition.classifier import StaticClassifier
 from recognition.confidence_state import (
+    CalibrationProfile,
     DEFAULT_DYNAMIC_JZ_PROFILE,
     DEFAULT_NUMBER_PROFILE,
     DEFAULT_STATIC_ALPHABET_PROFILE,
@@ -140,16 +141,31 @@ def word_confidence_decision(
         if hard_rej == "word_unknown" and decision.label is not None:
             hard_rej = None
         raw_floor = model.min_confidence.get(decision.candidate, model.default_min_confidence) if decision.candidate else 0.55
-        # Guard against overly low per-class floors (e.g. 0.45 in multi-class expansion) during live inference.
-        floor = max(DEFAULT_WORD_PROFILE.confirm_confidence, float(raw_floor))
         raw_ood_ceil = model.max_ood.get(decision.candidate, model.default_max_ood) if decision.candidate else 2.8
-        ood_ceil = min(float(raw_ood_ceil), 1.65)
         ood_val = decision.ood_distance if decision.ood_distance is not None else 0.0
+        if decision.reason == "recognized" and decision.label is not None and hard_rej is None:
+            # Respect the model's validation-calibrated per-class confidence, margin, and OOD envelope
+            # so a recognized live candidate is not silently trapped below a stricter hardcoded override.
+            floor = max(0.46, min(0.92, float(raw_floor)))
+            eff_margin = min(DEFAULT_WORD_PROFILE.confirm_margin, max(0.05, float(model.word_margin)))
+            profile = CalibrationProfile(
+                name=DEFAULT_WORD_PROFILE.name,
+                confirm_confidence=floor,
+                tentative_confidence=min(DEFAULT_WORD_PROFILE.tentative_confidence, max(0.32, floor - 0.12)),
+                confirm_margin=eff_margin,
+                tentative_margin=min(DEFAULT_WORD_PROFILE.tentative_margin, eff_margin),
+                calibrator=DEFAULT_WORD_PROFILE.calibrator,
+            )
+            ood_ceil = max(1.65, min(float(raw_ood_ceil), 2.35))
+        else:
+            floor = max(DEFAULT_WORD_PROFILE.confirm_confidence, float(raw_floor))
+            profile = DEFAULT_WORD_PROFILE
+            ood_ceil = min(float(raw_ood_ceil), 1.65)
         ood_rejected = ood_val > ood_ceil * 1.15
         ood_near = ood_val > ood_ceil and not ood_rejected
         return classify_confidence_state(
             probs or None,
-            profile=DEFAULT_WORD_PROFILE,
+            profile=profile,
             confirm_override=floor,
             hard_rejection=hard_rej,
             ood_rejected=ood_rejected,

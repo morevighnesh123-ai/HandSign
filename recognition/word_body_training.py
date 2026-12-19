@@ -21,15 +21,17 @@ from dataset.word_import import DEFAULT_WORD_DATASET, load_entries, load_review,
 from dataset.word_sources import BODY_V2_WORDS, DEFAULT_PROMOTIONS, STARTER_WORDS
 from hand_tracking.holistic import HolisticTracker
 from recognition.word_body_features import (
-    BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES, HAND_FEATURE_NAMES,
-    BodyAwareFeatures, HAND_ACTIVE_V2_FEATURES, HAND_ACTIVE_V3_FEATURES, HAND_PAIR_V2_FEATURES, extract_body_aware_features,
+    BODY_FEATURE_NAMES, BODY_V2_FEATURES, FACE_FEATURE_NAMES, FACE_V2_FEATURES, FACE_V3_FEATURES, HAND_FEATURE_NAMES,
+    BodyAwareFeatures, HAND_ACTIVE_V2_FEATURES, HAND_ACTIVE_V3_FEATURES, HAND_ACTIVE_V4_FEATURES, HAND_PAIR_V2_FEATURES,
+    extract_body_aware_features,
 )
 from recognition.word_body_model import (
-    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_V3_MODEL, DEFAULT_BODY_WORD_MODEL, HAND_ACTIVE_FEATURES,
-    HAND_PAIR_FEATURES, BodyAwareWordModel, BodyWordDecision, ChannelExpert,
+    BODY_AWARE_WORD_PROFILE, DEFAULT_BODY_V2_MODEL, DEFAULT_BODY_V3_MODEL, DEFAULT_BODY_V5_MODEL,
+    DEFAULT_BODY_V6_MODEL, DEFAULT_BODY_WORD_MODEL, HAND_ACTIVE_FEATURES, HAND_PAIR_FEATURES,
+    BodyAwareWordModel, BodyWordDecision, ChannelExpert,
 )
 from recognition.word_expanded_training import DATASET as EXPANDED_DATASET, OUTPUT as V5_MODEL
-from recognition.word_recognition import WORD_CONTROLS, WordModel, WordSegmenter
+from recognition.word_recognition import WORD_CONTROLS, WordModel, WordSegmenter, trim_active_word_bounds
 from recognition.word_training import _check_word_groups
 from utils.artifacts import staged_output
 
@@ -134,23 +136,51 @@ def _extract_trial(
     seq, rows, aspect, frame_stats = _sequence_rows(entry, dataset, holistic_cache)
     window = tuple(review["window_ms"]) if review else seq.suggested_window()
     resolved = _resolved_label(entry, label_promotions, target_words)
-    iso_feat = (
-        extract_body_aware_features(rows, aspect=aspect, start_ms=window[0], end_ms=window[1])
-        if window is not None and not seq.error and seq.width > 0 else None
-    )
+    iso_feat = None
+    iso_window = window
+    if window is not None and not seq.error and seq.width > 0:
+        trim_s, trim_e = trim_active_word_bounds(
+            rows, aspect, window[0], window[1], min_duration_ms=420,
+        )
+        if (trim_s, trim_e) != (window[0], window[1]):
+            trimmed = extract_body_aware_features(rows, aspect=aspect, start_ms=trim_s, end_ms=trim_e)
+            if trimmed is not None:
+                iso_feat = trimmed
+                iso_window = (trim_s, trim_e)
+        if iso_feat is None:
+            iso_feat = extract_body_aware_features(rows, aspect=aspect, start_ms=window[0], end_ms=window[1])
     prefix_feat = None
-    if window is not None and resolved in target_words and not seq.error and seq.width > 0:
-        p_end = window[0] + (window[1] - window[0]) * 60 // 100
-        prefix_feat = extract_body_aware_features(rows, aspect=aspect, start_ms=window[0], end_ms=p_end)
+    if iso_window is not None and resolved in target_words and not seq.error and seq.width > 0:
+        p_end = iso_window[0] + (iso_window[1] - iso_window[0]) * 60 // 100
+        prefix_feat = extract_body_aware_features(rows, aspect=aspect, start_ms=iso_window[0], end_ms=p_end)
 
     live_feats = []
     if include_replay and not seq.error and seq.width > 0:
         segmenter = WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=True)
+        seen_spans: set[tuple[int, int]] = set()
         for ts, hands, _face, _body, valid in rows:
-            clip = segmenter.update(ts, hands, aspect=aspect, valid=valid)
+            clip = segmenter.update(ts, hands, aspect=aspect, valid=valid, upper_body=_body)
             if clip is not None:
+                seen_spans.add((clip.start_ms, clip.end_ms))
                 feat = extract_body_aware_features(rows, aspect=aspect, start_ms=clip.start_ms, end_ms=clip.end_ms)
                 live_feats.append((segmenter.boundary, ts, clip, feat))
+        if entry.split == "training":
+            # Also include both-hands-lowered continuous windows & active-trimmed spans in training
+            # so the model learns full raised->lowered trajectories natively.
+            seg_low = WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=False, complete_on_all_lowered=True)
+            for ts, hands, _face, _body, valid in rows:
+                clip_l = seg_low.update(ts, hands, aspect=aspect, valid=valid, upper_body=_body)
+                if clip_l is not None:
+                    for s_ms, e_ms in (
+                        (clip_l.start_ms, clip_l.end_ms),
+                        trim_active_word_bounds(rows, aspect, clip_l.start_ms, clip_l.end_ms, min_duration_ms=450),
+                    ):
+                        if (s_ms, e_ms) in seen_spans or e_ms - s_ms < 450:
+                            continue
+                        seen_spans.add((s_ms, e_ms))
+                        feat_l = extract_body_aware_features(rows, aspect=aspect, start_ms=s_ms, end_ms=e_ms)
+                        if feat_l is not None:
+                            live_feats.append((seg_low.boundary, ts, clip_l, feat_l))
 
     return {
         "id": entry.id,
@@ -163,7 +193,7 @@ def _extract_trial(
         "signer_id": entry.video.annotation.signer_id,
         "recording_group": entry.video.annotation.recording_group,
         "review_status": review["decision"] if review else "pending",
-        "window_ms": list(window) if window else None,
+        "window_ms": list(iso_window) if iso_window else None,
         "frame_stats": dict(frame_stats),
         "isolated_features": iso_feat,
         "prefix_features": prefix_feat,
@@ -253,6 +283,8 @@ def _schemas_for_feature_set(feature_set: str) -> tuple[tuple[str, ...], tuple[s
         return HAND_ACTIVE_V2_FEATURES, HAND_PAIR_V2_FEATURES, FACE_V2_FEATURES, BODY_V2_FEATURES
     if feature_set == "v3":
         return HAND_ACTIVE_V3_FEATURES, HAND_PAIR_V2_FEATURES, FACE_V2_FEATURES, BODY_V2_FEATURES
+    if feature_set == "v4":
+        return HAND_ACTIVE_V4_FEATURES, HAND_PAIR_V2_FEATURES, FACE_V3_FEATURES, BODY_V2_FEATURES
     raise ValueError(f"Unsupported body feature set: {feature_set}.")
 
 
@@ -511,10 +543,22 @@ def _replay_live_stream(model: BodyAwareWordModel, trial: dict) -> tuple[list[st
     candidates = []
     aspect = trial["aspect"]
     for ts, hands, _face, _body, valid in trial["rows"]:
-        clip = segmenter.update(ts, hands, aspect=aspect, valid=valid)
+        clip = segmenter.update(ts, hands, aspect=aspect, valid=valid, upper_body=_body)
         if clip is not None:
             feat = _cached_features(trial, clip.start_ms, clip.end_ms)
-            dec = model.predict_features(feat)
+            if feat is not None:
+                dec = model.predict_features(feat)
+            else:
+                dec = model.predict_features(None)
+            if dec.label is None:
+                act_s, act_e = trim_active_word_bounds(
+                    trial["rows"], aspect, clip.start_ms, clip.end_ms, min_duration_ms=model.min_duration_ms,
+                )
+                if (act_s, act_e) != (clip.start_ms, clip.end_ms):
+                    t_feat = _cached_features(trial, act_s, act_e)
+                    t_dec = model.predict_features(t_feat)
+                    if t_dec.label is not None:
+                        feat, dec = t_feat, t_dec
             if dec.label is not None:
                 if segmenter.boundary == "held_after_motion":
                     segmenter.confirm_end_hold()
@@ -786,10 +830,13 @@ def _augment_training_live_windows(train_trials: list[dict]) -> list[dict]:
     for t in train_trials:
         iso = t["isolated_features"]
         seen_spans = {(iso.start_ms, iso.end_ms)} if iso is not None else set()
-        for start_ms, end_ms, _boundary, live_feat in t["live_windows"]:
-            if (start_ms, end_ms) in seen_spans:
+        for boundary, _ts, clip, live_feat in t["live_windows"]:
+            if live_feat is None:
                 continue
-            seen_spans.add((start_ms, end_ms))
+            span = (live_feat.start_ms, live_feat.end_ms)
+            if span in seen_spans:
+                continue
+            seen_spans.add(span)
             augmented.append({**t, "isolated_features": live_feat})
     return augmented
 
@@ -1037,7 +1084,7 @@ if __name__ == "__main__":
         cli.add_argument(f"--{name}", type=Path, default=default)
     cli.add_argument("--words", nargs="+", default=list(BODY_V2_WORDS))
     cli.add_argument("--promote", action="append", default=[], help="Map source:publisher_label=TARGET.")
-    cli.add_argument("--feature-set", choices=("v1", "v2"), default="v2")
+    cli.add_argument("--feature-set", choices=("v1", "v2", "v3", "v4"), default="v2")
     cli.add_argument("--publisher-baseline", action="store_true")
     cli.add_argument("--validation-only", action="store_true")
     cli.add_argument("--benchmark-media", action="store_true")

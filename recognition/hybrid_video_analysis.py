@@ -33,6 +33,7 @@ from recognition.confidence_state import (
 from recognition.dynamic_jz import DEFAULT_MODEL as DYNAMIC_MODEL_PATH, DynamicModel, MotionSegmenter, default_dynamic_model_path
 from recognition.hybrid_features import TemporalHybridTracker, extract_hybrid_observation
 from recognition.image_analysis import NUMBERS_MODEL_PATH, default_alphabet_image_model
+from recognition.live_confidence import word_confidence_decision
 from recognition.live_models import (
     ALPHABET_MIN_MODEL_SCORE,
     ALPHABET_SCORE_FLOORS,
@@ -62,7 +63,9 @@ from recognition.video_analysis import (
 )
 from recognition.word_body_features import extract_body_aware_features
 from recognition.word_body_model import BodyAwareWordModel, default_body_word_model
-from recognition.word_recognition import BODY_AWARE_WORD_PROFILE, WordModel, WordSegmenter
+from recognition.word_recognition import (
+    BODY_AWARE_WORD_PROFILE, WordModel, WordSegmenter, trim_active_word_bounds,
+)
 
 
 class VideoAnalysisRoute(StrEnum):
@@ -196,7 +199,11 @@ def analyze_hybrid_video(
         hand_counts={str(d): (1,) for d in range(10)} if resolved_route is VideoAnalysisRoute.NUMBERS else LIVE_EVIDENCE_HAND_COUNTS,
     ) if resolved_route in (VideoAnalysisRoute.ALPHABET, VideoAnalysisRoute.NUMBERS) else None
     motion_seg = MotionSegmenter(rest_ms=220) if resolved_route is VideoAnalysisRoute.ALPHABET and models.get("dynamic") else None
-    word_seg = WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=True) if resolved_route is VideoAnalysisRoute.WORD else None
+    word_seg = (
+        WordSegmenter(profile=BODY_AWARE_WORD_PROFILE, end_hold=False, complete_on_all_lowered=True)
+        if resolved_route is VideoAnalysisRoute.WORD
+        else None
+    )
     holistic_window: list[tuple[int, tuple, object, object, bool]] = []
     last_aspect = 0.75
 
@@ -224,21 +231,24 @@ def analyze_hybrid_video(
 
     def _emit_word_clip(clip) -> None:
         word_model = models["word"]
+        used_start, used_end = clip.start_ms, clip.end_ms
         if isinstance(word_model, BodyAwareWordModel):
             bfeat = extract_body_aware_features(
-                holistic_window, aspect=last_aspect, start_ms=clip.start_ms, end_ms=clip.end_ms,
+                holistic_window, aspect=last_aspect, start_ms=used_start, end_ms=used_end,
             )
             wdec = word_model.predict_features(bfeat)
-            probs = {wdec.candidate: wdec.confidence or 0.0} if wdec.candidate else None
-            if probs and wdec.runner_up and wdec.runner_up_distance is not None:
-                probs[wdec.runner_up] = max(0.0, 1.0 - wdec.runner_up_distance)
-            hard = None if wdec.reason == "recognized" else (
-                "word_control_match" if wdec.reason == "word_control_match"
-                else "ambiguous_model_vote" if wdec.reason in ("word_ambiguous", "word_modality_disagreement")
-                else wdec.reason
+            act_s, act_e = trim_active_word_bounds(
+                holistic_window, last_aspect, clip.start_ms, clip.end_ms, min_duration_ms=word_model.min_duration_ms,
             )
-            floor = word_model.min_confidence.get(wdec.candidate, 0.55) if wdec.candidate else 0.55
-            cdec = classify_confidence_state(probs, profile=DEFAULT_WORD_PROFILE, confirm_override=floor, hard_rejection=hard)
+            if (act_s, act_e) != (used_start, used_end):
+                tfeat = extract_body_aware_features(holistic_window, aspect=last_aspect, start_ms=act_s, end_ms=act_e)
+                tdec = word_model.predict_features(tfeat)
+                if (wdec.label is None and tdec.label is not None) or (
+                    tdec.label is not None and (tdec.confidence or 0.0) > (wdec.confidence or 0.0) + 0.04
+                ) or (wdec.label is None and tdec.label is None and (tdec.confidence or 0.0) > (wdec.confidence or 0.0) and tdec.reason != "word_incomplete"):
+                    bfeat, wdec = tfeat, tdec
+                    used_start, used_end = act_s, act_e
+            cdec = word_confidence_decision(wdec, word_model)
             mods = tuple(wdec.modalities_used) or ("hands",)
         else:
             wdec = word_model.predict(clip)
@@ -252,15 +262,15 @@ def analyze_hybrid_video(
             confirmed_seq.append(cdec.label)
             events.append(HybridVideoEvent(
                 label=cdec.label, candidate=cdec.label, state=RecognitionState.CONFIRMED,
-                confidence=cdec.confidence, start_ms=clip.start_ms, end_ms=clip.end_ms,
-                duration_ms=clip.end_ms - clip.start_ms, modalities_used=mods,
+                confidence=cdec.confidence, start_ms=used_start, end_ms=used_end,
+                duration_ms=used_end - used_start, modalities_used=mods,
                 reason="confirmed", source_kind="word",
             ))
         elif cdec.state is RecognitionState.TENTATIVE and cdec.candidate is not None:
             events.append(HybridVideoEvent(
                 label=None, candidate=cdec.candidate, state=RecognitionState.TENTATIVE,
-                confidence=cdec.confidence, start_ms=clip.start_ms, end_ms=clip.end_ms,
-                duration_ms=clip.end_ms - clip.start_ms, modalities_used=mods,
+                confidence=cdec.confidence, start_ms=used_start, end_ms=used_end,
+                duration_ms=used_end - used_start, modalities_used=mods,
                 reason=cdec.reason, source_kind="word",
             ))
 
@@ -298,6 +308,8 @@ def analyze_hybrid_video(
                     clip = word_seg.update(ts, obs.hands, aspect=aspect, valid=True, upper_body=obs.upper_body)
                     if clip is not None:
                         _emit_word_clip(clip)
+                        if word_seg is not None and not word_seg._armed:
+                            word_seg.rearm_continuous(require_lift=(word_seg.boundary == "lowered_to_rest"))
                 else:
                     # Static Alphabet / Numbers + Dynamic J/Z when in Alphabet route (completion-based)
                     dyn_active = bool(motion_seg is not None and motion_seg.in_progress)
